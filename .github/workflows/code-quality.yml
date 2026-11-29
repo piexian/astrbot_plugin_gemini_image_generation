@@ -93,6 +93,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     name: Pytest (Python 3.12)
+    # 并行的 xdist 偶发卡住时让作业尽快失败，而不是空转到默认的 6 小时。
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
