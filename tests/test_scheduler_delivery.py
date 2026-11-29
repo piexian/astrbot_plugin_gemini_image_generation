@@ -584,7 +584,7 @@ async def test_close_cancels_running_job_and_clears_registry(tmp_path):
     await scheduler.close()
 
     # 关闭取消运行中的 Job：投递方收到失败通知，登记表清空。
-    assert [state for state, _ in delivery.failures] == [JobState.CANCELLED]
+    assert [state for state, _ in delivery.failures] == [JobState.INTERRUPTED]
     assert_registry_empty(scheduler)
 
 

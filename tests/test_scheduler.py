@@ -273,6 +273,41 @@ async def test_user_cancel_after_deadline_stays_cancelled(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_shutdown_after_deadline_reports_interrupted(tmp_path):
+    observer = RecordingObserver()
+    provider = _BlockingExecuteProvider()
+    scheduler, _ = make_scheduler(tmp_path, provider, observers=[observer])
+    await scheduler.submit(request(timeout=0.05))
+    await provider.started.wait()
+    await asyncio.sleep(0.1)
+    # 关闭导致的取消即便已经过了截止时间，也算中断，不能误报成超时失败。
+    await scheduler.close()
+    provider.block.set()
+    assert observer.events[-1][2] is JobState.INTERRUPTED
+
+
+@pytest.mark.asyncio
+async def test_lease_write_timeout_reports_deadline_exceeded(tmp_path):
+    class SlowLeaseStore(SQLiteJobStore):
+        async def add_lease(self, lease):
+            await asyncio.sleep(0.5)
+            return await super().add_lease(lease)
+
+    store = SlowLeaseStore(tmp_path, import_legacy=False)
+    scheduler = JobScheduler(store, provider=FakeProvider())
+    try:
+        handle = await scheduler.submit(request(timeout=0.05))
+        result = await scheduler.wait(handle.job_id)
+        # 写库等待被截止时间打断时记超时失败，并留下运行时错误事件。
+        assert result.state is JobState.FAILED
+        assert result.error_code == "deadline_exceeded"
+        events = await store.list_events(handle.job_id)
+        assert [event.event_type for event in events].count("job_runtime_error") == 1
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
 async def test_all_resource_leases_are_released(tmp_path):
     provider = FakeProvider()
     sources = [FakeLeaseSource() for _ in range(5)]
@@ -1102,7 +1137,7 @@ async def test_observer_receives_orphaned_when_attach_fails(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_close_notifies_observers_with_cancelled(tmp_path):
+async def test_close_notifies_observers_with_interrupted(tmp_path):
     observer = RecordingObserver()
     block = asyncio.Event()
     provider = FakeProvider(block=block)
@@ -1111,7 +1146,8 @@ async def test_close_notifies_observers_with_cancelled(tmp_path):
     await provider.started.wait()
     await scheduler.close()
     block.set()
-    assert observer.events[-1][2] is JobState.CANCELLED
+    # 关闭不是用户取消：按中断收尾，通知里说明是关闭导致。
+    assert observer.events[-1][2] is JobState.INTERRUPTED
 
 
 def test_result_wait_timeout_includes_observer_hook_time(tmp_path):

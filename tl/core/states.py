@@ -44,7 +44,13 @@ LEGACY_STATE_ALIASES: dict[str, JobState] = {
 # a restart. Terminal states deliberately have no outgoing transitions.
 ALLOWED_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
     JobState.ACCEPTED: frozenset(
-        {JobState.QUEUED, JobState.RUNNING, JobState.CANCELLED, JobState.ORPHANED}
+        {
+            JobState.QUEUED,
+            JobState.RUNNING,
+            JobState.CANCELLED,
+            JobState.INTERRUPTED,
+            JobState.ORPHANED,
+        }
     ),
     JobState.QUEUED: frozenset(
         {JobState.RUNNING, JobState.CANCELLED, JobState.INTERRUPTED, JobState.ORPHANED}
@@ -72,7 +78,13 @@ ALLOWED_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
         }
     ),
     JobState.DELIVERY_PENDING: frozenset(
-        {JobState.SUCCEEDED, JobState.PARTIAL, JobState.FAILED, JobState.CANCELLED}
+        {
+            JobState.SUCCEEDED,
+            JobState.PARTIAL,
+            JobState.FAILED,
+            JobState.CANCELLED,
+            JobState.INTERRUPTED,
+        }
     ),
     JobState.SUCCEEDED: frozenset(),
     JobState.PARTIAL: frozenset(),

@@ -21,7 +21,7 @@ from .batch_generation import (
 )
 from .core.errors import redact_text
 from .core.states import JobState
-from .v2_bridge import split_artifacts, v2_failure_message
+from .v2_bridge import job_deadline_seconds, split_artifacts, v2_failure_message
 
 # 工具建好后台记录后才调用 bind_record；投递最多等这么久，超时就不带任务号继续。
 _RECORD_BIND_TIMEOUT_SECONDS = 30.0
@@ -113,7 +113,7 @@ class ToolBackgroundDelivery:
             f"task_id={task_id}, state={getattr(job, 'state', None)}, error_code={getattr(job, 'error_code', None)}"
         )
         if job.state is JobState.FAILED:
-            message = v2_failure_message(job, total_timeout=self._total_timeout())
+            message = v2_failure_message(job, total_timeout=self._failure_timeout(job))
             if _event_stopped(self._event):
                 logger.info(
                     f"[{self._scene}] 会话已触发停止，关闭后台失败通知并保留记录: "
@@ -165,6 +165,11 @@ class ToolBackgroundDelivery:
 
     def _total_timeout(self) -> int:
         return self._plugin.image_generator.total_timeout
+
+    def _failure_timeout(self, job: Any) -> int:
+        """失败文案里的时限取任务自身截止时间，取不到才回退配置值。"""
+
+        return job_deadline_seconds(job) or self._total_timeout()
 
 
 class ToolBatchDelivery(ToolBackgroundDelivery):
@@ -366,10 +371,14 @@ class ToolBatchDelivery(ToolBackgroundDelivery):
             status = "failed"
         if not delivered and not callback_suppressed and status == "succeeded":
             status = "partial_success"
-        if delivered:
-            message = "批量生成已完成，Agent 已调用发送工具"
-        elif callback_suppressed and force_failed:
+        if force_failed and delivered:
+            message = "批量生成失败，已通知 Agent"
+        elif force_failed and callback_suppressed:
             message = "批量生成失败，已按停止请求关闭回灌"
+        elif force_failed:
+            message = "批量生成失败，失败通知未送达；可查询任务记录"
+        elif delivered:
+            message = "批量生成已完成，Agent 已调用发送工具"
         elif callback_suppressed:
             message = (
                 "批量生成已完成，已按停止请求关闭回灌；可查询任务获取图片 URL/路径"

@@ -984,14 +984,27 @@ class JobScheduler:
             job = await self.store.get(job_id)
             if job is not None and job.state not in TERMINAL_STATES:
                 try:
-                    # 截止时间到期时 _deadline_call 会取消等待中的写入与调用，这类
-                    # 取消属于超时，不能和用户取消落成同一个终态。
+                    # 三种取消来源分开收尾：调度器关闭或重启时取消是中断，
+                    # 截止时间到期取消是超时失败，其余才是用户主动取消。
                     deadline_at = job.deadline_at
                     expired = (
-                        deadline_at is not None
+                        not self._closed
+                        and deadline_at is not None
                         and datetime.now(timezone.utc) >= deadline_at
                     )
-                    if expired:
+                    if self._closed:
+                        job.transition(JobState.INTERRUPTED)
+                        state, code = JobState.INTERRUPTED, None
+                    elif expired:
+                        await self.store.append_event(
+                            JobEvent(
+                                event_id=f"event-{uuid.uuid4().hex}",
+                                job_id=job_id,
+                                event_type="job_runtime_error",
+                                state=JobState.FAILED,
+                                data={"error_type": "deadline_exceeded"},
+                            )
+                        )
                         job.set_error(
                             "deadline_exceeded", "任务超过截止时间，运行时任务被取消"
                         )
@@ -1019,17 +1032,22 @@ class JobScheduler:
             job = await self.store.get(job_id)
             if job is not None and job.state not in TERMINAL_STATES:
                 try:
+                    # CoreError 携带公开 code；超时统一归到 deadline_exceeded，
+                    # 其余异常回退异常类名。
+                    code = getattr(error, "code", None) or (
+                        "deadline_exceeded"
+                        if isinstance(error, asyncio.TimeoutError)
+                        else type(error).__name__
+                    )
                     await self.store.append_event(
                         JobEvent(
                             event_id=f"event-{uuid.uuid4().hex}",
                             job_id=job_id,
                             event_type="job_runtime_error",
                             state=JobState.FAILED,
-                            data={"error_type": type(error).__name__},
+                            data={"error_type": code},
                         )
                     )
-                    # CoreError 携带公开 code，其余异常回退异常类名。
-                    code = getattr(error, "code", None) or type(error).__name__
                     message = str(error)
                     # Router 聚合错误的原因链更具体（LegacyProviderError 的
                     # code/message）；deadline_exceeded 保留聚合码。
