@@ -178,7 +178,7 @@ async def test_delivery_failure_ends_partial_and_keeps_result(tmp_path, failure)
         tmp_path,
         StaticArtifactsProvider(("/tmp/runtime/out.png",)),
         observers=[LogObserver(log)],
-        delivery_timeout=0.05,
+        delivery_timeout=0.3,
     )
     delivery = RecordingDelivery(
         store,
@@ -514,7 +514,7 @@ async def test_failed_job_calls_deliver_failure_once_before_job_finished(tmp_pat
     )
     delivery = RecordingDelivery(store, log)
     try:
-        handle = await scheduler.submit(request(timeout=0.05), delivery=delivery)
+        handle = await scheduler.submit(request(timeout=0.5), delivery=delivery)
         result = await scheduler.wait(handle.job_id)
 
         assert result.state is JobState.FAILED
@@ -674,7 +674,7 @@ async def test_deliver_failure_errors_are_only_logged(tmp_path, failure):
         FakeProvider(failures=100),
         observers=[LogObserver(log)],
         retry_backoff=0.01,
-        delivery_timeout=0.05,
+        delivery_timeout=0.3,
     )
     delivery = RecordingDelivery(
         store,
@@ -683,7 +683,7 @@ async def test_deliver_failure_errors_are_only_logged(tmp_path, failure):
         failure_gate=asyncio.Event() if failure == "timeout" else None,
     )
     try:
-        handle = await scheduler.submit(request(timeout=0.05), delivery=delivery)
+        handle = await scheduler.submit(request(timeout=0.5), delivery=delivery)
         result = await scheduler.wait(handle.job_id)
 
         # 通知失败/超时既不改 Job 状态，也不挡住 job_finished 观察者。

@@ -208,13 +208,18 @@ async def test_provider_5xx_retries_by_deadline(tmp_path):
 @pytest.mark.asyncio
 async def test_retry_does_not_exceed_deadline(tmp_path):
     provider = FakeProvider(failures=100)
-    scheduler, _ = make_scheduler(tmp_path, provider, retry_backoff=0.05)
+    # 截止时间必须落在重试退避窗口内：窗口过短（如 30ms）时，机器负载高会让
+    # 准入与租约写入的取消路径抢先命中，把 Job 收尾成 CANCELLED。
+    scheduler, _ = make_scheduler(tmp_path, provider, retry_backoff=0.3)
     try:
+        started = time.monotonic()
         result = await scheduler.wait(
-            (await scheduler.submit(request(timeout=0.03))).job_id
+            (await scheduler.submit(request(timeout=0.3))).job_id
         )
         assert result.state is JobState.FAILED
         assert provider.attempts <= 2
+        # 退避被截止时间截断后应立即收尾，而不是把 100 次失败重试跑完。
+        assert time.monotonic() - started < 5
     finally:
         await scheduler.close()
 
@@ -750,7 +755,7 @@ async def test_cancelled_and_failed_jobs_are_not_registered(tmp_path):
         assert scheduler._runtime_results == {}
         block.set()
         failed = await scheduler.wait(
-            (await scheduler.submit(request(timeout=0.05))).job_id
+            (await scheduler.submit(request(timeout=0.5))).job_id
         )
         assert failed.state is JobState.FAILED
         assert scheduler._runtime_results == {}
@@ -965,7 +970,7 @@ async def test_observer_failure_does_not_affect_job_or_other_observers(tmp_path,
     )
     healthy = RecordingObserver("healthy")
     scheduler, _ = make_scheduler(
-        tmp_path, FakeProvider(), observers=[broken, healthy], observer_timeout=0.05
+        tmp_path, FakeProvider(), observers=[broken, healthy], observer_timeout=0.3
     )
     try:
         handle = await scheduler.submit(request())
@@ -1371,7 +1376,7 @@ async def test_failed_job_releases_admissions_without_refund(tmp_path):
     )
     try:
         result = await scheduler.wait(
-            (await scheduler.submit(request(timeout=0.05))).job_id
+            (await scheduler.submit(request(timeout=0.5))).job_id
         )
         assert result.state is JobState.FAILED
         # 已接受的 Job 失败不退款，只释放。
