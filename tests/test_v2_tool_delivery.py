@@ -522,7 +522,8 @@ async def test_batch_delivery_interruption_does_not_notify(plugin, notifier, sta
     assert notifier.results == [] and notifier.failures == []
     record = await read_record(plugin, event, task_id)
     assert record["status"] == "interrupted"
-    assert record["message"] == "批量生成已中断"
+    expected = "批量生成已取消" if state is JobState.CANCELLED else "批量生成已中断"
+    assert record["message"] == expected
 
 
 @pytest.mark.asyncio

@@ -151,7 +151,7 @@ def v2_failure_text(code: str, message: str, *, total_timeout: int) -> str:
     # 错误码映射回旧分支的输入形态；未知码走"未知错误"文案。
     error_type: str | None = None
     status_code: int | None = None
-    if code == "provider_timeout":
+    if code in ("provider_timeout", "deadline_exceeded"):
         error_type = "timeout"
     elif code == "provider_network":
         error_type = "network"

@@ -350,7 +350,7 @@ def test_command_request_delegates_to_build_request():
         ("provider_http_403", None, 403),
         ("provider_http_503", None, 503),
         ("legacy_provider_failed", None, None),
-        ("deadline_exceeded", None, None),
+        ("deadline_exceeded", "timeout", None),
     ],
 )
 def test_v2_failure_message_matches_legacy_apierror_branch(

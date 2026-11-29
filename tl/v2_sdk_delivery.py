@@ -97,9 +97,12 @@ class SdkDelivery:
             error = v2_failure_message(
                 job, total_timeout=getattr(self._plugin.cfg, "total_timeout", 120)
             )
+        elif job.state is JobState.CANCELLED:
+            status = "interrupted"
+            error = "任务已取消"
         else:
             status = "interrupted"
-            error = "任务已取消或服务已关闭"
+            error = "调度器关闭或重启，任务已中断"
         await self._publish(
             task_id,
             job.job_id,

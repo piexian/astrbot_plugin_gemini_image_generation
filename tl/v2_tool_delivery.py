@@ -331,12 +331,15 @@ class ToolBatchDelivery(ToolBackgroundDelivery):
                 f"task_id={task_id}, succeeded={succeeded}, failed={len(self._results) - succeeded}"
             )
             return
+        message = (
+            "批量生成已取消" if job.state is JobState.CANCELLED else "批量生成已中断"
+        )
         await self._update_record(
             task_id,
             job,
             {
                 "status": "interrupted",
-                "message": "批量生成已中断",
+                "message": message,
                 "current_item": None,
             },
         )

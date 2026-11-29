@@ -984,14 +984,29 @@ class JobScheduler:
             job = await self.store.get(job_id)
             if job is not None and job.state not in TERMINAL_STATES:
                 try:
-                    job.request_cancel()
-                    job.transition(JobState.CANCELLED)
+                    # 截止时间到期时 _deadline_call 会取消等待中的写入与调用，这类
+                    # 取消属于超时，不能和用户取消落成同一个终态。
+                    deadline_at = job.deadline_at
+                    expired = (
+                        deadline_at is not None
+                        and datetime.now(timezone.utc) >= deadline_at
+                    )
+                    if expired:
+                        job.set_error(
+                            "deadline_exceeded", "任务超过截止时间，运行时任务被取消"
+                        )
+                        job.transition(JobState.FAILED)
+                        state, code = JobState.FAILED, "deadline_exceeded"
+                    else:
+                        job.request_cancel()
+                        job.transition(JobState.CANCELLED)
+                        state, code = JobState.CANCELLED, None
                     await self.store.save(job)
                     logger.info(
                         "[v2] Job 已结束: job_id=%s state=%s error_code=%s elapsed_ms=%s",
                         job_id,
-                        JobState.CANCELLED.value,
-                        None,
+                        state.value,
+                        code,
                         _elapsed_ms(started_at),
                     )
                 except (StaleJobError, ValueError):
