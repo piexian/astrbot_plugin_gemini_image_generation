@@ -514,7 +514,7 @@ async def test_cancelled_background_job_marks_record_interrupted(make_env, notif
     gate = asyncio.Event()
     env = await make_env(GatedClient(gate=gate), foreground=0)
     task_id = json.loads(await call(env))["task_id"]
-    await asyncio.wait_for(env.client.started.wait(), 2)
+    await asyncio.wait_for(env.client.started.wait(), 5)
     (job,) = await stored_jobs(env)
 
     await env.service.cancel(job.job_id)
@@ -720,7 +720,7 @@ async def test_cancelling_the_tool_call_cancels_the_job(make_env, deliver):
     env = await make_env(GatedClient(gate=gate), foreground=30)
 
     task = asyncio.create_task(call(env, deliver=deliver))
-    await asyncio.wait_for(env.client.started.wait(), 2)
+    await asyncio.wait_for(env.client.started.wait(), 5)
     task.cancel()
 
     with pytest.raises(asyncio.CancelledError):

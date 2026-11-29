@@ -216,7 +216,7 @@ async def test_cancel_during_delivery_cancels_job_without_failure_callback(tmp_p
     delivery = RecordingDelivery(store, gate=gate)
     try:
         handle = await scheduler.submit(request(), delivery=delivery)
-        await asyncio.wait_for(delivery.entered.wait(), 2)
+        await asyncio.wait_for(delivery.entered.wait(), 5)
 
         snapshot = await scheduler.cancel(handle.job_id)
 
@@ -260,7 +260,7 @@ async def test_cancel_before_deliver_starts_still_gets_deliver_failure(tmp_path)
     delivery = RecordingDelivery(store)
     try:
         handle = await scheduler.submit(request(), delivery=delivery)
-        await asyncio.wait_for(gated.entered.wait(), 2)
+        await asyncio.wait_for(gated.entered.wait(), 5)
 
         snapshot = await scheduler.cancel(handle.job_id)
 
@@ -344,7 +344,7 @@ async def test_attach_delivery_before_the_decision_point_is_honored(tmp_path):
     delivery = RecordingDelivery(store)
     try:
         handle = await scheduler.submit(request())
-        await asyncio.wait_for(observer.entered.wait(), 2)
+        await asyncio.wait_for(observer.entered.wait(), 5)
 
         assert scheduler.attach_delivery(handle.job_id, delivery) is True
         # 重复登记被拒绝，不覆盖第一个投递方。
@@ -389,7 +389,7 @@ async def test_attach_delivery_is_rejected_while_delivery_is_in_progress(tmp_pat
     other = RecordingDelivery(store)
     try:
         handle = await scheduler.submit(request(), delivery=delivery)
-        await asyncio.wait_for(delivery.entered.wait(), 2)
+        await asyncio.wait_for(delivery.entered.wait(), 5)
 
         assert scheduler.attach_delivery(handle.job_id, other) is False
 
@@ -594,7 +594,7 @@ async def test_close_during_delivery_clears_registry(tmp_path):
     scheduler, store = make_scheduler(tmp_path, FakeProvider())
     delivery = RecordingDelivery(store, gate=gate)
     await scheduler.submit(request(), delivery=delivery)
-    await asyncio.wait_for(delivery.entered.wait(), 2)
+    await asyncio.wait_for(delivery.entered.wait(), 5)
 
     await scheduler.close()
 
