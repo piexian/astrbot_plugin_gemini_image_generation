@@ -10,7 +10,7 @@ from astrbot.api import logger
 from .core.errors import redact_text
 from .core.states import JobState
 from .generation_tracker import without_session_origin
-from .v2_bridge import split_artifacts, v2_failure_message
+from .v2_bridge import job_deadline_seconds, split_artifacts, v2_failure_message
 
 _CALLBACK_TIMEOUT_SECONDS = 30
 
@@ -95,11 +95,16 @@ class SdkDelivery:
         if job.state is JobState.FAILED:
             status = "failed"
             error = v2_failure_message(
-                job, total_timeout=getattr(self._plugin.cfg, "total_timeout", 120)
+                job,
+                total_timeout=job_deadline_seconds(job)
+                or getattr(self._plugin.cfg, "total_timeout", 120),
             )
+        elif job.state is JobState.CANCELLED:
+            status = "interrupted"
+            error = "任务已取消"
         else:
             status = "interrupted"
-            error = "任务已取消或服务已关闭"
+            error = "调度器关闭或重启，任务已中断"
         await self._publish(
             task_id,
             job.job_id,

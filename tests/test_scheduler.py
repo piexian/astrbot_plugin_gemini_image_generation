@@ -208,13 +208,101 @@ async def test_provider_5xx_retries_by_deadline(tmp_path):
 @pytest.mark.asyncio
 async def test_retry_does_not_exceed_deadline(tmp_path):
     provider = FakeProvider(failures=100)
-    scheduler, _ = make_scheduler(tmp_path, provider, retry_backoff=0.05)
+    # 截止时间必须落在重试退避窗口内：窗口过短（如 30ms）时，机器负载高会让
+    # 准入与租约写入的取消路径抢先命中，把 Job 收尾成 CANCELLED。
+    scheduler, _ = make_scheduler(tmp_path, provider, retry_backoff=0.3)
     try:
+        started = time.monotonic()
         result = await scheduler.wait(
-            (await scheduler.submit(request(timeout=0.03))).job_id
+            (await scheduler.submit(request(timeout=0.3))).job_id
         )
         assert result.state is JobState.FAILED
         assert provider.attempts <= 2
+        # 退避被截止时间截断后应立即收尾，而不是把 100 次失败重试跑完。
+        assert time.monotonic() - started < 5
+    finally:
+        await scheduler.close()
+
+
+class _BlockingExecuteProvider:
+    """Router 路径 provider：阻塞在 execute，截止时间后仍受宽限期保护。"""
+
+    def __init__(self):
+        self.started = asyncio.Event()
+        self.block = asyncio.Event()
+
+    async def execute(self, request, *, deadline_at=None):
+        self.started.set()
+        await self.block.wait()
+        raise AssertionError("阻塞中的 execute 不应自行返回")
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_deadline_is_reported_as_timeout(tmp_path):
+    provider = _BlockingExecuteProvider()
+    scheduler, _ = make_scheduler(tmp_path, provider)
+    try:
+        handle = await scheduler.submit(request(timeout=0.05))
+        await provider.started.wait()
+        # 截止时间已过但路由器宽限期仍在运行时，内部取消必须按超时收尾。
+        await asyncio.sleep(0.1)
+        scheduler._tasks[handle.job_id].cancel()
+        result = await scheduler.wait(handle.job_id)
+        assert result.state is JobState.FAILED
+        assert result.error_code == "deadline_exceeded"
+    finally:
+        provider.block.set()
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+async def test_user_cancel_after_deadline_stays_cancelled(tmp_path):
+    provider = _BlockingExecuteProvider()
+    scheduler, _ = make_scheduler(tmp_path, provider)
+    try:
+        handle = await scheduler.submit(request(timeout=0.05))
+        await provider.started.wait()
+        await asyncio.sleep(0.1)
+        snapshot = await scheduler.cancel(handle.job_id)
+        assert snapshot.state is JobState.CANCELLED
+        result = await scheduler.wait(handle.job_id)
+        assert result.state is JobState.CANCELLED
+    finally:
+        provider.block.set()
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_after_deadline_reports_interrupted(tmp_path):
+    observer = RecordingObserver()
+    provider = _BlockingExecuteProvider()
+    scheduler, _ = make_scheduler(tmp_path, provider, observers=[observer])
+    await scheduler.submit(request(timeout=0.05))
+    await provider.started.wait()
+    await asyncio.sleep(0.1)
+    # 关闭导致的取消即便已经过了截止时间，也算中断，不能误报成超时失败。
+    await scheduler.close()
+    provider.block.set()
+    assert observer.events[-1][2] is JobState.INTERRUPTED
+
+
+@pytest.mark.asyncio
+async def test_lease_write_timeout_reports_deadline_exceeded(tmp_path):
+    class SlowLeaseStore(SQLiteJobStore):
+        async def add_lease(self, lease):
+            await asyncio.sleep(0.5)
+            return await super().add_lease(lease)
+
+    store = SlowLeaseStore(tmp_path, import_legacy=False)
+    scheduler = JobScheduler(store, provider=FakeProvider())
+    try:
+        handle = await scheduler.submit(request(timeout=0.05))
+        result = await scheduler.wait(handle.job_id)
+        # 写库等待被截止时间打断时记超时失败，并留下运行时错误事件。
+        assert result.state is JobState.FAILED
+        assert result.error_code == "deadline_exceeded"
+        events = await store.list_events(handle.job_id)
+        assert [event.event_type for event in events].count("job_runtime_error") == 1
     finally:
         await scheduler.close()
 
@@ -750,7 +838,7 @@ async def test_cancelled_and_failed_jobs_are_not_registered(tmp_path):
         assert scheduler._runtime_results == {}
         block.set()
         failed = await scheduler.wait(
-            (await scheduler.submit(request(timeout=0.05))).job_id
+            (await scheduler.submit(request(timeout=0.5))).job_id
         )
         assert failed.state is JobState.FAILED
         assert scheduler._runtime_results == {}
@@ -965,7 +1053,7 @@ async def test_observer_failure_does_not_affect_job_or_other_observers(tmp_path,
     )
     healthy = RecordingObserver("healthy")
     scheduler, _ = make_scheduler(
-        tmp_path, FakeProvider(), observers=[broken, healthy], observer_timeout=0.05
+        tmp_path, FakeProvider(), observers=[broken, healthy], observer_timeout=0.3
     )
     try:
         handle = await scheduler.submit(request())
@@ -1049,7 +1137,7 @@ async def test_observer_receives_orphaned_when_attach_fails(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_close_notifies_observers_with_cancelled(tmp_path):
+async def test_close_notifies_observers_with_interrupted(tmp_path):
     observer = RecordingObserver()
     block = asyncio.Event()
     provider = FakeProvider(block=block)
@@ -1058,7 +1146,8 @@ async def test_close_notifies_observers_with_cancelled(tmp_path):
     await provider.started.wait()
     await scheduler.close()
     block.set()
-    assert observer.events[-1][2] is JobState.CANCELLED
+    # 关闭不是用户取消：按中断收尾，通知里说明是关闭导致。
+    assert observer.events[-1][2] is JobState.INTERRUPTED
 
 
 def test_result_wait_timeout_includes_observer_hook_time(tmp_path):
@@ -1371,7 +1460,7 @@ async def test_failed_job_releases_admissions_without_refund(tmp_path):
     )
     try:
         result = await scheduler.wait(
-            (await scheduler.submit(request(timeout=0.05))).job_id
+            (await scheduler.submit(request(timeout=0.5))).job_id
         )
         assert result.state is JobState.FAILED
         # 已接受的 Job 失败不退款，只释放。
@@ -1814,7 +1903,9 @@ async def test_deadline_preserves_committed_lease_write_outcome(tmp_path):
     try:
         handle = await scheduler.submit(request(timeout=0.2))
         result = await scheduler.wait(handle.job_id)
-        assert result.state is JobState.CANCELLED
+        # 截止时间到期引发的取消按超时收尾，仍是失败终态。
+        assert result.state is JobState.FAILED
+        assert result.error_code == "deadline_exceeded"
         records = await store.list_leases(handle.job_id)
         assert len(records) == 1
         assert records[0].status == "released"

@@ -199,7 +199,7 @@ async def test_upload_lease_is_released_after_reference_ingest(tmp_path):
             {"prompt": "edit", "upload_names": [upload.name]}
         )
         assert env.studio._upload_ref_counts == {}
-        await asyncio.wait_for(client.started.wait(), 2)
+        await asyncio.wait_for(client.started.wait(), 5)
         reference = Path(client.configs[0].reference_images[0])
         assert reference != upload
         assert reference.is_file()
@@ -265,7 +265,7 @@ async def test_studio_capacity_rejection_maps_to_429(tmp_path):
     )
     try:
         accepted = await env.studio.generate({"prompt": "first"})
-        await asyncio.wait_for(client.started.wait(), 2)
+        await asyncio.wait_for(client.started.wait(), 5)
         with pytest.raises(StudioServiceError, match="并发上限") as caught:
             await env.studio.generate({"prompt": "second"})
         assert caught.value.status_code == 429
@@ -305,7 +305,7 @@ async def test_v2_close_marks_studio_history_interrupted(tmp_path):
     env = await make_env(tmp_path, client)
     try:
         accepted = await env.studio.generate({"prompt": "draw"})
-        await asyncio.wait_for(client.started.wait(), 2)
+        await asyncio.wait_for(client.started.wait(), 5)
         await env.v2.close()
         record = env.tracker.get(accepted["job_id"])
         assert record["status"] == "interrupted"

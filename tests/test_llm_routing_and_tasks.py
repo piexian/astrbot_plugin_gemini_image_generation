@@ -252,7 +252,7 @@ async def test_batch_cancellation_marks_record_interrupted(tmp_path) -> None:
     result = await manager.get(record["task_id"], event.unified_msg_origin)
     assert result is not None
     assert result["status"] == "interrupted"
-    assert result["message"] == "批量生成已中断"
+    assert result["message"] == "批量生成已取消"
     assert result["current_item"] is None
     # 取消不是生成失败：不唤醒 Agent，也不报告失败。
     assert event.sent == []

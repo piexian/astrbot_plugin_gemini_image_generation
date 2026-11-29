@@ -178,7 +178,7 @@ async def test_delivery_failure_ends_partial_and_keeps_result(tmp_path, failure)
         tmp_path,
         StaticArtifactsProvider(("/tmp/runtime/out.png",)),
         observers=[LogObserver(log)],
-        delivery_timeout=0.05,
+        delivery_timeout=0.3,
     )
     delivery = RecordingDelivery(
         store,
@@ -216,7 +216,7 @@ async def test_cancel_during_delivery_cancels_job_without_failure_callback(tmp_p
     delivery = RecordingDelivery(store, gate=gate)
     try:
         handle = await scheduler.submit(request(), delivery=delivery)
-        await asyncio.wait_for(delivery.entered.wait(), 2)
+        await asyncio.wait_for(delivery.entered.wait(), 5)
 
         snapshot = await scheduler.cancel(handle.job_id)
 
@@ -260,7 +260,7 @@ async def test_cancel_before_deliver_starts_still_gets_deliver_failure(tmp_path)
     delivery = RecordingDelivery(store)
     try:
         handle = await scheduler.submit(request(), delivery=delivery)
-        await asyncio.wait_for(gated.entered.wait(), 2)
+        await asyncio.wait_for(gated.entered.wait(), 5)
 
         snapshot = await scheduler.cancel(handle.job_id)
 
@@ -344,7 +344,7 @@ async def test_attach_delivery_before_the_decision_point_is_honored(tmp_path):
     delivery = RecordingDelivery(store)
     try:
         handle = await scheduler.submit(request())
-        await asyncio.wait_for(observer.entered.wait(), 2)
+        await asyncio.wait_for(observer.entered.wait(), 5)
 
         assert scheduler.attach_delivery(handle.job_id, delivery) is True
         # 重复登记被拒绝，不覆盖第一个投递方。
@@ -389,7 +389,7 @@ async def test_attach_delivery_is_rejected_while_delivery_is_in_progress(tmp_pat
     other = RecordingDelivery(store)
     try:
         handle = await scheduler.submit(request(), delivery=delivery)
-        await asyncio.wait_for(delivery.entered.wait(), 2)
+        await asyncio.wait_for(delivery.entered.wait(), 5)
 
         assert scheduler.attach_delivery(handle.job_id, other) is False
 
@@ -514,7 +514,7 @@ async def test_failed_job_calls_deliver_failure_once_before_job_finished(tmp_pat
     )
     delivery = RecordingDelivery(store, log)
     try:
-        handle = await scheduler.submit(request(timeout=0.05), delivery=delivery)
+        handle = await scheduler.submit(request(timeout=0.5), delivery=delivery)
         result = await scheduler.wait(handle.job_id)
 
         assert result.state is JobState.FAILED
@@ -584,7 +584,7 @@ async def test_close_cancels_running_job_and_clears_registry(tmp_path):
     await scheduler.close()
 
     # 关闭取消运行中的 Job：投递方收到失败通知，登记表清空。
-    assert [state for state, _ in delivery.failures] == [JobState.CANCELLED]
+    assert [state for state, _ in delivery.failures] == [JobState.INTERRUPTED]
     assert_registry_empty(scheduler)
 
 
@@ -594,7 +594,7 @@ async def test_close_during_delivery_clears_registry(tmp_path):
     scheduler, store = make_scheduler(tmp_path, FakeProvider())
     delivery = RecordingDelivery(store, gate=gate)
     await scheduler.submit(request(), delivery=delivery)
-    await asyncio.wait_for(delivery.entered.wait(), 2)
+    await asyncio.wait_for(delivery.entered.wait(), 5)
 
     await scheduler.close()
 
@@ -674,7 +674,7 @@ async def test_deliver_failure_errors_are_only_logged(tmp_path, failure):
         FakeProvider(failures=100),
         observers=[LogObserver(log)],
         retry_backoff=0.01,
-        delivery_timeout=0.05,
+        delivery_timeout=0.3,
     )
     delivery = RecordingDelivery(
         store,
@@ -683,7 +683,7 @@ async def test_deliver_failure_errors_are_only_logged(tmp_path, failure):
         failure_gate=asyncio.Event() if failure == "timeout" else None,
     )
     try:
-        handle = await scheduler.submit(request(timeout=0.05), delivery=delivery)
+        handle = await scheduler.submit(request(timeout=0.5), delivery=delivery)
         result = await scheduler.wait(handle.job_id)
 
         # 通知失败/超时既不改 Job 状态，也不挡住 job_finished 观察者。

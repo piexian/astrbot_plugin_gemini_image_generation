@@ -134,6 +134,20 @@ def v2_failure_error(result: Any) -> RuntimeError:
     return RuntimeError(f"v2 调度生成失败 [{code}]: {message}")
 
 
+def job_deadline_seconds(job: Any) -> int | None:
+    """从 Job 自身的截止时间推算本次任务实际获得的秒数。"""
+
+    deadline = getattr(job, "deadline_at", None)
+    created = getattr(job, "created_at", None)
+    if deadline is None or created is None:
+        return None
+    try:
+        seconds = int((deadline - created).total_seconds())
+    except TypeError:
+        return None
+    return seconds if seconds > 0 else None
+
+
 def v2_failure_text(code: str, message: str, *, total_timeout: int) -> str:
     """按错误码生成与旧路径 APIError 分支同措辞的用户提示。"""
 
@@ -151,7 +165,7 @@ def v2_failure_text(code: str, message: str, *, total_timeout: int) -> str:
     # 错误码映射回旧分支的输入形态；未知码走"未知错误"文案。
     error_type: str | None = None
     status_code: int | None = None
-    if code == "provider_timeout":
+    if code in ("provider_timeout", "deadline_exceeded"):
         error_type = "timeout"
     elif code == "provider_network":
         error_type = "network"

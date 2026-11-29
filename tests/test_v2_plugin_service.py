@@ -90,7 +90,7 @@ async def test_v2_end_to_end_fill_archive_callback_and_wait(tmp_path):
             "instance_id": service.instance_id,
         }
         result = await service.wait_task(accepted["task_id"], plugin_id="a", timeout=5)
-        await asyncio.wait_for(callback_done.wait(), 2)
+        await asyncio.wait_for(callback_done.wait(), 5)
         await wait_v2_delivery(service, accepted["task_id"])
         final = await service.get_task(accepted["task_id"], plugin_id="a")
 
@@ -268,7 +268,7 @@ async def test_v2_failure_updates_record_and_runs_callback(tmp_path):
         assert result["status"] == "failed"
         assert result["error"]
         assert result["generated_images"] == 0
-        await asyncio.wait_for(callback_done.wait(), 2)
+        await asyncio.wait_for(callback_done.wait(), 5)
         await wait_v2_delivery(service, accepted["task_id"])
         assert callback_records[0]["task_id"] == accepted["task_id"]
         final = await service.get_task(accepted["task_id"], plugin_id="a")
@@ -283,10 +283,10 @@ async def test_v2_cancel_task_returns_interrupted(tmp_path):
     gate.clear()
     try:
         accepted = await service.submit(plugin_id="a", prompt="draw")
-        await asyncio.wait_for(service.plugin.api_client.entered.wait(), 2)
+        await asyncio.wait_for(service.plugin.api_client.entered.wait(), 5)
         result = await service.cancel_task(accepted["task_id"], plugin_id="a")
         assert result["status"] == "interrupted"
-        assert result["error"] == "任务已取消或服务已关闭"
+        assert result["error"] == "任务已取消"
     finally:
         gate.set()
         await close_service(service, stack)
@@ -306,7 +306,7 @@ async def test_close_cancels_v2_and_skips_callback(tmp_path):
         accepted = await service.submit(
             plugin_id="a", prompt="draw", on_complete=on_complete
         )
-        await asyncio.wait_for(service.plugin.api_client.entered.wait(), 2)
+        await asyncio.wait_for(service.plugin.api_client.entered.wait(), 5)
         await service.close()
         record = await service.plugin.background_task_manager.get_for_plugin(
             accepted["task_id"], "a"

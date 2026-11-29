@@ -490,6 +490,8 @@ async def test_batch_delivery_failure_reports_summary_and_marks_failed(
     assert scene == f"批量任务/{task_id}" and notified_task == task_id
     record = await read_record(plugin, event, task_id)
     assert record["status"] == "failed"
+    # 失败通知已送达时记录不能写成"已完成"。
+    assert record["message"] == "批量生成失败，已通知 Agent"
     assert record["failed_items"] == 1
 
 
@@ -522,7 +524,8 @@ async def test_batch_delivery_interruption_does_not_notify(plugin, notifier, sta
     assert notifier.results == [] and notifier.failures == []
     record = await read_record(plugin, event, task_id)
     assert record["status"] == "interrupted"
-    assert record["message"] == "批量生成已中断"
+    expected = "批量生成已取消" if state is JobState.CANCELLED else "批量生成已中断"
+    assert record["message"] == expected
 
 
 @pytest.mark.asyncio

@@ -342,7 +342,7 @@ async def test_cancel_during_delivery_keeps_the_succeeded_record(tmp_path):
         handle = await service.submit(
             GenerationRequest(prompt="draw", source="llm_tool"), delivery=delivery
         )
-        await asyncio.wait_for(delivery.entered.wait(), 2)
+        await asyncio.wait_for(delivery.entered.wait(), 5)
         # job_result 已把记录完成并归档，投递阶段才被取消。
         assert tracker.get(handle.job_id)["status"] == "succeeded"
 

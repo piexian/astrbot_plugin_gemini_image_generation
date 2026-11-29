@@ -16,11 +16,23 @@ from tl.v2_bridge import (
     apply_result_to_config,
     build_request,
     command_request,
+    job_deadline_seconds,
     split_artifacts,
     v2_failure_error,
     v2_failure_message,
     v2_failure_text,
 )
+
+
+def test_job_deadline_seconds_reads_the_job_window():
+    created = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    job = SimpleNamespace(
+        created_at=created, deadline_at=created + timedelta(seconds=240)
+    )
+    assert job_deadline_seconds(job) == 240
+    # 没有截止时间或缺字段时交给调用方回退配置值。
+    assert job_deadline_seconds(SimpleNamespace(created_at=created)) is None
+    assert job_deadline_seconds(SimpleNamespace()) is None
 
 
 def test_split_artifacts_by_prefix():
@@ -350,7 +362,7 @@ def test_command_request_delegates_to_build_request():
         ("provider_http_403", None, 403),
         ("provider_http_503", None, 503),
         ("legacy_provider_failed", None, None),
-        ("deadline_exceeded", None, None),
+        ("deadline_exceeded", "timeout", None),
     ],
 )
 def test_v2_failure_message_matches_legacy_apierror_branch(
