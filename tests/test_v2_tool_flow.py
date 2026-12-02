@@ -280,7 +280,9 @@ async def stored_jobs(env):
 
 
 @pytest.mark.asyncio
-async def test_on_time_completion_returns_call_tool_result(make_env, fake_mcp):
+async def test_on_time_completion_returns_call_tool_result(
+    make_env, fake_mcp, monkeypatch, notifier
+):
     env = await make_env()
 
     result = await call(env, resolution="2K", aspect_ratio="3:2")
@@ -301,6 +303,22 @@ async def test_on_time_completion_returns_call_tool_result(make_env, fake_mcp):
     assert job.request.source == "llm_tool"
     assert job.request.metadata["require_images"] is True
     assert env.service._scheduler._deliveries == {}
+
+    # 4.30 原生后台：成功结果一次性返回并附插件任务号；记录 succeeded，旧回灌不调用。
+    monkeypatch.setattr(
+        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+    )
+    native_env = await make_env()
+
+    native_result = await call(native_env, resolution="2K", aspect_ratio="3:2")
+
+    assert isinstance(native_result, FakeMcpTypes.CallToolResult)
+    assert URL in texts(native_result) and "ok" in texts(native_result)
+    (record,) = native_env.manager._records.values()
+    assert record["status"] == "succeeded"
+    assert record["message"] == "图片生成已完成，结果已返回主 Agent 处理"
+    assert record["task_id"] in texts(native_result)
+    assert notifier.results == [] and notifier.failures == []
 
 
 @pytest.mark.asyncio
@@ -598,6 +616,7 @@ def finished_job(state=JobState.SUCCEEDED, **fields):
         else None,
         error_code=fields.get("error_code"),
         error_message=fields.get("error_message"),
+        job_id=fields.get("job_id"),
     )
 
 
@@ -639,7 +658,7 @@ async def test_timeout_race_after_decision_point_takes_foreground_path(scripted)
 
 
 @pytest.mark.asyncio
-async def test_zero_budget_race_takes_foreground_path(scripted):
+async def test_zero_budget_race_takes_foreground_path(scripted, monkeypatch):
     service = ScriptedService([finished_job()], attach=False)
     env = scripted(service, foreground=0)
 
@@ -649,9 +668,28 @@ async def test_zero_budget_race_takes_foreground_path(scripted):
     assert [call[0] for call in service.calls] == ["submit", "attach", "wait"]
     assert env.manager._records == {}
 
+    # 4.30 原生后台：attach 失败（判定点已过）时补建记录并立即按终态收口。
+    monkeypatch.setattr(
+        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+    )
+    native_service = ScriptedService([finished_job(job_id="job-fake-1")], attach=False)
+    native_env = scripted(native_service, foreground=0)
+
+    native_result = await call(native_env)
+
+    assert isinstance(native_result, FakeMcpTypes.CallToolResult)
+    assert [call[0] for call in native_service.calls] == ["submit", "attach", "wait"]
+    (record,) = native_env.manager._records.values()
+    assert record["status"] == "succeeded"
+    assert record["message"] == "图片生成已完成，结果已返回主 Agent 处理"
+    assert record["job_id"] == "job-fake-1"
+    assert record["task_id"] in texts(native_result)
+
 
 @pytest.mark.asyncio
-async def test_result_wait_timeout_after_failed_attach_cancels_job(scripted):
+async def test_result_wait_timeout_after_failed_attach_cancels_job(
+    scripted, monkeypatch
+):
     service = ScriptedService(
         [asyncio.TimeoutError(), asyncio.TimeoutError()], attach=False
     )
@@ -666,6 +704,31 @@ async def test_result_wait_timeout_after_failed_attach_cancels_job(scripted):
         total_timeout=120,
     )
     assert service.calls[-1] == ("cancel", "job-fake-1")
+
+    # 4.30 原生后台：attach 失败后等待超时/取消都不取消 Job，也不留悬挂记录。
+    monkeypatch.setattr(
+        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+    )
+    native_service = ScriptedService([asyncio.TimeoutError()], attach=False)
+    native_env = scripted(native_service, foreground=0.5)
+
+    native_result = await call(native_env)
+
+    assert native_result == api_failure_message(
+        message="生成等待超时",
+        status_code=None,
+        error_type="timeout",
+        total_timeout=120,
+    )
+    assert ("cancel", "job-fake-1") not in native_service.calls
+    assert native_env.manager._records == {}
+
+    cancelled_service = ScriptedService([asyncio.CancelledError()], attach=False)
+    cancelled_env = scripted(cancelled_service, foreground=0.5)
+    with pytest.raises(asyncio.CancelledError):
+        await call(cancelled_env)
+    assert ("cancel", "job-fake-1") not in cancelled_service.calls
+    assert cancelled_env.manager._records == {}
 
 
 @pytest.mark.asyncio
@@ -715,7 +778,9 @@ async def test_real_scheduler_race_between_timeout_and_decision_point(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("deliver", ["user", "return"])
-async def test_cancelling_the_tool_call_cancels_the_job(make_env, deliver):
+async def test_cancelling_the_tool_call_cancels_the_job(
+    make_env, deliver, monkeypatch, notifier
+):
     gate = asyncio.Event()
     env = await make_env(GatedClient(gate=gate), foreground=30)
 
@@ -731,6 +796,48 @@ async def test_cancelling_the_tool_call_cancels_the_job(make_env, deliver):
     assert env.client.cancelled
     assert env.manager._records == {}
     assert env.service._scheduler._tasks == {}
+
+    # 4.30 原生后台：取消 call 不取消已受理 Job；模拟宿主停止标记后释放生成，
+    # 记录仍由投递方按关闭回灌口径最终收口。
+    monkeypatch.setattr(
+        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+    )
+    native_gate = asyncio.Event()
+    native_env = await make_env(GatedClient(gate=native_gate), foreground=30)
+    event = new_event()
+    extras: dict[str, object] = {}
+    event.get_extra = extras.get
+    event.set_extra = extras.__setitem__
+
+    native_task = asyncio.create_task(call(native_env, event=event))
+    await asyncio.wait_for(native_env.client.started.wait(), 2)
+    # 宿主停止：先置停止标记，再取消原生后台任务（call）。
+    extras["agent_stop_requested"] = True
+    native_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await native_task
+
+    # 两个环境共用 tmp_path 下的 JobStore：旧 Job 已取消，运行中的即原生 Job。
+    jobs = await stored_jobs(native_env)
+    native_job_id = next(job.job_id for job in jobs if job.state is JobState.RUNNING)
+    assert not native_env.client.cancelled
+    native_gate.set()
+
+    async def native_settled():
+        jobs = await stored_jobs(native_env)
+        job = next(job for job in jobs if job.job_id == native_job_id)
+        records = list(native_env.manager._records.values())
+        return (
+            job.state is JobState.SUCCEEDED
+            and len(records) == 1
+            and records[0]["status"] == "succeeded"
+        )
+
+    await eventually(native_settled)
+    record = next(iter(native_env.manager._records.values()))
+    assert record["job_id"] == native_job_id
+    assert "关闭回灌" in record["message"]
+    assert notifier.results == [] and notifier.failures == []
 
 
 # ===== deliver=return =====
@@ -1116,6 +1223,15 @@ async def test_batch_v2_uses_parent_children_and_delivers_without_legacy_task(
     assert notifier.results[0]["task_id"] == task_id
     assert [item["name"] for item in notifier.results[0]["items"]] == ["a", "b"]
 
+    # 回灌发生在父 Job 落终态之前，父状态用轮询等待，避免竞态。
+    async def parent_succeeded():
+        jobs = await stored_jobs(env)
+        parent = next(
+            (job for job in jobs if job.request.metadata.get("batch_parent")), None
+        )
+        return parent is not None and parent.state is JobState.SUCCEEDED
+
+    await eventually(parent_succeeded)
     jobs = await stored_jobs(env)
     assert len(jobs) == 3
     parent = next(job for job in jobs if job.request.metadata.get("batch_parent"))
@@ -1142,6 +1258,30 @@ async def test_batch_v2_uses_parent_children_and_delivers_without_legacy_task(
     assert [
         config.image_count for config in client.configs if config.prompt == "b"
     ] == [2, 1]
+
+    # 4.30 原生批量：等父 Job 终态后一次性返回聚合文本并附插件任务号；旧回灌不再调用。
+    monkeypatch.setattr(
+        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+    )
+    native_client = BatchClient()
+    native_env = await make_env(
+        native_client,
+        service_options={"quota": RecordingQuota()},
+        candidates=batch_candidates(),
+    )
+
+    native_text = await call_batch(native_env, tasks=batch_tasks())
+
+    assert isinstance(native_text, str)
+    assert "成功 2/2 项" in native_text
+    assert "https://img.test/a-1.png" in native_text
+    # 两个环境共用 tmp_path 下的记录目录，按返回文本里的任务号精确读取。
+    native_task_id = native_text.split("批量生图任务 ", 1)[1].split(" ", 1)[0]
+    native_record = await record_of(native_env, native_task_id)
+    assert native_record["kind"] == "batch"
+    assert native_record["status"] == "succeeded"
+    assert native_record["task_id"] in native_text
+    assert len(notifier.results) == 1  # 仍只有旧版那次回灌
 
 
 @pytest.mark.asyncio

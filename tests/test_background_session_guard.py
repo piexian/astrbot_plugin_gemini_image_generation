@@ -334,30 +334,3 @@ async def test_wait_foreground_job_cancels_only_before_result_ready(
         service.cancel.assert_awaited_once_with("fg-job")
     else:
         service.cancel.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_modern_config_handles_none_sections_and_none_group_id(monkeypatch):
-    monkeypatch.setattr(astrbot_compat, "ASTRBOT_VERSION", Version("4.30.0b1"))
-    context = SimpleNamespace(
-        get_config=lambda umo: {
-            "platform_settings": {"id_blacklist": ["None", None, ""]},
-            "provider_settings": None,
-        }
-    )
-    source = SimpleNamespace(
-        unified_msg_origin=_UMO,
-        is_stopped=lambda: False,
-        get_group_id=lambda: None,
-    )
-
-    assert await background_notify._background_delivery_allowed(
-        source, context=context, require_llm=True
-    )
-
-    context_null_platform = SimpleNamespace(
-        get_config=lambda umo: {"platform_settings": None, "provider_settings": None}
-    )
-    assert await background_notify._background_delivery_allowed(
-        source, context=context_null_platform, require_llm=True
-    )

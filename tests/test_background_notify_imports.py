@@ -17,7 +17,7 @@ def _module(name, *, package=False, **attrs):
 
 
 def _load_background_notify(
-    monkeypatch, *, modern, stop_registry=False, missing_stop_registry=False
+    monkeypatch, *, native, stop_registry=False, missing_stop_registry=False
 ):
     package = "_background_notify_import_test"
     plugin_tl = Path(__file__).resolve().parents[1] / "tl"
@@ -65,6 +65,7 @@ def _load_background_notify(
             f"{package}.astrbot_compat",
             ASTRBOT_VERSION=None,
             has_background_stop_registry=lambda: stop_registry,
+            has_native_background_task=lambda: native,
         ),
     )
     add(
@@ -84,11 +85,8 @@ def _load_background_notify(
     )
 
     add("astrbot.core.agent", _module("astrbot.core.agent", package=True))
-    if modern:
-        add(
-            "astrbot.core.agent.input",
-            _module("astrbot.core.agent.input", PlainInput=object()),
-        )
+    if native:
+        # 4.30+ 原生后台任务由宿主唤醒，不再导入 4.29 回灌 API。
         modules["astrbot.core.astr_main_agent"] = None
     else:
         add(
@@ -152,25 +150,23 @@ def _load_background_notify(
     return module
 
 
-def test_import_selects_astrbot_430_agent_service(monkeypatch):
-    module = _load_background_notify(monkeypatch, modern=True)
+def test_import_skips_legacy_wake_api_on_astrbot_430(monkeypatch):
+    module = _load_background_notify(monkeypatch, native=True)
 
-    assert module._OFFICIAL_API_READY is True
-    assert module.PlainInput is not None
+    assert module._OFFICIAL_API_READY is False
     assert module.build_main_agent is None
 
 
 def test_import_falls_back_to_astrbot_429_api(monkeypatch):
-    module = _load_background_notify(monkeypatch, modern=False)
+    module = _load_background_notify(monkeypatch, native=False)
 
     assert module._OFFICIAL_API_READY is True
-    assert module.PlainInput is None
     assert module.build_main_agent is not None
 
 
 def test_import_tolerates_missing_active_event_registry(monkeypatch):
     module = _load_background_notify(
-        monkeypatch, modern=True, stop_registry=True, missing_stop_registry=True
+        monkeypatch, native=False, stop_registry=True, missing_stop_registry=True
     )
 
     assert module._OFFICIAL_API_READY is True

@@ -9,38 +9,38 @@ from tl import astrbot_compat
 
 
 @pytest.mark.parametrize(
-    ("raw_version", "modern_config", "async_manager", "stop_registry"),
+    ("raw_version", "async_manager", "stop_registry", "native_background"),
     [
         ("4.10.4", False, False, False),
         ("4.10.6", False, False, False),
-        ("4.11.0", False, True, False),
-        ("4.28.2", False, True, False),
-        ("4.29.0b1", False, True, False),
-        ("4.29.0b2", False, True, True),
-        ("4.29.0", False, True, True),
-        ("4.29.4", False, True, True),
-        ("4.30.0a1", True, False, True),
-        ("4.30.0-alpha.1", True, False, True),
-        ("4.30.0b1", True, False, True),
-        ("4.30.0-beta.1", True, False, True),
+        ("4.11.0", True, False, False),
+        ("4.28.2", True, False, False),
+        ("4.29.0b1", True, False, False),
+        ("4.29.0b2", True, True, False),
+        ("4.29.0", True, True, False),
+        ("4.29.4", True, True, False),
+        ("4.30.0a1", False, True, True),
+        ("4.30.0-alpha.1", False, True, True),
+        ("4.30.0b1", False, True, True),
+        ("4.30.0-beta.1", False, True, True),
     ],
 )
 def test_feature_boundaries(
-    monkeypatch, raw_version, modern_config, async_manager, stop_registry
+    monkeypatch, raw_version, async_manager, stop_registry, native_background
 ):
     monkeypatch.setattr(astrbot_compat, "ASTRBOT_VERSION", Version(raw_version))
 
-    assert astrbot_compat.has_modern_session_config() is modern_config
     assert astrbot_compat.has_async_session_manager() is async_manager
     assert astrbot_compat.has_background_stop_registry() is stop_registry
+    assert astrbot_compat.has_native_background_task() is native_background
 
 
 def test_unknown_version_has_no_capabilities(monkeypatch):
     monkeypatch.setattr(astrbot_compat, "ASTRBOT_VERSION", None)
 
-    assert not astrbot_compat.has_modern_session_config()
     assert not astrbot_compat.has_async_session_manager()
     assert not astrbot_compat.has_background_stop_registry()
+    assert not astrbot_compat.has_native_background_task()
 
 
 def test_detect_version_uses_distribution_metadata(monkeypatch):

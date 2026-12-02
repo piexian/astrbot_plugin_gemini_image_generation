@@ -128,7 +128,7 @@ await service.submit(
 
 指令、LLM、Studio 和外部插件共享 FIFO 调度。默认同时执行 3 个生成调用，最多等待 100 个；对应配置为 `image_generation_settings.generation_max_concurrency` 和 `image_generation_settings.generation_max_queue_size`，重载后生效。原有 Studio、批量及供应商局部并发限制仍生效。
 
-排队不消耗供应商请求超时，LLM 前台等待仍会按实际时间切到后台。多图补齐的下一次调用重新排队。队列满返回繁忙错误，不自动无限重试。
+排队不消耗供应商请求超时；4.29 及以下 LLM 前台等待仍会按实际时间切到后台，4.30+ 工具调用由宿主原生后台任务立即受理、不再前台等待。多图补齐的下一次调用重新排队。队列满返回繁忙错误，不自动无限重试。
 
 ## 回调与插件卸载
 
