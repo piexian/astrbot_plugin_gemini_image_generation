@@ -16,7 +16,12 @@ from tl.core.requests import GenerationRequest
 from tl.core.results import GenerationResult
 from tl.core.states import JobState
 from tl.v2_bridge import v2_failure_message
-from tl.v2_tool_delivery import ToolBackgroundDelivery, ToolBatchDelivery
+from tl.v2_tool_delivery import (
+    NativeToolBatchDelivery,
+    NativeToolDelivery,
+    ToolBackgroundDelivery,
+    ToolBatchDelivery,
+)
 
 SCENE = "后台任务"
 TEST_IMAGE_PATH = __file__
@@ -494,6 +499,36 @@ async def test_batch_delivery_failure_reports_summary_and_marks_failed(
     assert record["message"] == "批量生成失败，已通知 Agent"
     assert record["failed_items"] == 1
 
+    # 4.30 原生批量：FAILED 收尾不通知，未停止时记录为结果已返回主 Agent。
+    native_task_id = await new_batch_record(plugin, event, total=1)
+    native_adapter = NativeToolBatchDelivery(plugin, event)
+    native_adapter.bind_record(native_task_id)
+    await native_adapter.child_finished(parent, child, None)
+
+    await native_adapter.deliver_failure(parent)
+
+    assert notifier.results == [] and len(notifier.failures) == 1
+    native_record = await read_record(plugin, event, native_task_id)
+    assert native_record["status"] == "failed"
+    assert native_record["message"] == "批量生成失败，结果已返回主 Agent 处理"
+    assert native_record["failed_items"] == 1
+
+    # 已停止时按关闭回灌口径收尾，与未送达区分。
+    stopped_event = _Event()
+    stopped_event.get_extra = lambda key, default=None: (
+        True if key == "agent_stop_requested" else default
+    )
+    stopped_task_id = await new_batch_record(plugin, stopped_event, total=1)
+    stopped_adapter = NativeToolBatchDelivery(plugin, stopped_event)
+    stopped_adapter.bind_record(stopped_task_id)
+    await stopped_adapter.child_finished(parent, child, None)
+
+    await stopped_adapter.deliver_failure(parent)
+
+    stopped_record = await read_record(plugin, stopped_event, stopped_task_id)
+    assert stopped_record["status"] == "failed"
+    assert stopped_record["message"] == "批量生成失败，已按停止请求关闭回灌"
+
 
 @pytest.mark.asyncio
 async def test_batch_parent_failure_with_output_still_reports_failure(plugin, notifier):
@@ -549,6 +584,32 @@ async def test_deliver_when_event_stopped_skips_callback_and_keeps_record(
     assert record["items"][0]["delivery_success"] is False
     assert record["items"][0]["image_urls"] == ["https://img.test/a.png"]
     assert record["items"][0]["image_paths"] == [TEST_IMAGE_PATH]
+
+    # 4.30 原生单图：停止时同样只收尾记录、不唤醒，未停止时记录为结果已返回。
+    native_task_id = await new_record(plugin, event)
+    native_adapter = NativeToolDelivery(plugin, event, scene=SCENE)
+    native_adapter.bind_record(native_task_id)
+
+    await native_adapter.deliver(make_job(), RESULT)
+
+    assert notifier.results == [] and notifier.failures == []
+    native_record = await read_record(plugin, event, native_task_id)
+    assert native_record["status"] == "succeeded"
+    assert "关闭回灌" in native_record["message"]
+    assert native_record["items"][0]["delivery_success"] is False
+
+    normal_event = _Event()
+    normal_task_id = await new_record(plugin, normal_event)
+    normal_adapter = NativeToolDelivery(plugin, normal_event, scene=SCENE)
+    normal_adapter.bind_record(normal_task_id)
+
+    await normal_adapter.deliver(make_job(), RESULT)
+
+    assert notifier.results == [] and notifier.failures == []
+    normal_record = await read_record(plugin, normal_event, normal_task_id)
+    assert normal_record["status"] == "succeeded"
+    assert normal_record["message"] == "图片生成已完成，结果已返回主 Agent 处理"
+    assert normal_record["items"][0]["delivery_success"] is True
 
 
 @pytest.mark.asyncio

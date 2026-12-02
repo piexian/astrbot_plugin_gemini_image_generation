@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import copy
 import inspect
 import json
@@ -26,12 +25,6 @@ try:
 except ImportError:
     SessionServiceManager = None
 
-try:
-    from astrbot.core.agent.input import PlainInput
-except ImportError:
-    PlainInput = None
-
-
 active_event_registry = None
 if astrbot_compat.has_background_stop_registry():
     try:
@@ -45,8 +38,9 @@ BACKGROUND_TASK_RESULT_WOKE_SYSTEM_PROMPT = CronMessageEvent = None
 MessageSession = ProviderRequest = SendMessageToUserTool = None
 persist_agent_history = None
 
-if PlainInput is not None:
-    _OFFICIAL_API_READY = True
+if astrbot_compat.has_native_background_task():
+    # 4.30+ 工具后台结果由宿主原生后台任务唤醒，无需 4.29 回灌 API。
+    _OFFICIAL_API_READY = False
 else:
     try:  # AstrBot 4.29 官方内部 API（_get_session_conv 为私有函数）
         from astrbot.core.agent.tool import ToolSet
@@ -65,7 +59,7 @@ else:
         from astrbot.core.utils.history_saver import persist_agent_history
     except ImportError as e:  # pragma: no cover - 仅不支持的框架版本触发
         logger.warning(
-            f"[后台结果回灌] AstrBot 4.30/4.29 回灌 API 均不可用，无法激活主 Agent: {e}"
+            f"[后台结果回灌] AstrBot 4.29 回灌 API 不可用，无法激活主 Agent: {e}"
         )
         _OFFICIAL_API_READY = False
     else:
@@ -273,7 +267,6 @@ async def _background_delivery_allowed(
     event: Any,
     *,
     require_llm: bool,
-    context: Any = None,
     target_umo: str | None = None,
 ) -> bool:
     """Direct background callbacks do not pass through the session pipeline."""
@@ -284,49 +277,23 @@ async def _background_delivery_allowed(
         logger.warning("[后台结果回灌] 无法识别 AstrBot 版本，跳过通知")
         return False
     try:
-        if astrbot_compat.has_modern_session_config():
-            if context is None:
-                return False
-            # Background tasks can inherit the original turn's config snapshot.
-            # Resolve the explicit session's current profile and overrides instead.
-            cfg = contextvars.Context().run(context.get_config, umo=umo) or {}
-            platform_settings = cfg.get("platform_settings") or {}
-            blacklist = {
-                str(item).strip()
-                for item in (platform_settings.get("id_blacklist") or [])
-                if item is not None
-            }
-            blacklist.discard("")
-            get_group_id = (
-                getattr(event, "get_group_id", None) if target_umo is None else None
-            )
-            group_id = get_group_id() if callable(get_group_id) else None
-            normalized_group_id = str(group_id).strip() if group_id is not None else ""
-            if umo in blacklist or (
-                normalized_group_id and normalized_group_id in blacklist
-            ):
-                return False
-            provider_settings = cfg.get("provider_settings") or {}
-            if require_llm and not provider_settings.get("enable", True):
-                return False
+        if SessionServiceManager is None:
+            return False
+        if astrbot_compat.has_async_session_manager():
+            session_enabled = await SessionServiceManager.is_session_enabled(umo)
         else:
-            if SessionServiceManager is None:
-                return False
+            session_enabled = SessionServiceManager.is_session_enabled(umo)
+        if session_enabled is not True:
+            return False
+        if require_llm:
             if astrbot_compat.has_async_session_manager():
-                session_enabled = await SessionServiceManager.is_session_enabled(umo)
+                llm_enabled = await SessionServiceManager.is_llm_enabled_for_session(
+                    umo
+                )
             else:
-                session_enabled = SessionServiceManager.is_session_enabled(umo)
-            if session_enabled is not True:
+                llm_enabled = SessionServiceManager.is_llm_enabled_for_session(umo)
+            if llm_enabled is not True:
                 return False
-            if require_llm:
-                if astrbot_compat.has_async_session_manager():
-                    llm_enabled = (
-                        await SessionServiceManager.is_llm_enabled_for_session(umo)
-                    )
-                else:
-                    llm_enabled = SessionServiceManager.is_llm_enabled_for_session(umo)
-                if llm_enabled is not True:
-                    return False
     except Exception as exc:
         logger.warning(
             f"[后台结果回灌] 无法确认会话服务状态，跳过通知: {redact_text(exc)[:240]}"
@@ -426,15 +393,12 @@ class _BackgroundSendContext:
         return getattr(self._context, name)
 
     async def send_message(self, session: Any, message: Any, *args, **kwargs):
-        if not await _background_delivery_allowed(
-            self._event, context=self._context, require_llm=True
-        ):
+        if not await _background_delivery_allowed(self._event, require_llm=True):
             return False
         target = str(session)
         if target != self._event.unified_msg_origin:
             if not await _background_delivery_allowed(
                 self._event,
-                context=self._context,
                 require_llm=True,
                 target_umo=target,
             ):
@@ -462,9 +426,7 @@ def _guard_background_send_tool(
     guarded = copy.copy(tool)
 
     async def call(context: Any, **kwargs):
-        if not await _background_delivery_allowed(
-            event, context=context.context.context, require_llm=True
-        ):
+        if not await _background_delivery_allowed(event, require_llm=True):
             return "error: background session is paused or unavailable"
         wrapped = copy.copy(context)
         wrapped.context = copy.copy(context.context)
@@ -490,29 +452,6 @@ def _configured_agent_max_steps(cfg: dict[str, Any]) -> int:
         return max(int(value), 1)
     except (TypeError, ValueError):
         return 30
-
-
-async def _has_successful_send_tool(run: Any, umo: str) -> bool:
-    """仅接受当前会话的 send_message_to_user 成功返回作为图片送达回执。"""
-    tool_names: dict[str, str] = {}
-    delivered = False
-    async for runtime_event in run.events():
-        payload = runtime_event.payload
-        if runtime_event.type == "tool.started":
-            tool_names[payload.execution_id] = payload.name
-            continue
-        if runtime_event.type != "tool.finished":
-            continue
-        if tool_names.get(payload.execution_id) != "send_message_to_user":
-            continue
-        status = getattr(payload, "status", None)
-        if getattr(status, "value", status) != "completed":
-            continue
-        content = getattr(payload, "content", ()) or ()
-        result_text = "".join(getattr(part, "text", "") or "" for part in content)
-        if result_text.strip() == f"Message sent to session {umo}":
-            delivered = True
-    return delivered
 
 
 async def notify_llm_background_failure(
@@ -555,50 +494,10 @@ async def notify_llm_background_result(
         if context is None or not umo:
             raise RuntimeError("缺少插件 context 或会话标识")
 
-        if not await _background_delivery_allowed(
-            event, context=context, require_llm=True
-        ):
+        if not await _background_delivery_allowed(event, require_llm=True):
             return False
         extras = {"background_task_result": sanitize_task_result(task_result)}
 
-        if PlainInput is not None:
-            agent_service = getattr(context, "agent", None)
-            if agent_service is None:
-                raise RuntimeError("AstrBot 4.30 AgentService 不可用")
-            background_result = json.dumps(
-                extras["background_task_result"], ensure_ascii=False
-            )
-            user_prompt = (
-                f"{notice}\n\n"
-                "# BACKGROUND TASK CONTEXT\n"
-                f"{background_result}\n\n"
-                f"{_BACKGROUND_DELIVERY_PROMPT}"
-            )
-            agent_session = getattr(event, "agent_session", None)
-            run = await agent_service.run_turn(
-                umo=umo,
-                input_message=[PlainInput(text=user_prompt)],
-                send_to_user=True,
-                source_event=event,
-                session_id=getattr(agent_session, "session_id", None),
-            )
-            await run.result()
-            if require_send_tool:
-                delivered = await _has_successful_send_tool(run, umo)
-            else:
-                run_event = getattr(run, "_event", None)
-                delivered = bool(getattr(run_event, "_has_send_oper", False))
-            if not delivered:
-                logger.warning(
-                    f"[{scene}] 后台回灌未确认发送: task_id={task_id}, umo={umo}"
-                )
-                return False
-            await _bump_delivery_count(plugin, task_result, scene=scene)
-            logger.info(
-                f"[{scene}] 后台结果回灌完成: task_id={task_id}, umo={umo}, "
-                f"elapsed={time.perf_counter() - started_at:.2f}s, sent=True"
-            )
-            return True
         session = MessageSession.from_str(umo)
         cron_event = CronMessageEvent(
             context=context,
@@ -633,9 +532,7 @@ async def notify_llm_background_result(
             context.get_llm_tool_manager().get_builtin_tool(SendMessageToUserTool)
         )
 
-        if not await _background_delivery_allowed(
-            event, context=context, require_llm=True
-        ):
+        if not await _background_delivery_allowed(event, require_llm=True):
             return False
         result = await build_main_agent(
             event=cron_event,
@@ -655,16 +552,12 @@ async def notify_llm_background_result(
                 return receipt.complete
             return bool(getattr(cron_event, "_has_send_oper", False))
 
-        if not await _background_delivery_allowed(
-            event, context=context, require_llm=True
-        ):
+        if not await _background_delivery_allowed(event, require_llm=True):
             return False
         async for _ in result.agent_runner.step_until_done(
             _configured_agent_max_steps(cfg)
         ):
-            if not await _background_delivery_allowed(
-                event, context=context, require_llm=True
-            ):
+            if not await _background_delivery_allowed(event, require_llm=True):
                 if getattr(cron_event, "_has_send_oper", False):
                     break
                 return False
@@ -732,9 +625,7 @@ async def report_background_failure(
     else:
         direct_notice = failure_summary
     try:
-        if not await _background_delivery_allowed(
-            event, context=getattr(plugin, "context", None), require_llm=False
-        ):
+        if not await _background_delivery_allowed(event, require_llm=False):
             return False
         await event.send(event.plain_result(direct_notice))
     except Exception as e:

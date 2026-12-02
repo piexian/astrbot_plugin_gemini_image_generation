@@ -99,7 +99,7 @@ ruff format --check . --line-length 88 --exclude plans,docs,templates
 - `v2_bridge.py`：入口请求与旧结果格式转换。
 - `v2_admission.py`：共享额度、FIFO、WebUI 并发与组合准入。
 - `v2_tracking.py`：生命周期观察者、生成历史投影与运行时进度。
-- `v2_tool_delivery.py`：LLM 工具单图/批量结果回灌。
+- `v2_tool_delivery.py`：LLM 工具单图/批量结果回灌（4.29 及以下）；`NativeToolDelivery` / `NativeToolBatchDelivery` 为 4.30+ 原生后台任务只收尾后台记录，宿主唤醒由 `is_background_task` 负责。
 - `v2_sdk_delivery.py`：公开 SDK 任务记录、等待、回调与取消适配。
 
 架构状态和接入边界见[架构说明](architecture/README.md)，升级后的行为差异与数据兼容见[升级与兼容说明](architecture/migration.md)。

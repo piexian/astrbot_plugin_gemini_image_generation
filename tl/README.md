@@ -347,7 +347,8 @@ DashScope（阿里云百炼）provider，接入原生 multimodal-generation 同�
 | `GeminiImageGenerationTool.refresh_from_plugin()` | 根据当前插件配置刷新工具描述和参数 schema |
 | `GeminiImageGenerationTool.call()` | LLM Tool 调用入口 |
 | `_build_call_tool_result()` | 将图片结果封装为仅文本的 `CallToolResult`，只列本地路径或 URL，不内联图片数据 |
-| `ToolBackgroundDelivery` / `ToolBatchDelivery` | `v2_tool_delivery.py` 中承接 v2 调度器后台完成/失败投递并反向激活主 Agent |
+| `ToolBackgroundDelivery` / `ToolBatchDelivery` | `v2_tool_delivery.py` 中承接 v2 调度器后台完成/失败投递并反向激活主 Agent（仅 AstrBot 4.29 及以下使用） |
+| `NativeToolDelivery` / `NativeToolBatchDelivery` | 4.30+ 原生后台任务的记录投递方：工具以 `is_background_task` 交宿主立即受理，`call` 等待 Job 终态并返回一次文本结果；投递方只收尾后台记录（含停止时按关闭回灌口径），不再反向激活主 Agent |
 
 核心工具参数包括：
 
@@ -375,9 +376,9 @@ DashScope（阿里云百炼）provider，接入原生 multimodal-generation 同�
 | 模块 / 接口 | 说明 |
 |-------------|------|
 | `astrbot_compat.ASTRBOT_VERSION` | 优先通过 `importlib.metadata` 读取 `astrbot` 包版本，源码运行回退 `astrbot.cli.__version__`，使用 `packaging.version.Version` 解析 |
-| `has_modern_session_config()` / `has_async_session_manager()` / `has_background_stop_registry()` | 按 AstrBot 版本声明能力边界：`≥4.30.0a1` 走会话配置检查，`4.11.0`–`4.30.0a1` 走异步 `SessionServiceManager`（更早版本同步调用），`≥4.29.0b2` 启用 `active_event_registry` |
-| `register_background_job_stop(event, service, job_id)` / `wait_foreground_job(event, service, job_id)` | 前台等待在收到停止信号时立即取消未落地的生成，已进入 `RESULT_READY` / `DELIVERY_PENDING` 或终态则保留保存；后台单图与批量任务登记到 `active_event_registry`，触发停止时仅关闭回灌，继续生成并保留任务与画廊记录 |
-| `notify_llm_background_result()` / `notify_llm_background_failure()` | 后台结果与失败回灌主 Agent：4.30 走 `AgentService.run_turn` 并校验 `send_message_to_user` 回执；4.29 走 `CronMessageEvent` + `build_main_agent`，复制并守卫 `send_message_to_user` 工具与发送上下文，按当前会话全部预期结果图位置的成功发送回执确认交付，已发送消息在后续暂停时立即停止后续步骤并保留任务摘要持久化 |
+| `has_async_session_manager()` / `has_background_stop_registry()` / `has_native_background_task()` | 按 AstrBot 版本声明能力边界：`≥4.30.0a1` 启用 `FunctionTool.is_background_task` 原生后台任务，`4.11.0`–`4.30.0a1` 走异步 `SessionServiceManager`（更早版本同步调用），`≥4.29.0b2` 启用 `active_event_registry` |
+| `register_background_job_stop(event, service, job_id)` / `wait_foreground_job(event, service, job_id)` | 前台等待在收到停止信号时立即取消未落地的生成，已进入 `RESULT_READY` / `DELIVERY_PENDING` 或终态则保留保存；4.29 及以下转入后台的单图与批量任务登记到 `active_event_registry`，触发停止时仅关闭回灌，继续生成并保留任务与画廊记录（4.30+ 由宿主原生后台任务接管登记与停止） |
+| `notify_llm_background_result()` / `notify_llm_background_failure()` | 后台结果与失败回灌主 Agent（仅 4.29 及以下的工具后台流程调用）：4.29 走 `CronMessageEvent` + `build_main_agent`，复制并守卫 `send_message_to_user` 工具与发送上下文，按当前会话全部预期结果图位置的成功发送回执确认交付，已发送消息在后续暂停时立即停止后续步骤并保留任务摘要持久化；4.30+ 工具后台结果由宿主原生后台任务唤醒，不经过此模块 |
 | `report_background_failure()` | 后台失败统一出口：按 `background_failure_notify_llm` 回灌主 Agent，失败或关闭时经会话开关复核后直发兜底文本 |
 
 ### WebUI 创作台（`generation_tracker.py` / `web_studio_service.py` / `web_api.py`）

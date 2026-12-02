@@ -357,6 +357,8 @@ class ToolBatchDelivery(ToolBackgroundDelivery):
         delivered: bool,
         force_failed: bool = False,
         callback_suppressed: bool = False,
+        delivered_message: str | None = None,
+        failed_message: str | None = None,
     ) -> None:
         results = self._ordered_results()
         succeeded = sum(bool(item["success"]) for item in results)
@@ -372,13 +374,13 @@ class ToolBatchDelivery(ToolBackgroundDelivery):
         if not delivered and not callback_suppressed and status == "succeeded":
             status = "partial_success"
         if force_failed and delivered:
-            message = "批量生成失败，已通知 Agent"
+            message = delivered_message or "批量生成失败，已通知 Agent"
         elif force_failed and callback_suppressed:
             message = "批量生成失败，已按停止请求关闭回灌"
         elif force_failed:
-            message = "批量生成失败，失败通知未送达；可查询任务记录"
+            message = failed_message or "批量生成失败，失败通知未送达；可查询任务记录"
         elif delivered:
-            message = "批量生成已完成，Agent 已调用发送工具"
+            message = delivered_message or "批量生成已完成，Agent 已调用发送工具"
         elif callback_suppressed:
             message = (
                 "批量生成已完成，已按停止请求关闭回灌；可查询任务获取图片 URL/路径"
@@ -397,4 +399,108 @@ class ToolBatchDelivery(ToolBackgroundDelivery):
                 "failed_items": len(results) - succeeded,
                 "items": [_public_item(item) for item in results],
             },
+        )
+
+
+class NativeToolDelivery(ToolBackgroundDelivery):
+    """4.30 原生后台任务的记录投递方：只收尾后台记录，宿主唤醒由 is_background_task 负责。"""
+
+    async def deliver(self, job: Any, result: Any) -> None:
+        await self.finalize_success(job, result)
+
+    async def deliver_failure(self, job: Any) -> None:
+        await self.finalize_failure(job)
+
+    async def finalize_success(self, job: Any, result: Any) -> None:
+        """Job 成功：写入结果与图片位置；会话已停止时按关闭回灌口径收尾。"""
+        task_id = await self._wait_record()
+        image_urls, image_paths = split_artifacts(result.artifacts)
+        callback_stopped = _event_stopped(self._event)
+        logger.info(
+            f"[{self._scene}] 原生后台结果收尾: job_id={getattr(job, 'job_id', None)}, "
+            f"task_id={task_id}, state={getattr(job, 'state', None)}, stopped={callback_stopped}"
+        )
+        stats = result.stats
+        changes = single_task_record_changes(
+            success=True,
+            delivered=not callback_stopped,
+            callback_suppressed=callback_stopped,
+            result_data=(image_urls, image_paths, result.text, None),
+            stats={
+                "successful_provider": result.provider,
+                "successful_model": result.model,
+                "successful_model_alias": stats.get("successful_model_alias"),
+                "successful_candidate_id": result.candidate_id,
+            },
+        )
+        if not callback_stopped:
+            changes["message"] = "图片生成已完成，结果已返回主 Agent 处理"
+        await self._update_record(task_id, job, changes)
+
+    async def finalize_failure(self, job: Any) -> None:
+        """Job 失败/取消/中断：只收尾记录，失败结果由工具 call 返回给宿主唤醒。"""
+        task_id = await self._wait_record()
+        logger.warning(
+            f"[{self._scene}] 原生后台任务终态: job_id={getattr(job, 'job_id', None)}, "
+            f"task_id={task_id}, state={getattr(job, 'state', None)}, error_code={getattr(job, 'error_code', None)}"
+        )
+        if job.state is JobState.FAILED:
+            message = v2_failure_message(job, total_timeout=self._failure_timeout(job))
+            changes = single_task_record_changes(
+                success=False, delivered=False, result_data=message, stats={}
+            )
+        else:
+            changes = {
+                "status": "interrupted",
+                "message": (
+                    _CANCELLED_MESSAGE
+                    if job.state is JobState.CANCELLED
+                    else _INTERRUPTED_MESSAGE
+                ),
+            }
+        await self._update_record(task_id, job, changes)
+
+
+class NativeToolBatchDelivery(ToolBatchDelivery):
+    """4.30 原生后台批量：累计子项进度并收尾记录；最终结果由工具 call 返回宿主。"""
+
+    async def deliver(self, job: Any, result: Any) -> None:
+        await self.finalize_success(job)
+
+    async def deliver_failure(self, job: Any) -> None:
+        task_id = await self._wait_record()
+        if job.state is JobState.FAILED:
+            callback_stopped = _event_stopped(self._event)
+            await self._finalize_record(
+                task_id,
+                job,
+                delivered=False,
+                force_failed=True,
+                callback_suppressed=callback_stopped,
+                failed_message="批量生成失败，结果已返回主 Agent 处理",
+            )
+            return
+        await self._update_record(
+            task_id,
+            job,
+            {
+                "status": "interrupted",
+                "message": (
+                    "批量生成已取消"
+                    if job.state is JobState.CANCELLED
+                    else "批量生成已中断"
+                ),
+                "current_item": None,
+            },
+        )
+
+    async def finalize_success(self, job: Any) -> None:
+        task_id = await self._wait_record()
+        callback_stopped = _event_stopped(self._event)
+        await self._finalize_record(
+            task_id,
+            job,
+            delivered=not callback_stopped,
+            callback_suppressed=callback_stopped,
+            delivered_message="批量生成已完成，结果已返回主 Agent 处理",
         )

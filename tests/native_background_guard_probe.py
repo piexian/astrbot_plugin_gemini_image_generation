@@ -57,7 +57,6 @@ async def test_native_tool_pause_before_and_after_send(
         is_llm_enabled_for_session=AsyncMock(return_value=True),
     )
     monkeypatch.setattr(background_notify, "SessionServiceManager", services)
-    monkeypatch.setattr(background_notify, "PlainInput", None)
     monkeypatch.setattr(background_notify, "_OFFICIAL_API_READY", True)
     monkeypatch.setattr(background_notify, "get_session_tool_timeout", lambda *args: 15)
     monkeypatch.setattr(

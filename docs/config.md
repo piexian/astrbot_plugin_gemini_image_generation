@@ -90,7 +90,7 @@ google / gemini_interactions / vertex / openai / agnes_ai / xai / minimax / open
 | `sticker_grid` | `4x4` | 表情包提示词网格描述 |
 | `preserve_reference_image_size` | `false` | 改图时保留参考图尺寸 |
 | `max_inline_image_size_mb` | `2.0` | 本地图片 base64 编码阈值 |
-| `llm_tool_timeout_reserve_percent` | `50` | 为 `tool_call_timeout` 预留的百分比，剩余时间用于前台同步等待 |
+| `llm_tool_timeout_reserve_percent` | `50` | 为 `tool_call_timeout` 预留的百分比，剩余时间用于前台同步等待；仅 4.29 及以下生效，4.30+ 工具由宿主原生后台任务立即受理、不再前台等待 |
 | `llm_tool_reference_path_mode` | `whitelist` | LLM 工具 `reference_image_paths` 的本地路径权限模式 |
 | `llm_tool_reference_allowed_dirs` | `[]` | `whitelist` 模式下额外允许的参考图目录 |
 | `batch_max_images_per_task` | `10` | 单个命名提示词的目标图片数量上限；供应商原生单次上限更小时自动拆分补齐 |
@@ -99,7 +99,7 @@ google / gemini_interactions / vertex / openai / agnes_ai / xai / minimax / open
 | `generation_max_concurrency` | `3` | 指令、LLM、Studio 与外部插件共用的生成执行槽上限；重载生效 |
 | `generation_max_queue_size` | `100` | 全入口等待队列容量，不含执行请求；排队不占供应商请求超时，满时拒绝提交；重载生效 |
 | `background_task_retention_hours` | `24` | 后台任务状态记录保留时间；插件重启会把未完成任务标记为 `interrupted` |
-| `background_failure_notify_llm` | `true` | 无图片产出的后台生图失败时，由 AI 重新组织语言告知用户；回灌不可用或会话关闭 LLM 时发送简短失败提示，关闭本项时直发错误文本。有图片产出的后台结果始终反向激活 AI，要求调用 `send_message_to_user` 发送图片。会话已暂停、在黑名单中、原事件已停止或无法确认会话状态时，均跳过回灌与直发通知 |
+| `background_failure_notify_llm` | `true` | 仅 4.29 及以下生效：无图片产出的后台生图失败时，由 AI 重新组织语言告知用户；回灌不可用或会话关闭 LLM 时发送简短失败提示，关闭本项时直发错误文本。有图片产出的后台结果始终反向激活 AI，要求调用 `send_message_to_user` 发送图片。会话已暂停、在黑名单中、原事件已停止或无法确认会话状态时，均跳过回灌与直发通知。4.30+ 后台结果（含失败）由宿主原生后台任务统一唤醒 AI，不经本开关 |
 
 分辨率、长宽比、最大参考图数量、Google 文本响应、Google 搜索接地、OpenAI/OpenAI 兼容参数名等均在 `provider_settings.provider_overrides` 的各供应商条目内配置。
 
