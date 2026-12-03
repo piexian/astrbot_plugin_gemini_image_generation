@@ -14,7 +14,7 @@ import pytest_asyncio
 from PIL import Image
 
 # 复用现有宿主 stub（mcp / astrbot 桩）、事件假对象与限流器配置。
-from tests.test_llm_routing_and_tasks import _context, _Event
+from tests.test_llm_routing_and_tasks import _Event, _context
 from tests.test_rate_limiter import config as limiter_config
 from tests.test_rate_limiter import count
 from tl import llm_tools
@@ -684,6 +684,56 @@ async def test_zero_budget_race_takes_foreground_path(scripted, monkeypatch):
     assert record["message"] == "图片生成已完成，结果已返回主 Agent 处理"
     assert record["job_id"] == "job-fake-1"
     assert record["task_id"] in texts(native_result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "status"),
+    [(JobState.SUCCEEDED, "succeeded"), (JobState.FAILED, "failed")],
+)
+async def test_native_terminal_record_settles_when_cancelled_during_create(
+    scripted, monkeypatch, state, status
+):
+    monkeypatch.setattr(
+        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+    )
+    job = finished_job(state, job_id="job-fake-1", error_code="provider_error")
+    service = ScriptedService([job], attach=False)
+    env = scripted(service)
+    create_entered = asyncio.Event()
+    create_release = asyncio.Event()
+    original_create = env.manager.create
+
+    async def gated_create(*args, **kwargs):
+        create_entered.set()
+        await create_release.wait()
+        return await original_create(*args, **kwargs)
+
+    monkeypatch.setattr(env.manager, "create", gated_create)
+    event = new_event()
+    extras: dict[str, object] = {}
+    event.get_extra = extras.get
+    event.set_extra = extras.__setitem__
+    tool_task = asyncio.create_task(call(env, event=event))
+    try:
+        await asyncio.wait_for(create_entered.wait(), timeout=2)
+        tool_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tool_task
+    finally:
+        create_release.set()
+
+    async def settled():
+        records = list(env.manager._records.values())
+        return len(records) == 1 and records[0]["status"] == status
+
+    await eventually(settled)
+    (record,) = env.manager._records.values()
+    assert record["job_id"] == job.job_id
+    assert [entry[0] for entry in service.calls] == ["submit", "attach", "wait"]
+    if state is JobState.SUCCEEDED:
+        assert "关闭回灌" in record["message"]
+        assert record["items"][0]["image_urls"] == [URL]
 
 
 @pytest.mark.asyncio
