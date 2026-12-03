@@ -1,10 +1,12 @@
 {
   "metadata": {
-    "display_name": "Gemini 画像生成"
+    "display_name": "Gemini 画像生成",
+    "short_desc": "複数プロバイダーでの画像生成・編集・バッチ生成に対応し、参照画像、タスク照会、WebUI スタジオを利用できます。"
   },
   "views": {
     "studio": {
-      "title": "画像生成 Studio"
+      "title": "画像生成 Studio",
+      "description": "単体・バッチの生成を送信し、待ち状況、ギャラリー履歴、参照画像ライブラリを確認できます。"
     }
   },
   "strings": {

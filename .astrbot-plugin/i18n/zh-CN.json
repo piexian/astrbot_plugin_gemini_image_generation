@@ -1,10 +1,12 @@
 {
   "metadata": {
-    "display_name": "Gemini 图像生成"
+    "display_name": "Gemini 图像生成",
+    "short_desc": "多供应商生图、改图与批量生成，支持参考图、任务查询和 WebUI 创作台。"
   },
   "views": {
     "studio": {
-      "title": "图像生成创作台"
+      "title": "图像生成创作台",
+      "description": "提交单图或批量生图，查看排队进度、历史画廊与参考图库"
     }
   }
 }

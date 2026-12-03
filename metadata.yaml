@@ -1,11 +1,13 @@
 name: astrbot_plugin_gemini_image_generation
-desc: Gemini图像生成插件，支持生图和改图，支持自动获取头像作为参考
 display_name: Gemini 图像生成
+short_desc: 多供应商生图、改图与批量生成，支持参考图、任务查询和 WebUI 创作台。
+desc: Gemini图像生成插件，支持生图和改图，支持自动获取头像作为参考
 version: v4.1.4
 author: piexian
 repo: https://github.com/piexian/astrbot_plugin_gemini_image_generation
 social_link: https://plugins.eloina.cn/author/piexian
-astrbot_version: ">=4.10.4"
+category: media
+astrbot_version: ">=4.10.4,<5"
 support_platforms:
   - aiocqhttp
   - qq_official
@@ -13,3 +15,40 @@ support_platforms:
   - discord
   - telegram
   - weixin_oc
+links:
+  homepage: https://plugins.eloina.cn/author/piexian
+  issues: https://github.com/piexian/astrbot_plugin_gemini_image_generation/issues
+  documentation: https://github.com/piexian/astrbot_plugin_gemini_image_generation/tree/master/docs
+contributors:
+  - name: piexian
+    contact:
+      homepage: https://github.com/piexian
+  - name: MliKiowa
+    contact:
+      homepage: https://github.com/MliKiowa
+  - name: exynos967
+    contact:
+      homepage: https://github.com/exynos967
+  - name: zouyonghe
+    contact:
+      homepage: https://github.com/zouyonghe
+  - name: vmoranv
+    contact:
+      homepage: https://github.com/vmoranv
+  - name: YukiRa1n
+    contact:
+      homepage: https://github.com/YukiRa1n
+  - name: xunxiing
+    contact:
+      homepage: https://github.com/xunxiing
+  - name: Clhikari
+    contact:
+      homepage: https://github.com/Clhikari
+  - name: Dashu-Li
+    contact:
+      homepage: https://github.com/Dashu-Li
+views:
+  - name: studio
+    target: plugin_page
+    title: 图像生成创作台
+    description: 提交单图或批量生图，查看排队进度、历史画廊与参考图库

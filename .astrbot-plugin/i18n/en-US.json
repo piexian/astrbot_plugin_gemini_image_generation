@@ -1,10 +1,12 @@
 {
   "metadata": {
-    "display_name": "Gemini Image Generation"
+    "display_name": "Gemini Image Generation",
+    "short_desc": "Multi-provider image generation, editing and batch jobs with reference images, task lookup and a WebUI studio."
   },
   "views": {
     "studio": {
-      "title": "Image Creation Studio"
+      "title": "Image Creation Studio",
+      "description": "Submit single or batch jobs and review queue progress, gallery history and the reference library."
     }
   },
   "strings": {
