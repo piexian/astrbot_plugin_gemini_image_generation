@@ -2,7 +2,7 @@ name: astrbot_plugin_gemini_image_generation
 display_name: Gemini 图像生成
 short_desc: 多供应商生图、改图与批量生成，支持参考图、任务查询和 WebUI 创作台。
 desc: Gemini图像生成插件，支持生图和改图，支持自动获取头像作为参考
-version: v4.1.4
+version: v4.1.5
 author: piexian
 repo: https://github.com/piexian/astrbot_plugin_gemini_image_generation
 social_link: https://plugins.eloina.cn/author/piexian
