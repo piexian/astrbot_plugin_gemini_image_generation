@@ -10,19 +10,38 @@ _BACKGROUND_STOP_REGISTRY = Version("4.29.0b2")
 _NATIVE_BACKGROUND_TASK = Version("4.30.0a1")
 
 
+def _parse_version(raw_version: object) -> Version | None:
+    try:
+        return Version(raw_version)
+    except (InvalidVersion, TypeError):
+        return None
+
+
 def _detect_astrbot_version() -> Version | None:
-    """优先读取安装包版本，源码运行时读取 AstrBot 公开版本号。"""
+    """按运行时模块、旧版 CLI 和发行元数据顺序读取 AstrBot 版本。"""
+    try:
+        from astrbot import __version__ as raw_version
+    except (ImportError, AttributeError):
+        pass
+    else:
+        parsed_version = _parse_version(raw_version)
+        if parsed_version is not None:
+            return parsed_version
+
+    try:
+        from astrbot.cli import __version__ as raw_version
+    except (ImportError, AttributeError):
+        pass
+    else:
+        parsed_version = _parse_version(raw_version)
+        if parsed_version is not None:
+            return parsed_version
+
     try:
         raw_version = distribution_version("astrbot")
     except PackageNotFoundError:
-        try:
-            from astrbot.cli import __version__ as raw_version
-        except ImportError:
-            return None
-    try:
-        return Version(raw_version)
-    except InvalidVersion:
         return None
+    return _parse_version(raw_version)
 
 
 ASTRBOT_VERSION = _detect_astrbot_version()
