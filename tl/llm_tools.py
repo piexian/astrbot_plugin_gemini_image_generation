@@ -984,6 +984,9 @@ def _build_image_location_notice(
     return "\n".join(lines)
 
 
+_cancelled_record_tasks: set[asyncio.Task[None]] = set()
+
+
 async def _create_and_bind_background_record(
     plugin: Any,
     event: Any,
@@ -995,7 +998,7 @@ async def _create_and_bind_background_record(
     total_items: int | None = None,
     after_bind: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
-    """建档并绑定投递方，必要时在同一取消保护范围内收尾。"""
+    """建档并绑定投递方，必要时收尾并在取消后按停止口径校正。"""
     cancelled = False
     create_kwargs: dict[str, Any] = {
         "session_id": _event_session_id(event),
@@ -1022,11 +1025,27 @@ async def _create_and_bind_background_record(
             raise
         return record
 
+    protected_task = asyncio.ensure_future(_create_and_bind())
     try:
-        return await asyncio.shield(_create_and_bind())
+        return await asyncio.shield(protected_task)
     except asyncio.CancelledError:
         cancelled = True
         _mark_event_stopped(event)
+
+        async def _correct_record_after_cancel() -> None:
+            try:
+                record = await protected_task
+                if after_bind is not None and record:
+                    await after_bind()
+            except Exception as exc:  # noqa: BLE001
+                # 调用已经取消，后台收尾异常只能记录，不能再抛给宿主。
+                logger.warning(
+                    f"[后台任务] 取消后记录收尾校正失败: {redact_text(exc)[:240]}"
+                )
+
+        correction_task = asyncio.ensure_future(_correct_record_after_cancel())
+        _cancelled_record_tasks.add(correction_task)
+        correction_task.add_done_callback(_cancelled_record_tasks.discard)
         raise
 
 

@@ -14,7 +14,7 @@ import pytest_asyncio
 from PIL import Image
 
 # 复用现有宿主 stub（mcp / astrbot 桩）、事件假对象与限流器配置。
-from tests.test_llm_routing_and_tasks import _Event, _context
+from tests.test_llm_routing_and_tasks import _context, _Event
 from tests.test_rate_limiter import config as limiter_config
 from tests.test_rate_limiter import count
 from tl import llm_tools
@@ -731,9 +731,113 @@ async def test_native_terminal_record_settles_when_cancelled_during_create(
     (record,) = env.manager._records.values()
     assert record["job_id"] == job.job_id
     assert [entry[0] for entry in service.calls] == ["submit", "attach", "wait"]
+    assert record["items"][0]["delivery_success"] is False
+    assert "结果已返回主 Agent 处理" not in record["message"]
     if state is JobState.SUCCEEDED:
         assert "关闭回灌" in record["message"]
         assert record["items"][0]["image_urls"] == [URL]
+
+
+@pytest.mark.asyncio
+async def test_native_terminal_record_corrected_when_cancel_races_create_completion(
+    scripted, monkeypatch
+):
+    monkeypatch.setattr(
+        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+    )
+    service = ScriptedService([finished_job(job_id="job-fake-1")], attach=False)
+    env = scripted(service)
+    finalize_completed = asyncio.Event()
+    original_finalize = llm_tools.NativeToolDelivery.finalize_success
+
+    async def observed_finalize(self, job, result):
+        await original_finalize(self, job, result)
+        finalize_completed.set()
+
+    monkeypatch.setattr(
+        llm_tools.NativeToolDelivery, "finalize_success", observed_finalize
+    )
+    event = new_event()
+    extras: dict[str, object] = {}
+    event.get_extra = extras.get
+    event.set_extra = extras.__setitem__
+    tool_task = asyncio.create_task(call(env, event=event))
+    await asyncio.wait_for(finalize_completed.wait(), timeout=2)
+
+    # 受保护工作已经完成，但 shield 的外层等待尚未恢复时取消。
+    tool_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tool_task
+
+    async def stopped_record_settled():
+        records = list(env.manager._records.values())
+        return (
+            len(records) == 1
+            and records[0]["status"] == "succeeded"
+            and "关闭回灌" in records[0]["message"]
+            and records[0]["items"][0]["delivery_success"] is False
+        )
+
+    await eventually(stopped_record_settled)
+    (record,) = env.manager._records.values()
+    assert record["message"] == (
+        "图片生成已完成，已按停止请求关闭回灌；可查询任务获取图片 URL/路径"
+    )
+    assert record["items"][0]["delivery_success"] is False
+    assert record["items"][0]["image_urls"] == [URL]
+
+
+@pytest.mark.asyncio
+async def test_native_terminal_record_corrected_when_cancelled_during_update(
+    scripted, monkeypatch
+):
+    monkeypatch.setattr(
+        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+    )
+    service = ScriptedService([finished_job(job_id="job-fake-1")], attach=False)
+    env = scripted(service)
+    update_entered = asyncio.Event()
+    update_release = asyncio.Event()
+    original_update = env.manager.update
+
+    async def gated_update(task_id, **kwargs):
+        if kwargs.get("message") == "图片生成已完成，结果已返回主 Agent 处理":
+            update_entered.set()
+            await update_release.wait()
+        return await original_update(task_id, **kwargs)
+
+    monkeypatch.setattr(env.manager, "update", gated_update)
+    event = new_event()
+    extras: dict[str, object] = {}
+    event.get_extra = extras.get
+    event.set_extra = extras.__setitem__
+    tool_task = asyncio.create_task(call(env, event=event))
+    await asyncio.wait_for(update_entered.wait(), timeout=2)
+
+    # finalize_success 已按未停止状态组装更新，取消后再释放这次更新。
+    tool_task.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await tool_task
+    finally:
+        update_release.set()
+
+    async def stopped_record_settled():
+        records = list(env.manager._records.values())
+        return (
+            len(records) == 1
+            and records[0]["status"] == "succeeded"
+            and "关闭回灌" in records[0]["message"]
+            and records[0]["items"][0]["delivery_success"] is False
+        )
+
+    await eventually(stopped_record_settled)
+    (record,) = env.manager._records.values()
+    assert record["message"] == (
+        "图片生成已完成，已按停止请求关闭回灌；可查询任务获取图片 URL/路径"
+    )
+    assert record["items"][0]["delivery_success"] is False
+    assert record["items"][0]["image_urls"] == [URL]
 
 
 @pytest.mark.asyncio
