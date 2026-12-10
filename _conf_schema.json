@@ -2374,18 +2374,6 @@
         "hint": "超过此大小的本地图片将使用文件系统引用而非 base64 编码，减少内存占用。默认 2MB",
         "default": 2.0
       },
-      "llm_tool_timeout_reserve_percent": {
-        "name": "LLM Tool Timeout Reserve Percent",
-        "description": "LLM 工具超时预留百分比",
-        "hint": "LLM 工具触发生图时，会从当前会话工具超时配置中按比例预留安全时间。剩余时间用于前台同步等待；超出后转为后台生成，完成后反向激活 AI 并要求调用主动发送工具发送图片。默认 50%，例如 300 秒超时下，前台最多等待约 150 秒。仅 AstrBot 4.29 及以下生效；4.30+ 工具立即转入宿主原生后台任务，不再前台等待。",
-        "type": "int",
-        "default": 50,
-        "slider": {
-          "min": 1,
-          "max": 100,
-          "step": 1
-        }
-      },
       "llm_tool_reference_path_mode": {
         "description": "LLM 工具本地路径参考图模式",
         "type": "string",
@@ -2457,12 +2445,6 @@
           "max": 720,
           "step": 1
         }
-      },
-      "background_failure_notify_llm": {
-        "description": "后台失败回灌 LLM",
-        "type": "bool",
-        "hint": "开启后，LLM 工具触发的后台生图任务失败时不再向群内直发原始报错，而是让当前会话的 AI 重新组织语言告知用户；指令触发的流程不受影响。仅 AstrBot 4.29 及以下生效；4.30+ 后台结果（含失败）统一由宿主原生后台任务唤醒 AI，不经此开关。",
-        "default": true
       }
     }
   },

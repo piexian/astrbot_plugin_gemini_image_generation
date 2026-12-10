@@ -10,13 +10,10 @@
 - 搜索接地: {{ grounding_status }}
 - 自动头像: {{ avatar_status }}
 - 智能重试: {{ smart_retry_status }}
-- LLM超时: {{ tool_timeout }}秒
+- 生成时限: {{ total_timeout }}秒
 - 速率限制: {{ rate_limit_status }}
 - 表情包切分: {{ enable_sticker_split }}
 
-{% if timeout_warning %}
-> {{ timeout_warning }}
-{% endif %}
 
 ## 基础指令
 

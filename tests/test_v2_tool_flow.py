@@ -1,14 +1,14 @@
-"""LLM 工具单图在 v2 下的入口行为：前台完成、转后台、取消、额度与参考图。"""
+"""验证原生后台工具的结果、停止、额度与参考图边界。"""
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import json
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import mcp.types
 import pytest
 import pytest_asyncio
 from PIL import Image
@@ -72,59 +72,18 @@ class GatedClient:
         return list(self.urls), list(self.paths), self.text, None
 
 
-class FakeMcpTypes:
-    """CallToolResult 构建只需要这三个类型；宿主环境没有真实 mcp。"""
-
-    class TextContent:
-        def __init__(self, type, text):
-            self.type = type
-            self.text = text
-
-    class ImageContent:
-        def __init__(self, type, data, mimeType):
-            self.type = type
-            self.data = data
-            self.mimeType = mimeType
-
-    class CallToolResult:
-        def __init__(self, content):
-            self.content = content
-
-
 def texts(call_tool_result) -> str:
     return "\n".join(
         item.text for item in call_tool_result.content if hasattr(item, "text")
     )
 
 
-class Notifier:
-    """替身 notify_llm_background_result / report_background_failure。"""
-
-    def __init__(self):
-        self.ok = True
-        self.results: list[dict] = []
-        self.failures: list[tuple] = []
-
-    async def notify(self, plugin, event, task_result, *, notice, scene):
-        self.results.append(task_result)
-        return self.ok
-
-    async def report(self, plugin, event, failure_summary, *, scene, task_id=None):
-        self.failures.append((failure_summary, task_id))
-        return self.ok
-
-
 class AsyncioView:
-    """llm_tools 看到的 asyncio：转发一切，但禁止 create_task，可覆盖个别函数。"""
-
-    def __init__(self, **overrides):
-        self._overrides = overrides
+    """禁止工具自行启动生成任务，其他 asyncio 调用照常执行。"""
 
     def __getattr__(self, name):
         if name == "create_task":
             raise AssertionError("v2 分支不得调用 asyncio.create_task")
-        if name in self._overrides:
-            return self._overrides[name]
         return getattr(asyncio, name)
 
 
@@ -148,7 +107,6 @@ def make_plugin(tmp_path, service, client, *, allowed_dirs=(), candidates=()):
             preserve_reference_image_size=False,
             llm_tool_reference_path_mode="whitelist",
             llm_tool_reference_allowed_dirs=[str(path) for path in allowed_dirs],
-            llm_tool_timeout_reserve_percent=50,
             batch_max_tasks=5,
             batch_max_images_per_task=4,
             batch_concurrency=2,
@@ -158,14 +116,9 @@ def make_plugin(tmp_path, service, client, *, allowed_dirs=(), candidates=()):
             api_client=client,
             filter_valid_fn=lambda images, source: images or [],
         ),
-        message_sender=SimpleNamespace(
-            merge_available_images=lambda urls, paths: [*(urls or []), *(paths or [])],
-            prepare_text_content=lambda text, refs: text or "",
-        ),
         background_task_manager=BackgroundTaskManager(tmp_path / "bg"),
         _fetch_images_from_event=AsyncMock(return_value=([], [])),
         _ensure_v2_service=Mock(return_value=service),
-        get_tool_timeout=lambda event: 10,
         avatar_handler=SimpleNamespace(
             download_user_avatar=AsyncMock(return_value="avatar-b64")
         ),
@@ -182,44 +135,16 @@ def make_plugin(tmp_path, service, client, *, allowed_dirs=(), candidates=()):
     return plugin
 
 
-@pytest.fixture
-def notifier(monkeypatch):
-    recorder = Notifier()
-    monkeypatch.setattr(
-        "tl.background_dispatch.notify_llm_background_result", recorder.notify
-    )
-    monkeypatch.setattr(
-        "tl.background_dispatch.report_background_failure", recorder.report
-    )
-    monkeypatch.setattr(
-        "tl.v2_tool_delivery.report_background_failure", recorder.report
-    )
-    monkeypatch.setattr(
-        "tl.batch_generation.notify_llm_background_result", recorder.notify
-    )
-    monkeypatch.setattr(
-        "tl.batch_generation.report_background_failure", recorder.report
-    )
-    return recorder
-
-
-@pytest.fixture
-def fake_mcp(monkeypatch):
-    monkeypatch.setattr(llm_tools, "mcp", SimpleNamespace(types=FakeMcpTypes))
-
-
 @pytest_asyncio.fixture
-async def make_env(tmp_path, monkeypatch, fake_mcp):
-    """真实 v2 栈 + 假客户端的工具环境，并封死 v2 分支不该碰的旧路径机制。"""
+async def make_env(tmp_path, monkeypatch):
+    """用真实调度栈、临时存储和可控供应商驱动工具。"""
 
     built = []
 
     async def build(
         client=None,
         *,
-        foreground=5,
         service_options=None,
-        asyncio_overrides=None,
         **plugin_options,
     ):
         client = client or GatedClient()
@@ -231,12 +156,7 @@ async def make_env(tmp_path, monkeypatch, fake_mcp):
             **(service_options or {}),
         )
         plugin = make_plugin(tmp_path, service, client, **plugin_options)
-        monkeypatch.setattr(
-            llm_tools, "_resolve_foreground_wait_seconds", lambda *_: foreground
-        )
-        monkeypatch.setattr(
-            llm_tools, "asyncio", AsyncioView(**(asyncio_overrides or {}))
-        )
+        monkeypatch.setattr(llm_tools, "asyncio", AsyncioView())
         built.append((service, plugin))
         return SimpleNamespace(
             client=client,
@@ -268,308 +188,125 @@ async def call_batch(env, event=None, **kwargs):
     return await env.batch_tool.call(_context(event or new_event()), **kwargs)
 
 
-async def record_of(env, task_id):
-    return await env.manager.get(task_id, UMO)
-
-
 async def stored_jobs(env):
     return await env.service._scheduler.store.list_jobs()
 
 
-# ===== 前台按时完成 =====
-
-
 @pytest.mark.asyncio
-async def test_on_time_completion_returns_call_tool_result(
-    make_env, fake_mcp, monkeypatch, notifier
-):
-    env = await make_env()
-
-    result = await call(env, resolution="2K", aspect_ratio="3:2")
-
-    assert isinstance(result, FakeMcpTypes.CallToolResult)
-    assert URL in texts(result) and "ok" in texts(result)
-    assert env.manager._records == {}
-    (config,) = env.client.configs
-    assert (config.prompt, config.resolution, config.aspect_ratio) == (
-        "draw a cat",
-        "2K",
-        "3:2",
+async def test_native_single_returns_locations_and_task_id(make_env, tmp_path):
+    local = tmp_path / "out.png"
+    local.write_bytes(png_bytes())
+    inline = "data:image/png;base64," + base64.b64encode(png_bytes()).decode()
+    signed = URL + "?token=private"
+    env = await make_env(
+        GatedClient(urls=[URL, signed], paths=[str(local)], text=f"完成 {inline}")
     )
-    assert config.image_count == 1
+    event = new_event()
+    assert env.tool.is_background_task is True
+    result = await call(env, event=event, resolution="2K", aspect_ratio="3:2")
+    text = texts(result)
+    assert all(item.type == "text" for item in result.content)
+    assert text.index(str(local)) < text.index(URL)
+    assert "完成" in text and "data:" not in text and "token=" not in text
+    (record,) = await env.manager.list_for_session(UMO, limit=2)
+    assert record["status"] == "succeeded" and record["task_id"] in text
+    assert record["message"] == "图片生成已完成，结果已返回主 Agent 处理"
+    (config,) = env.client.configs
+    assert (
+        config.prompt,
+        config.resolution,
+        config.aspect_ratio,
+        config.image_count,
+    ) == ("draw a cat", "2K", "3:2", 1)
     env.plugin._ensure_v2_service.assert_called_once_with()
     (job,) = await stored_jobs(env)
-    assert job.state is JobState.SUCCEEDED
-    assert job.request.source == "llm_tool"
-    assert job.request.metadata["require_images"] is True
-    assert env.service._scheduler._deliveries == {}
-
-    # 4.30 原生后台：成功结果一次性返回并附插件任务号；记录 succeeded，旧回灌不调用。
-    monkeypatch.setattr(
-        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+    assert job.state is JobState.SUCCEEDED and job.job_id == record["job_id"]
+    assert (
+        job.request.source == "llm_tool"
+        and job.request.metadata["require_images"] is True
     )
-    native_env = await make_env()
-
-    native_result = await call(native_env, resolution="2K", aspect_ratio="3:2")
-
-    assert isinstance(native_result, FakeMcpTypes.CallToolResult)
-    assert URL in texts(native_result) and "ok" in texts(native_result)
-    (record,) = native_env.manager._records.values()
-    assert record["status"] == "succeeded"
-    assert record["message"] == "图片生成已完成，结果已返回主 Agent 处理"
-    assert record["task_id"] in texts(native_result)
-    assert notifier.results == [] and notifier.failures == []
+    assert env.service._scheduler._deliveries == {} and event.sent == []
 
 
 @pytest.mark.asyncio
-async def test_foreground_failure_uses_legacy_wording(make_env):
-    error = APIError("限流", 429, "rate_limit", retryable=False)
-    env = await make_env(GatedClient(error=error))
+async def test_native_result_includes_archived_history_reference(make_env, tmp_path):
+    from tl.generation_tracker import GenerationTracker
+    from tl.plugin_config import PluginConfig
+    from tl.v2_tracking import TrackerProjection
+    from tl.web_studio_service import WebStudioService
 
-    result = await call(env)
-
-    assert result == api_failure_message(
-        message="限流", status_code=429, error_type=None, total_timeout=120
-    )
-    assert env.manager._records == {}
+    local = tmp_path / "generated.png"
+    local.write_bytes(png_bytes())
+    tracker = GenerationTracker(tmp_path, 30)
+    studio = WebStudioService(None, tracker, PluginConfig(), tmp_path)
+    try:
+        env = await make_env(
+            GatedClient(urls=[], paths=[str(local)]),
+            service_options={
+                "observers": [TrackerProjection(tracker, studio.archive_images)]
+            },
+        )
+        env.plugin.generation_tracker = tracker
+        text = texts(await call(env))
+        (job,) = await stored_jobs(env)
+        history = tracker.get(job.job_id)
+        assert history["status"] == "succeeded"
+        (name,) = history["images"]
+        assert (studio.gallery_dir / name).is_file()
+        assert f"gen:{job.job_id}" in text and "gemini_image_share" in text
+    finally:
+        await studio.close()
+        await tracker.close()
 
 
 @pytest.mark.asyncio
-async def test_build_timeout_returns_image_locations_instead_of_background(
-    make_env, monkeypatch
-):
-    real_wait_for = asyncio.wait_for
-
-    def fast_wait_for(awaitable, timeout):
-        # 结果构建的 30 秒上限缩成毫秒，其余等待保持原样。
-        return real_wait_for(awaitable, 0.05 if timeout == 30 else timeout)
-
-    async def never_built(**kwargs):
-        await asyncio.sleep(30)
-
-    monkeypatch.setattr(llm_tools, "_build_call_tool_result", never_built)
-    env = await make_env(
-        GatedClient(urls=[URL], paths=[__file__]),
-        asyncio_overrides={"wait_for": fast_wait_for},
-    )
-
-    result = await call(env)
-
-    assert isinstance(result, str)
-    assert "send_message_to_user" in result and "image 组件" in result
-    assert f"图片1 (URL): {URL}" in result
-    assert f"图片2 (本地路径): {__file__}" in result
-    # Job 已结束，无法再挂投递：不建后台记录。
-    assert env.manager._records == {}
-    assert env.service._scheduler._deliveries == {}
+@pytest.mark.parametrize("failure", ["provider", "no_image"])
+async def test_native_single_records_failure_and_returns_task_id(make_env, failure):
+    if failure == "provider":
+        client = GatedClient(error=APIError("限流", 429, "rate_limit", retryable=False))
+        expected = api_failure_message(
+            message="限流", status_code=429, error_type=None, total_timeout=120
+        )
+    else:
+        client = GatedClient(urls=[], text="只有文本")
+        expected = IMAGE_FILE_MISSING_MESSAGE
+    env = await make_env(client)
+    event = new_event()
+    text = await call(env, event=event)
+    (record,) = await env.manager.list_for_session(UMO, limit=2)
+    assert record["status"] == "failed" and record["message"] == expected
+    assert expected in text and record["task_id"] in text
     (job,) = await stored_jobs(env)
-    assert job.state is JobState.SUCCEEDED
+    assert job.state is JobState.FAILED and record["job_id"] == job.job_id
+    assert event.sent == []
 
 
 @pytest.mark.asyncio
-async def test_text_only_result_returns_the_legacy_missing_file_text(make_env):
-    env = await make_env(GatedClient(urls=[], text="只有文本"))
-
-    result = await call(env)
-
-    # 与旧路径一致：没有图片就是失败，哪怕供应商返回了文本。
-    assert result == IMAGE_FILE_MISSING_MESSAGE
-    assert env.manager._records == {}
+async def test_scheduler_cancellation_marks_native_record_interrupted(make_env):
+    env = await make_env(GatedClient(gate=asyncio.Event()))
+    task = asyncio.create_task(call(env))
+    await asyncio.wait_for(env.client.started.wait(), 2)
     (job,) = await stored_jobs(env)
-    assert job.state is JobState.FAILED
-    assert job.error_code == "provider_no_image"
-
-
-def test_image_location_notice_appends_config_notice():
-    text = llm_tools._build_image_location_notice([URL], "配置提示")
-
-    assert text.splitlines()[-1] == "配置提示"
-    assert "send_message_to_user" in text
-
-
-# ===== 转后台与投递 =====
-
-
-@pytest.mark.asyncio
-async def test_timeout_moves_to_background_and_delivers_through_adapter(
-    make_env, notifier
-):
-    gate = asyncio.Event()
-    env = await make_env(GatedClient(gate=gate), foreground=0.05)
-
-    result = await call(env)
-
-    payload = json.loads(result)
-    assert payload["status"] == "running"
-    assert payload["routing_mode"] == "full_polling"
-    assert "[图像生成任务已转入后台]" in payload["message"]
-    task_id = payload["task_id"]
-    record = await record_of(env, task_id)
-    assert record["kind"] == "single" and record["status"] == "running"
-    assert env.service._scheduler._deliveries
-
-    gate.set()
-
-    async def delivered():
-        return (await record_of(env, task_id))["status"] == "succeeded"
-
-    await eventually(delivered)
-    record = await record_of(env, task_id)
-    assert notifier.results == [
-        {
-            "task_id": task_id,
-            "status": "succeeded",
-            "image_urls": [URL],
-            "image_paths": [],
-            "text_content": "ok",
-        }
-    ]
-    assert record["message"] == "图片生成已完成并发送"
-    assert record["items"][0]["delivery_success"] is True
-
-    # 记录里的 job_id 就是调度器的 Job，且该 Job 经投递阶段正常结束。
-    async def job_succeeded():
-        status = await env.service.get_status(record["job_id"])
-        return status.state is JobState.SUCCEEDED
-
-    await eventually(job_succeeded)
-
-
-@pytest.mark.asyncio
-async def test_zero_foreground_budget_goes_background_immediately(make_env, notifier):
-    gate = asyncio.Event()
-    env = await make_env(GatedClient(gate=gate), foreground=0)
-
-    result = await call(env)
-
-    payload = json.loads(result)
-    assert "[图像生成任务已启动]" in payload["message"]
-    assert "前台等待" not in payload["message"]
-    task_id = payload["task_id"]
-    gate.set()
-
-    async def delivered():
-        return bool(notifier.results)
-
-    await eventually(delivered)
-    assert notifier.results[0]["task_id"] == task_id
-
-
-@pytest.mark.asyncio
-async def test_undelivered_background_result_is_recorded_as_partial(make_env, notifier):
-    notifier.ok = False
-    gate = asyncio.Event()
-    env = await make_env(GatedClient(gate=gate), foreground=0)
-
-    task_id = json.loads(await call(env))["task_id"]
-    gate.set()
-
-    async def finished():
-        record = await record_of(env, task_id)
-        return record["status"] != "running"
-
-    await eventually(finished)
-    record = await record_of(env, task_id)
-    assert record["status"] == "partial_success"
-
-    # 未送达：Job 以 PARTIAL + delivery_failed 结束，结果仍保留。
-    async def job_partial():
-        status = await env.service.get_status(record["job_id"])
-        return status.state is JobState.PARTIAL
-
-    await eventually(job_partial)
-    status = await env.service.get_status(record["job_id"])
-    assert status.error_code == "delivery_failed"
-    assert status.result is not None
-
-
-@pytest.mark.asyncio
-async def test_background_failure_is_reported_and_recorded(make_env, notifier):
-    gate = asyncio.Event()
-    error = APIError("限流", 429, "rate_limit", retryable=False)
-    env = await make_env(GatedClient(gate=gate, error=error), foreground=0)
-
-    task_id = json.loads(await call(env))["task_id"]
-    gate.set()
-
-    async def reported():
-        return bool(notifier.failures)
-
-    await eventually(reported)
-    expected = api_failure_message(
-        message="限流", status_code=429, error_type=None, total_timeout=120
-    )
-    assert notifier.failures == [(expected, task_id)]
-
-    async def failed():
-        return (await record_of(env, task_id))["status"] == "failed"
-
-    await eventually(failed)
-    record = await record_of(env, task_id)
-    assert record["message"] == expected
-    assert (await env.service.get_status(record["job_id"])).state is JobState.FAILED
-
-
-@pytest.mark.asyncio
-async def test_background_text_only_result_is_reported_as_failure(make_env, notifier):
-    gate = asyncio.Event()
-    env = await make_env(GatedClient(urls=[], text="只有文本", gate=gate), foreground=0)
-
-    task_id = json.loads(await call(env))["task_id"]
-    gate.set()
-
-    async def failed():
-        return (await record_of(env, task_id))["status"] == "failed"
-
-    await eventually(failed)
-    assert notifier.failures == [(IMAGE_FILE_MISSING_MESSAGE, task_id)]
-    assert notifier.results == []
-    assert (await record_of(env, task_id))["message"] == IMAGE_FILE_MISSING_MESSAGE
-
-
-@pytest.mark.asyncio
-async def test_cancelled_background_job_marks_record_interrupted(make_env, notifier):
-    gate = asyncio.Event()
-    env = await make_env(GatedClient(gate=gate), foreground=0)
-    task_id = json.loads(await call(env))["task_id"]
-    await asyncio.wait_for(env.client.started.wait(), 5)
-    (job,) = await stored_jobs(env)
-
     await env.service.cancel(job.job_id)
-
-    record = await record_of(env, task_id)
-    assert record["status"] == "interrupted"
-    assert record["job_id"] == job.job_id
-    # 取消不是失败：不唤醒 Agent，也不发失败提示。
-    assert notifier.failures == [] and notifier.results == []
+    text = await asyncio.wait_for(task, 2)
+    (record,) = await env.manager.list_for_session(UMO, limit=2)
+    assert record["status"] == "interrupted" and record["job_id"] == job.job_id
+    assert record["task_id"] in text
 
 
 @pytest.mark.asyncio
-async def test_record_creation_failure_does_not_stall_the_delivery(
-    make_env, notifier, monkeypatch
-):
+async def test_record_creation_failure_releases_waiting_delivery(make_env, monkeypatch):
     gate = asyncio.Event()
-    env = await make_env(GatedClient(gate=gate), foreground=0)
-
-    async def broken_create(**kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(env.manager, "create", broken_create)
-
-    result = await call(env)
-
-    assert result == "❌ 图片生成过程中出错：disk full"
+    env = await make_env(GatedClient(gate=gate))
+    monkeypatch.setattr(
+        env.manager, "create", AsyncMock(side_effect=OSError("disk full"))
+    )
+    with pytest.raises(OSError, match="disk full"):
+        await call(env)
     gate.set()
-
-    async def delivered():
-        return bool(notifier.results)
-
-    # 没有记录可绑定：投递方不必等满绑定超时，结果仍经 Agent 送达（无任务号）。
-    await eventually(delivered, timeout=2.0)
-    assert notifier.results[0]["task_id"] == ""
-
-
-# ===== 判定点竞态 =====
+    (job,) = await stored_jobs(env)
+    assert (await env.service.wait(job.job_id, timeout=2)).state is JobState.SUCCEEDED
+    assert await env.manager.list_for_session(UMO, limit=2) == []
 
 
 class ScriptedService:
@@ -621,18 +358,12 @@ def finished_job(state=JobState.SUCCEEDED, **fields):
 
 
 @pytest.fixture
-def scripted(tmp_path, monkeypatch, fake_mcp):
-    """用脚本化服务驱动工具；foreground 由用例通过返回值设置。"""
+def scripted(tmp_path):
+    """控制等待和登记的先后顺序，验证终态竞态。"""
 
-    built = []
-
-    def build(service, *, foreground=5, **plugin_options):
-        monkeypatch.setattr(
-            llm_tools, "_resolve_foreground_wait_seconds", lambda *_: foreground
-        )
+    def build(service, **plugin_options):
         client = GatedClient()
         plugin = make_plugin(tmp_path, service, client, **plugin_options)
-        built.append(plugin)
         return SimpleNamespace(
             service=service,
             plugin=plugin,
@@ -644,46 +375,22 @@ def scripted(tmp_path, monkeypatch, fake_mcp):
 
 
 @pytest.mark.asyncio
-async def test_timeout_race_after_decision_point_takes_foreground_path(scripted):
-    service = ScriptedService([asyncio.TimeoutError(), finished_job()], attach=False)
-    env = scripted(service, foreground=0.5)
-
-    result = await call(env)
-
-    assert isinstance(result, FakeMcpTypes.CallToolResult)
-    assert [call[0] for call in service.calls] == ["submit", "wait", "attach", "wait"]
-    # 判定点已过：拿结果用调度器给出的等待上限，不建后台记录、不取消。
-    assert service.calls[3] == ("wait", service.result_wait_timeout(120))
-    assert env.manager._records == {}
-
-
-@pytest.mark.asyncio
-async def test_zero_budget_race_takes_foreground_path(scripted, monkeypatch):
-    service = ScriptedService([finished_job()], attach=False)
-    env = scripted(service, foreground=0)
-
-    result = await call(env)
-
-    assert isinstance(result, FakeMcpTypes.CallToolResult)
-    assert [call[0] for call in service.calls] == ["submit", "attach", "wait"]
-    assert env.manager._records == {}
-
-    # 4.30 原生后台：attach 失败（判定点已过）时补建记录并立即按终态收口。
-    monkeypatch.setattr(
-        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
+async def test_native_terminal_failure_after_failed_attach_records_error(scripted):
+    service = ScriptedService(
+        [
+            finished_job(
+                JobState.FAILED, job_id="job-fake-1", error_code="provider_no_image"
+            )
+        ],
+        attach=False,
     )
-    native_service = ScriptedService([finished_job(job_id="job-fake-1")], attach=False)
-    native_env = scripted(native_service, foreground=0)
-
-    native_result = await call(native_env)
-
-    assert isinstance(native_result, FakeMcpTypes.CallToolResult)
-    assert [call[0] for call in native_service.calls] == ["submit", "attach", "wait"]
-    (record,) = native_env.manager._records.values()
-    assert record["status"] == "succeeded"
-    assert record["message"] == "图片生成已完成，结果已返回主 Agent 处理"
+    env = scripted(service)
+    result = await call(env)
+    (record,) = await env.manager.list_for_session(UMO, limit=2)
+    assert record["status"] == "failed"
     assert record["job_id"] == "job-fake-1"
-    assert record["task_id"] in texts(native_result)
+    assert IMAGE_FILE_MISSING_MESSAGE in result and record["task_id"] in result
+    assert [entry[0] for entry in service.calls] == ["submit", "attach", "wait"]
 
 
 @pytest.mark.asyncio
@@ -694,9 +401,6 @@ async def test_zero_budget_race_takes_foreground_path(scripted, monkeypatch):
 async def test_native_terminal_record_settles_when_cancelled_during_create(
     scripted, monkeypatch, state, status
 ):
-    monkeypatch.setattr(
-        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
-    )
     job = finished_job(state, job_id="job-fake-1", error_code="provider_error")
     service = ScriptedService([job], attach=False)
     env = scripted(service)
@@ -742,21 +446,16 @@ async def test_native_terminal_record_settles_when_cancelled_during_create(
 async def test_native_terminal_record_corrected_when_cancel_races_create_completion(
     scripted, monkeypatch
 ):
-    monkeypatch.setattr(
-        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
-    )
     service = ScriptedService([finished_job(job_id="job-fake-1")], attach=False)
     env = scripted(service)
     finalize_completed = asyncio.Event()
-    original_finalize = llm_tools.NativeToolDelivery.finalize_success
+    original_finalize = llm_tools.NativeToolDelivery.deliver
 
     async def observed_finalize(self, job, result):
         await original_finalize(self, job, result)
         finalize_completed.set()
 
-    monkeypatch.setattr(
-        llm_tools.NativeToolDelivery, "finalize_success", observed_finalize
-    )
+    monkeypatch.setattr(llm_tools.NativeToolDelivery, "deliver", observed_finalize)
     event = new_event()
     extras: dict[str, object] = {}
     event.get_extra = extras.get
@@ -791,9 +490,6 @@ async def test_native_terminal_record_corrected_when_cancel_races_create_complet
 async def test_native_terminal_record_corrected_when_cancelled_during_update(
     scripted, monkeypatch
 ):
-    monkeypatch.setattr(
-        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
-    )
     service = ScriptedService([finished_job(job_id="job-fake-1")], attach=False)
     env = scripted(service)
     update_entered = asyncio.Event()
@@ -814,7 +510,7 @@ async def test_native_terminal_record_corrected_when_cancelled_during_update(
     tool_task = asyncio.create_task(call(env, event=event))
     await asyncio.wait_for(update_entered.wait(), timeout=2)
 
-    # finalize_success 已按未停止状态组装更新，取消后再释放这次更新。
+    # 取消发生在正常结果已经组装、记录尚未写入的时刻。
     tool_task.cancel()
     try:
         with pytest.raises(asyncio.CancelledError):
@@ -841,30 +537,11 @@ async def test_native_terminal_record_corrected_when_cancelled_during_update(
 
 
 @pytest.mark.asyncio
-async def test_result_wait_timeout_after_failed_attach_cancels_job(
-    scripted, monkeypatch
+async def test_native_wait_timeout_or_stop_after_failed_attach_leaves_no_running_record(
+    scripted,
 ):
-    service = ScriptedService(
-        [asyncio.TimeoutError(), asyncio.TimeoutError()], attach=False
-    )
-    env = scripted(service, foreground=0.5)
-
-    result = await call(env)
-
-    assert result == api_failure_message(
-        message="生成等待超时",
-        status_code=None,
-        error_type="timeout",
-        total_timeout=120,
-    )
-    assert service.calls[-1] == ("cancel", "job-fake-1")
-
-    # 4.30 原生后台：attach 失败后等待超时/取消都不取消 Job，也不留悬挂记录。
-    monkeypatch.setattr(
-        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
-    )
     native_service = ScriptedService([asyncio.TimeoutError()], attach=False)
-    native_env = scripted(native_service, foreground=0.5)
+    native_env = scripted(native_service)
 
     native_result = await call(native_env)
 
@@ -878,7 +555,7 @@ async def test_result_wait_timeout_after_failed_attach_cancels_job(
     assert native_env.manager._records == {}
 
     cancelled_service = ScriptedService([asyncio.CancelledError()], attach=False)
-    cancelled_env = scripted(cancelled_service, foreground=0.5)
+    cancelled_env = scripted(cancelled_service)
     with pytest.raises(asyncio.CancelledError):
         await call(cancelled_env)
     assert ("cancel", "job-fake-1") not in cancelled_service.calls
@@ -886,84 +563,39 @@ async def test_result_wait_timeout_after_failed_attach_cancels_job(
 
 
 @pytest.mark.asyncio
-async def test_wait_error_cancels_job_and_reports(scripted):
-    service = ScriptedService([RuntimeError("store down")])
-    env = scripted(service, foreground=0.5)
-
-    result = await call(env)
-
-    assert result == "❌ 图片生成过程中出错：store down"
-    assert service.calls[-1] == ("cancel", "job-fake-1")
-    assert env.manager._records == {}
-
-
-@pytest.mark.asyncio
-async def test_real_scheduler_race_between_timeout_and_decision_point(
-    make_env, notifier, fake_mcp
+async def test_native_attach_after_scheduler_decision_settles_record(
+    make_env, monkeypatch
 ):
-    """超时触发后、工具恢复前 Job 已走完：attach 被拒，按前台处理。"""
+    env = await make_env()
+    original_submit = env.plugin.image_generator.submit_v2
 
-    gate = asyncio.Event()
-    env = await make_env(GatedClient(gate=gate), foreground=0.05)
-    real_wait = env.service.wait
+    async def submit_finished(**kwargs):
+        submission = await original_submit(**kwargs)
+        await env.service.wait(submission.handle.job_id, timeout=2)
+        return submission
 
-    async def racing_wait(job_id, timeout=None):
-        if timeout != 0.05:
-            return await real_wait(job_id, timeout=timeout)
-        try:
-            return await real_wait(job_id, timeout=timeout)
-        except asyncio.TimeoutError:
-            # 工具恢复之前 Job 已走完：此时登记投递必然被拒绝。
-            gate.set()
-            await real_wait(job_id, timeout=5)
-            raise
-
-    env.service.wait = racing_wait
-
-    result = await call(env)
-
-    assert isinstance(result, FakeMcpTypes.CallToolResult)
-    assert env.manager._records == {}
-    assert notifier.results == []
-
-
-# ===== 取消 =====
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("deliver", ["user", "return"])
-async def test_cancelling_the_tool_call_cancels_the_job(
-    make_env, deliver, monkeypatch, notifier
-):
-    gate = asyncio.Event()
-    env = await make_env(GatedClient(gate=gate), foreground=30)
-
-    task = asyncio.create_task(call(env, deliver=deliver))
-    await asyncio.wait_for(env.client.started.wait(), 5)
-    task.cancel()
-
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
+    monkeypatch.setattr(env.plugin.image_generator, "submit_v2", submit_finished)
+    event = new_event()
+    result = await call(env, event=event)
     (job,) = await stored_jobs(env)
-    assert job.state is JobState.CANCELLED
-    assert env.client.cancelled
-    assert env.manager._records == {}
-    assert env.service._scheduler._tasks == {}
+    (record,) = await env.manager.list_for_session(UMO, limit=2)
+    assert record["job_id"] == job.job_id
+    assert record["status"] == "succeeded"
+    assert record["task_id"] in texts(result)
+    assert event.sent == []
 
-    # 4.30 原生后台：取消 call 不取消已受理 Job；模拟宿主停止标记后释放生成，
-    # 记录仍由投递方按关闭回灌口径最终收口。
-    monkeypatch.setattr(
-        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
-    )
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver", ["user", "return", "forum"])
+async def test_stopping_native_tool_does_not_cancel_accepted_job(make_env, deliver):
     native_gate = asyncio.Event()
-    native_env = await make_env(GatedClient(gate=native_gate), foreground=30)
+    native_env = await make_env(GatedClient(gate=native_gate))
     event = new_event()
     extras: dict[str, object] = {}
     event.get_extra = extras.get
     event.set_extra = extras.__setitem__
 
-    native_task = asyncio.create_task(call(native_env, event=event))
+    native_task = asyncio.create_task(call(native_env, event=event, deliver=deliver))
     await asyncio.wait_for(native_env.client.started.wait(), 2)
     # 宿主停止：先置停止标记，再取消原生后台任务（call）。
     extras["agent_stop_requested"] = True
@@ -971,9 +603,8 @@ async def test_cancelling_the_tool_call_cancels_the_job(
     with pytest.raises(asyncio.CancelledError):
         await native_task
 
-    # 两个环境共用 tmp_path 下的 JobStore：旧 Job 已取消，运行中的即原生 Job。
-    jobs = await stored_jobs(native_env)
-    native_job_id = next(job.job_id for job in jobs if job.state is JobState.RUNNING)
+    (job,) = await stored_jobs(native_env)
+    native_job_id = job.job_id
     assert not native_env.client.cancelled
     native_gate.set()
 
@@ -991,7 +622,8 @@ async def test_cancelling_the_tool_call_cancels_the_job(
     record = next(iter(native_env.manager._records.values()))
     assert record["job_id"] == native_job_id
     assert "关闭回灌" in record["message"]
-    assert notifier.results == [] and notifier.failures == []
+    assert event.sent == []
+    assert record["items"][0]["delivery_success"] is False
 
 
 # ===== deliver=return =====
@@ -1038,7 +670,7 @@ class RecordingQuota:
 
 
 @pytest.mark.asyncio
-async def test_quota_is_reserved_at_submit_with_event_and_cost_one(make_env, fake_mcp):
+async def test_quota_is_reserved_at_submit_with_event_and_cost_one(make_env):
     quota = RecordingQuota()
     env = await make_env(service_options={"quota": quota})
     event = _Event()
@@ -1052,9 +684,7 @@ async def test_quota_is_reserved_at_submit_with_event_and_cost_one(make_env, fak
 
 
 @pytest.mark.asyncio
-async def test_real_limiter_charges_once_and_denial_uses_its_message(
-    make_env, fake_mcp
-):
+async def test_real_limiter_charges_once_and_denial_uses_its_message(make_env):
     limiter = RateLimiter(limiter_config(session_max=1))
     env = await make_env(service_options={"quota": RateLimiterQuota(lambda: limiter)})
     # 真实限流器要求完整 UMO（platform:MessageType:session）。
@@ -1064,7 +694,7 @@ async def test_real_limiter_charges_once_and_denial_uses_its_message(
         first = await call(env, event)
         second = await call(env, event)
 
-        assert isinstance(first, FakeMcpTypes.CallToolResult)
+        assert isinstance(first, mcp.types.CallToolResult)
         assert "已达上限" in second
         assert count(limiter, FULL_UMO) == 1
         assert len(env.client.configs) == 1
@@ -1347,9 +977,7 @@ def batch_tasks():
 
 
 @pytest.mark.asyncio
-async def test_batch_v2_uses_parent_children_and_delivers_without_legacy_task(
-    make_env, notifier, monkeypatch
-):
+async def test_native_batch_returns_one_summary_for_all_children(make_env):
     quota = RecordingQuota()
     client = BatchClient()
     env = await make_env(
@@ -1358,34 +986,20 @@ async def test_batch_v2_uses_parent_children_and_delivers_without_legacy_task(
         candidates=batch_candidates(),
     )
     event = _Event()
-    payload = json.loads(await call_batch(env, event, tasks=batch_tasks()))
-
-    assert payload["status"] == "running"
-    task_id = payload["task_id"]
-    assert env.service._scheduler._deliveries
-
-    async def delivered():
-        return bool(notifier.results)
-
-    await eventually(delivered)
-    record = await record_of(env, task_id)
+    assert env.batch_tool.is_background_task is True
+    text = await call_batch(env, event, tasks=batch_tasks())
+    (record,) = await env.manager.list_for_session(UMO, limit=2)
     assert record["kind"] == "batch"
     assert record["status"] == "succeeded"
     assert (record["completed_items"], record["succeeded_items"]) == (2, 2)
     assert record["failed_items"] == 0
     assert record["job_id"]
-    assert notifier.results[0]["task_id"] == task_id
-    assert [item["name"] for item in notifier.results[0]["items"]] == ["a", "b"]
-
-    # 回灌发生在父 Job 落终态之前，父状态用轮询等待，避免竞态。
-    async def parent_succeeded():
-        jobs = await stored_jobs(env)
-        parent = next(
-            (job for job in jobs if job.request.metadata.get("batch_parent")), None
-        )
-        return parent is not None and parent.state is JobState.SUCCEEDED
-
-    await eventually(parent_succeeded)
+    assert record["task_id"] in text
+    assert "成功 2/2 项" in text
+    for url in ("a-1.png", "b-1.png", "b-2.png"):
+        assert text.count(url) == 1
+    assert [item["name"] for item in record["items"]] == ["a", "b"]
+    assert event.sent == []
     jobs = await stored_jobs(env)
     assert len(jobs) == 3
     parent = next(job for job in jobs if job.request.metadata.get("batch_parent"))
@@ -1412,30 +1026,6 @@ async def test_batch_v2_uses_parent_children_and_delivers_without_legacy_task(
     assert [
         config.image_count for config in client.configs if config.prompt == "b"
     ] == [2, 1]
-
-    # 4.30 原生批量：等父 Job 终态后一次性返回聚合文本并附插件任务号；旧回灌不再调用。
-    monkeypatch.setattr(
-        llm_tools.astrbot_compat, "has_native_background_task", lambda: True
-    )
-    native_client = BatchClient()
-    native_env = await make_env(
-        native_client,
-        service_options={"quota": RecordingQuota()},
-        candidates=batch_candidates(),
-    )
-
-    native_text = await call_batch(native_env, tasks=batch_tasks())
-
-    assert isinstance(native_text, str)
-    assert "成功 2/2 项" in native_text
-    assert "https://img.test/a-1.png" in native_text
-    # 两个环境共用 tmp_path 下的记录目录，按返回文本里的任务号精确读取。
-    native_task_id = native_text.split("批量生图任务 ", 1)[1].split(" ", 1)[0]
-    native_record = await record_of(native_env, native_task_id)
-    assert native_record["kind"] == "batch"
-    assert native_record["status"] == "succeeded"
-    assert native_record["task_id"] in native_text
-    assert len(notifier.results) == 1  # 仍只有旧版那次回灌
 
 
 @pytest.mark.asyncio
@@ -1522,45 +1112,37 @@ async def test_v2_custom_size_mode_ignores_tool_size(make_env):
 
 
 @pytest.mark.asyncio
-async def test_v2_batch_ignores_size(make_env, notifier):
+async def test_v2_batch_ignores_size(make_env):
     client = BatchClient()
     env = await make_env(client, candidates=batch_candidates())
     env.plugin.cfg.preserve_reference_image_size = True
     env.plugin._fetch_images_from_event.return_value = ([_png_data_uri()], [])
 
-    payload = json.loads(
-        await call_batch(
-            env,
-            tasks=[
-                {
-                    "name": "explicit",
-                    "prompt": "a",
-                    "image_count": 1,
-                    "provider": "legacy",
-                    "use_reference_images": True,
-                    "size": "not-a-size",
-                    "resolution": "4K",
-                    "aspect_ratio": "1:1",
-                },
-                {
-                    "name": "size-only",
-                    "prompt": "b",
-                    "image_count": 1,
-                    "provider": "legacy",
-                    "use_reference_images": True,
-                    "size": "2048x2048",
-                },
-            ],
-        )
+    result = await call_batch(
+        env,
+        tasks=[
+            {
+                "name": "explicit",
+                "prompt": "a",
+                "image_count": 1,
+                "provider": "legacy",
+                "use_reference_images": True,
+                "size": "not-a-size",
+                "resolution": "4K",
+                "aspect_ratio": "1:1",
+            },
+            {
+                "name": "size-only",
+                "prompt": "b",
+                "image_count": 1,
+                "provider": "legacy",
+                "use_reference_images": True,
+                "size": "2048x2048",
+            },
+        ],
     )
 
-    assert payload["status"] == "running"
-
-    async def generated():
-        return len(client.configs) >= 2
-
-    await eventually(generated)
-
+    assert "成功 2/2 项" in result
     configs = {config.prompt: config for config in client.configs}
     explicit = configs["a"]
     assert explicit.resolution == "4K"
@@ -1587,7 +1169,7 @@ async def test_template_applies_prompt_defaults_and_history_metadata(
 
     result = await call(env, prompt="一只猫", template="poster")
 
-    assert isinstance(result, FakeMcpTypes.CallToolResult)
+    assert isinstance(result, mcp.types.CallToolResult)
     config = env.client.configs[0]
     assert config.prompt == render_template(builtin_template("poster"), "一只猫")
     assert config.resolution == "2K"
@@ -1661,12 +1243,6 @@ async def test_batch_top_level_defaults_apply_and_tasks_override(
         ],
     )
 
-    # 批量走后台投递，等两项都真正生成完再断言。
-    async def generated():
-        return len(client.configs) >= 2
-
-    await eventually(generated)
-
     configs = {config.prompt: config for config in client.configs}
     # 模板渲染进 prompt；顶层默认尺寸/质量落到未覆盖的条目。
     inherited = next(cfg for prompt, cfg in configs.items() if "inh" in prompt)
@@ -1682,8 +1258,8 @@ async def test_batch_top_level_defaults_apply_and_tasks_override(
 
 
 @pytest.mark.asyncio
-async def test_batch_template_id_reaches_v2_and_legacy_paths(make_env, tmp_path):
-    """批量条目的模板 ID 进 v2 请求元数据，也进旧路径的 invoke 入参。"""
+async def test_batch_template_id_reaches_child_request(make_env, tmp_path):
+    """批量条目的模板 ID 随子请求一起保存。"""
 
     from tl.prompt_templates import PromptTemplateStore
 
@@ -1944,12 +1520,10 @@ async def test_cancel_preserve_settled_keeps_result_ready_observer_intact(make_e
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["single", "batch"])
-async def test_background_record_survives_cancellation_during_create(
-    make_env, notifier, kind
-):
+async def test_background_record_survives_cancellation_during_create(make_env, kind):
     gen_gate = asyncio.Event()
     client = GatedClient(gate=gen_gate)
-    env = await make_env(client, foreground=0, candidates=batch_candidates())
+    env = await make_env(client, candidates=batch_candidates())
 
     create_entered = asyncio.Event()
     create_release = asyncio.Event()
@@ -1998,7 +1572,7 @@ async def test_background_record_survives_cancellation_during_create(
         )
 
     await eventually(settled)
-    assert notifier.results == []
+    assert event.sent == []
     record = next(iter(env.manager._records.values()))
     assert record["kind"] == kind
     assert "关闭回灌" in record["message"]

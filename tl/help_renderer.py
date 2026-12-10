@@ -208,7 +208,7 @@ def render_text(template_data: dict) -> str:
 • 模型: {template_data.get("model", "N/A")}
 • 分辨率: {template_data.get("resolution", "N/A")}
 • API密钥: {template_data.get("api_keys_count", 0)}个
-• LLM工具超时: {template_data.get("tool_timeout", 60)}秒
+• 生成时限: {template_data["total_timeout"]}秒
 
 系统状态:
 • 搜索接地: {template_data.get("grounding_status", "✗ 禁用")}
@@ -304,7 +304,7 @@ def render_local_pillow(
         f"搜索接地: {template_data.get('grounding_status', '-')}",
         f"自动头像: {template_data.get('avatar_status', '-')}",
         f"智能重试: {template_data.get('smart_retry_status', '-')}",
-        f"LLM超时: {template_data.get('tool_timeout', 60)}秒",
+        f"生成时限: {template_data['total_timeout']}秒",
     ]
     commands = [
         "/生图 [描述] - 生成图像",

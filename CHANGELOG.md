@@ -7,6 +7,7 @@
 ### Changed
 
 - 最低 AstrBot 版本升至 4.30.4。其他插件通过 `context.service.require()` 调用 `image-generation`，完成回调改为登记服务地址；旧的 `get_service(1)` 和函数回调不再提供。迁移示例见[插件接入指南](docs/plugin-api.md)。
+- AI 生图只使用宿主原生后台任务，移除前台等待预留比例和后台失败回灌开关。
 
 ## [4.1.5] - 2026-12-04
 

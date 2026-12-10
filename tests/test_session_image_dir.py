@@ -85,7 +85,6 @@ async def test_bind_failure_raises_on_use(monkeypatch) -> None:
         raise RuntimeError("db down")
 
     monkeypatch.setattr(sid, "default_workspace_root", boom)
-    monkeypatch.setattr(sid, "resolve_workspace_root_for_umo", object())
     token = await sid.bind_session_image_dir(SimpleNamespace(unified_msg_origin=_UMO))
     try:
         with pytest.raises(APIError, match="工作区不可用"):
@@ -96,12 +95,10 @@ async def test_bind_failure_raises_on_use(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_bind_skips_without_event_or_framework_support(monkeypatch) -> None:
+async def test_bind_skips_without_a_session() -> None:
     assert await sid.bind_session_image_dir(None) is None
-    monkeypatch.setattr(sid, "resolve_workspace_root_for_umo", None)
     assert (
-        await sid.bind_session_image_dir(SimpleNamespace(unified_msg_origin=_UMO))
-        is None
+        await sid.bind_session_image_dir(SimpleNamespace(unified_msg_origin="")) is None
     )
     assert sid.current_session_image_dir() is None
 
@@ -109,7 +106,6 @@ async def test_bind_skips_without_event_or_framework_support(monkeypatch) -> Non
 @pytest.mark.asyncio
 async def test_binding_propagates_to_background_task(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(sid, "default_workspace_root", lambda umo: tmp_path)
-    monkeypatch.setattr(sid, "resolve_workspace_root_for_umo", object())
     token = await sid.bind_session_image_dir(SimpleNamespace(unified_msg_origin=_UMO))
     try:
 

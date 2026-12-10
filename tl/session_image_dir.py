@@ -7,17 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from astrbot.api import logger
+from astrbot.core.workspace import (
+    default_workspace_root,
+    resolve_workspace_root_for_umo,
+)
 
 from .api_types import APIError
 from .core.errors import redact_text
-
-try:  # AstrBot 新版提供会话工作区；旧版本无此模块，维持插件数据目录
-    from astrbot.core.workspace import (
-        default_workspace_root,
-        resolve_workspace_root_for_umo,
-    )
-except ImportError:  # pragma: no cover - 旧版框架
-    default_workspace_root = resolve_workspace_root_for_umo = None
 
 SESSION_IMAGE_SUBDIR = "astrbot_plugin_gemini_image_generation"
 _WORKSPACE_FAILED = object()
@@ -28,9 +24,9 @@ _session_image_dir: ContextVar[Path | object | None] = ContextVar(
 
 
 async def bind_session_image_dir(event: Any, context: Any = None):
-    """绑定当前异步上下文的生成图保存目录并返回 token；无会话或旧框架不绑定。"""
+    """为聊天事件绑定生成图工作区并返回重置令牌。"""
     umo = getattr(event, "unified_msg_origin", None) if event is not None else None
-    if not umo or resolve_workspace_root_for_umo is None:
+    if not umo:
         return None
     try:
         root = await _send_allowed_workspace_root(umo, context)

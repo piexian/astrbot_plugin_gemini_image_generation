@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
-import math
 import os
 import re
 from collections.abc import Awaitable, Callable
@@ -24,16 +22,8 @@ from astrbot.core.astr_agent_context import AstrAgentContext
 from pydantic import Field
 from pydantic.dataclasses import dataclass
 
-from . import astrbot_compat
 from .background_dispatch import generation_reference_note
-from .background_notify import (
-    ForegroundStopped,
-    _event_stopped,
-    _mark_event_stopped,
-    cancel_unsettled_job,
-    register_background_job_stop,
-    wait_foreground_job,
-)
+from .background_notify import _mark_event_stopped
 from .core.errors import (
     CoreError,
     QueueFullError,
@@ -51,7 +41,7 @@ from .internal_references import (
     parse_references,
 )
 from .keyword_media import media_job_id
-from .llm_output import image_location_list, image_locations
+from .llm_output import image_location_list, image_locations, sanitize_text
 from .openai_image_size import (
     CUSTOM_SIZE_DEFAULT,
     validate_custom_size,
@@ -77,12 +67,7 @@ from .session_image_dir import bind_session_image_dir, reset_session_image_dir
 from .tool_path_guard import filter_reference_paths
 from .v2_bridge import build_request as v2_build_request
 from .v2_bridge import split_artifacts, v2_failure_message, v2_failure_text
-from .v2_tool_delivery import (
-    NativeToolBatchDelivery,
-    NativeToolDelivery,
-    ToolBackgroundDelivery,
-    ToolBatchDelivery,
-)
+from .v2_tool_delivery import NativeToolBatchDelivery, NativeToolDelivery
 
 # 参数枚举常量（工具定义和验证共用）
 RESOLUTION_OPTIONS = ("1K", "1.5K", "2K", "4K")
@@ -230,16 +215,6 @@ def _configured_option_fields(plugin: Any) -> list[str]:
 
 
 def _build_tool_description(plugin: Any) -> str:
-    if astrbot_compat.has_native_background_task():
-        wait_note = (
-            "此工具提交后立即在后台运行，完成后结果会重新唤醒你，"
-            "你必须调用 send_message_to_user 发送图片。"
-        )
-    else:
-        wait_note = (
-            "此工具会先在前台短时间等待；超时后转后台，完成后会自动唤醒你，"
-            "你必须调用 send_message_to_user 发送图片。"
-        )
     return (
         "生成或修改图像。"
         "当当前对话需要图像生成、绘画、改图、换风格或手办化时调用此函数。"
@@ -251,7 +226,7 @@ def _build_tool_description(plugin: Any) -> str:
         '要在上一张生成图的基础上继续修改传 ["gen:last"]，'
         "也可以用 gemini_image_lookup 的 history 取得 gen: 标识。"
         "模型和参数取值用 gemini_image_lookup 查询，kind 设为 models，不要猜测。"
-        f"{wait_note}"
+        "此工具由宿主在后台执行，完成后结果会重新唤醒你；需要发图时调用 send_message_to_user。"
         "deliver 设为 return 时不发给用户，只返回图片路径，用于需要自己处理图片的场景。"
     )
 
@@ -554,31 +529,6 @@ def _resolve_tool_size_params(
     return default_size, None, None
 
 
-def _build_reference_info(ref_count: int, avatar_count: int) -> str:
-    if ref_count <= 0 and avatar_count <= 0:
-        return ""
-    ref_info = f"（使用 {ref_count} 张参考图"
-    if avatar_count > 0:
-        ref_info += f"，{avatar_count} 张头像"
-    ref_info += "）"
-    return ref_info
-
-
-def _build_param_info(
-    resolution: str | None,
-    aspect_ratio: str | None,
-) -> str:
-    parts: list[str] = []
-    if resolution:
-        if re.fullmatch(r"\d+[xX]\d+", resolution):
-            parts.append(f"尺寸 {resolution}")
-        else:
-            parts.append(f"分辨率 {resolution}")
-    if aspect_ratio:
-        parts.append(f"比例 {aspect_ratio}")
-    return f"（{', '.join(parts)}）" if parts else ""
-
-
 _MIME_TYPE_MAP = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -590,26 +540,14 @@ _MIME_TYPE_MAP = {
 }
 
 
-def _image_location_values(
-    image_urls: list[str] | None, image_paths: list[str] | None
-) -> list[str]:
-    """Return safe image locations in path-first order."""
-
-    return image_location_list(image_urls, image_paths)
-
-
-async def _build_call_tool_result(
-    image_urls: list[str] | None,
-    image_paths: list[str] | None,
+def _build_call_tool_result(
+    image_urls: list[str],
+    image_paths: list[str],
     text_content: str | None,
-    message_sender: Any,
-    api_client: Any | None = None,
-    llm_notice: str | None = None,
+    llm_notice: str | None,
 ) -> mcp.types.CallToolResult:
-    """Build a text-only tool result with local paths preferred over URLs."""
-
-    del message_sender, api_client
-    locations = _image_location_values(image_urls, image_paths)
+    """按本地路径优先的顺序返回图片位置，不向宿主提供图片字节。"""
+    locations = image_location_list(image_urls, image_paths)
     text_parts: list[str] = []
     if locations:
         text_parts.append(
@@ -622,7 +560,7 @@ async def _build_call_tool_result(
             "不要把图片数据重新编码后放入上下文。"
         )
     if text_content:
-        text_parts.append(text_content)
+        text_parts.append(sanitize_text(text_content))
     if llm_notice:
         text_parts.append(llm_notice)
     if not text_parts:
@@ -630,72 +568,6 @@ async def _build_call_tool_result(
     return mcp.types.CallToolResult(
         content=[mcp.types.TextContent(type="text", text="\n".join(text_parts))]
     )
-
-
-def _build_background_start_notice(
-    ref_count: int,
-    avatar_count: int,
-    resolution: str | None,
-    aspect_ratio: str | None,
-    llm_notice: str | None = None,
-) -> str:
-    ref_info = _build_reference_info(ref_count, avatar_count)
-    param_info = _build_param_info(resolution, aspect_ratio)
-    message = (
-        f"[图像生成任务已启动]{ref_info}{param_info}\n"
-        "图片正在后台生成中，通常需要 10-30 秒，高质量生成可能长达几百秒，生成完成后会重新激活你并提供图片 URL/路径，请调用 send_message_to_user 的 image 组件发送图片。\n"
-        "请维持原有人设告诉用户图片正在生成，请稍等片刻；收到后台结果后使用主动发送工具交付图片。"
-    )
-    if llm_notice:
-        message += f"\n{llm_notice}"
-    return message
-
-
-def _build_background_fallback_notice(
-    ref_count: int,
-    avatar_count: int,
-    resolution: str | None,
-    aspect_ratio: str | None,
-    waited_seconds: int,
-    llm_notice: str | None = None,
-) -> str:
-    ref_info = _build_reference_info(ref_count, avatar_count)
-    param_info = _build_param_info(resolution, aspect_ratio)
-    message = (
-        f"[图像生成任务已转入后台]{ref_info}{param_info}\n"
-        f"前台等待 {waited_seconds} 秒后仍未完成，已切换为后台继续生成。\n"
-        "生成完成后会重新激活你并提供图片 URL/路径，请调用 send_message_to_user 的 image 组件发送图片。\n"
-        "请维持原有人设告诉用户图片正在生成，请稍等片刻；收到后台结果后使用主动发送工具交付图片。"
-    )
-    if llm_notice:
-        message += f"\n{llm_notice}"
-    return message
-
-
-def _resolve_foreground_wait_seconds(plugin: Any, event: Any) -> int:
-    reserve_percent = min(
-        max(int(getattr(plugin.cfg, "llm_tool_timeout_reserve_percent", 50)), 1),
-        100,
-    )
-    tool_timeout = max(int(plugin.get_tool_timeout(event)), 1)
-    session_umo = getattr(event, "unified_msg_origin", None) or "unknown"
-    reserved_seconds = math.ceil(tool_timeout * reserve_percent / 100)
-    foreground_wait_seconds = max(tool_timeout - reserved_seconds, 0)
-    if foreground_wait_seconds <= 0:
-        logger.debug(
-            "[前台等待] 由于超时预算不足，已禁用前台等待。"
-            f"会话={session_umo} 工具超时={tool_timeout}秒 "
-            f"预留比例={reserve_percent}%"
-        )
-        return 0
-
-    logger.debug(
-        "[前台等待] 已根据超时预留比例计算前台等待时长。"
-        f"会话={session_umo} 工具超时={tool_timeout}秒 "
-        f"预留比例={reserve_percent}% 预留时长={reserved_seconds}秒 "
-        f"前台等待={foreground_wait_seconds}秒"
-    )
-    return foreground_wait_seconds
 
 
 def _resolve_v2_service(plugin: Any) -> Any:
@@ -707,19 +579,6 @@ def _resolve_v2_service(plugin: Any) -> Any:
 
 def _event_session_id(event: Any) -> str:
     return str(getattr(event, "unified_msg_origin", None) or "unknown")
-
-
-def _background_json(task_id: str, mode: str, message: str) -> str:
-    return json.dumps(
-        {
-            "task_id": task_id,
-            "status": "running",
-            "routing_mode": mode,
-            "message": message,
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
 
 
 def _runtime_values(
@@ -902,22 +761,14 @@ def _joined_notice(*parts: str | None) -> str | None:
 
 
 def _format_returned_images(
-    success: bool,
-    result_data: Any,
-    config_value_notice: str | None,
-    reference_note: str | None = None,
+    image_urls: list[str],
+    image_paths: list[str],
+    text_content: str | None,
+    notice: str | None,
     *,
     forum: bool = False,
 ) -> str:
-    """格式化 deliver=return 或 deliver=forum 的同步结果。"""
-    if not success:
-        error_msg = result_data if isinstance(result_data, str) else "图像生成失败"
-        return f"❌ 图片生成失败：{error_msg}"
-
-    if not isinstance(result_data, tuple):
-        return "❌ 图片生成返回格式异常"
-
-    image_urls, image_paths, text_content, thought_signature = result_data
+    """返回供调用方自行处理或发帖的图片位置。"""
     local_paths, public_urls = image_locations(image_urls, image_paths)
     available_images = [
         *(("path", path) for path in local_paths),
@@ -958,30 +809,15 @@ def _format_returned_images(
         )
 
     if text_content:
-        result_lines.extend(["", f"【AI 生成的图片描述】{text_content[:200]}..."])
+        result_lines.extend(
+            ["", f"【AI 生成的图片描述】{sanitize_text(text_content)[:200]}..."]
+        )
 
-    for extra in (config_value_notice, reference_note):
-        if extra:
-            result_lines.extend(["", extra])
+    if notice:
+        result_lines.extend(["", notice])
 
     logger.info("[后台任务] 图片生成成功，返回 %s 张图片", len(available_images))
     return "\n".join(result_lines)
-
-
-def _build_image_location_notice(
-    images: list[str], llm_notice: str | None = None
-) -> str:
-    """前台结果构建超时时直接列出图片位置，让 Agent 自行发送（Job 已结束，无法转后台）。"""
-    lines = [
-        "图片已生成，但前台结果处理超时；请调用 send_message_to_user 的 image 组件"
-        "发送这些图片："
-    ]
-    for idx, image in enumerate(images, 1):
-        label = "URL" if image.startswith(("http://", "https://")) else "本地路径"
-        lines.append(f"图片{idx} ({label}): {image}")
-    if llm_notice:
-        lines.append(llm_notice)
-    return "\n".join(lines)
 
 
 _cancelled_record_tasks: set[asyncio.Task[None]] = set()
@@ -1049,39 +885,6 @@ async def _create_and_bind_background_record(
         raise
 
 
-async def _start_background_record_v2(
-    plugin: Any,
-    event: Any,
-    delivery: ToolBackgroundDelivery,
-    mode: str,
-    notice: str,
-    *,
-    service: Any,
-    job_id: str,
-) -> str:
-    """投递方登记成功后建单图后台记录并绑定给它，再登记停止监听，返回后台 JSON。"""
-    message = f"{routing_description(mode)}。{notice}"
-    record = await _create_and_bind_background_record(
-        plugin,
-        event,
-        delivery,
-        kind="single",
-        routing_mode=mode,
-        message=message,
-    )
-    task_id = record["task_id"]
-    try:
-        await register_background_job_stop(event, service, job_id)
-    except asyncio.CancelledError:
-        _mark_event_stopped(event)
-        raise
-    logger.info(
-        f"[工具调用] v2 后台记录已创建: job_id={getattr(delivery, '_job_id', None)}, "
-        f"task_id={task_id}, umo={getattr(event, 'unified_msg_origin', None)}"
-    )
-    return _background_json(task_id, mode, message)
-
-
 def _native_task_notice(task_id: str | None) -> str | None:
     """原生后台结果里附上插件任务号，便于 gemini_image_lookup 精确查询。"""
     if not task_id:
@@ -1091,54 +894,7 @@ def _native_task_notice(task_id: str | None) -> str | None:
 
 def _with_task_notice(text: str, task_id: str | None) -> str:
     notice = _native_task_notice(task_id)
-    return f"{text}\n{notice}" if notice else text
-
-
-async def _finish_foreground_v2(
-    plugin: Any,
-    job_result: Any,
-    *,
-    config_value_notice: str | None,
-    job_id: str | None = None,
-    task_id: str | None = None,
-) -> Any:
-    """前台拿到已结束的 Job：成功构建 CallToolResult，失败返回与旧路径同措辞的提示。"""
-    if (
-        job_result.state not in (JobState.SUCCEEDED, JobState.PARTIAL)
-        or job_result.result is None
-    ):
-        return _with_task_notice(
-            v2_failure_message(
-                job_result, total_timeout=plugin.image_generator.total_timeout
-            ),
-            task_id,
-        )
-    result = job_result.result
-    image_urls, image_paths = split_artifacts(result.artifacts)
-    images = plugin.message_sender.merge_available_images(image_urls, image_paths)
-    logger.info(f"[前台等待] 生成完成，通过 CallToolResult 返回 {len(images)} 张图片")
-    llm_notice = _joined_notice(
-        config_value_notice,
-        generation_reference_note(plugin, job_id),
-        _native_task_notice(task_id),
-    )
-    try:
-        return await asyncio.wait_for(
-            _build_call_tool_result(
-                image_urls=image_urls,
-                image_paths=image_paths,
-                text_content=result.text,
-                message_sender=plugin.message_sender,
-                api_client=plugin.api_client,
-                llm_notice=llm_notice,
-            ),
-            timeout=30,  # 下载最多给 30 秒
-        )
-    except asyncio.TimeoutError:
-        logger.warning(
-            "[前台等待] 构建 CallToolResult 超时（代理下载慢），返回图片位置文本"
-        )
-        return _build_image_location_notice(images, llm_notice)
+    return sanitize_text(f"{text}\n{notice}" if notice else text)
 
 
 async def _run_single_native(
@@ -1152,15 +908,9 @@ async def _run_single_native(
     forum_mode: bool,
     config_value_notice: str | None,
 ) -> Any:
-    """4.30 原生后台单图：宿主已立即受理，call 在后台等 Job 终态并返回一次文本结果。
-
-    宿主唤醒是唯一唤醒路径，这里不再回灌主 Agent。用户停止时宿主取消本 call
-    并自行关闭唤醒，已受理的 Job 不取消；已建档的记录由 NativeToolDelivery
-    在 Job 结束后收尾。
-    """
+    """等待单图终态，宿主停止等待时已经受理的生成任务仍由调度器收尾。"""
     generator = plugin.image_generator
     delivery = NativeToolDelivery(plugin, event, scene="后台任务")
-    delivery._job_id = job_id
     attached = service.attach_delivery(job_id, delivery)
     record_message = (
         f"{routing_description(request_routing_mode)}。"
@@ -1184,10 +934,6 @@ async def _run_single_native(
         job_result = await service.wait(
             job_id, timeout=service.result_wait_timeout(generator.total_timeout)
         )
-    except asyncio.CancelledError:
-        # 宿主取消（用户停止或后台超时）：不取消已受理的生成 Job；
-        # 已建档的记录由投递方收尾，未建档时不留悬挂的 running 记录。
-        raise
     except asyncio.TimeoutError:
         task_id = record["task_id"] if record else None
         return _with_task_notice(
@@ -1206,9 +952,9 @@ async def _run_single_native(
                 job_result.state in (JobState.SUCCEEDED, JobState.PARTIAL)
                 and job_result.result is not None
             ):
-                await delivery.finalize_success(job_result, job_result.result)
+                await delivery.deliver(job_result, job_result.result)
             else:
-                await delivery.finalize_failure(job_result)
+                await delivery.deliver_failure(job_result)
 
         record = await _create_and_bind_background_record(
             plugin,
@@ -1219,39 +965,28 @@ async def _run_single_native(
             message=record_message,
             after_bind=_finalize_record,
         )
-    task_id = record["task_id"] if record else None
-    if return_images:
-        if (
-            job_result.state in (JobState.SUCCEEDED, JobState.PARTIAL)
-            and job_result.result is not None
-        ):
-            result = job_result.result
-            image_urls, image_paths = split_artifacts(result.artifacts)
-            return _format_returned_images(
-                True,
-                (image_urls, image_paths, result.text, None),
-                config_value_notice,
-                _joined_notice(
-                    generation_reference_note(plugin, job_id),
-                    _native_task_notice(task_id),
-                ),
-                forum=forum_mode,
-            )
+    task_id = record["task_id"]
+    if (
+        job_result.state not in (JobState.SUCCEEDED, JobState.PARTIAL)
+        or job_result.result is None
+    ):
+        error = v2_failure_message(job_result, total_timeout=generator.total_timeout)
         return _with_task_notice(
-            _format_returned_images(
-                False,
-                v2_failure_message(job_result, total_timeout=generator.total_timeout),
-                config_value_notice,
-            ),
-            task_id,
+            f"❌ 图片生成失败：{error}" if return_images else error, task_id
         )
-    return await _finish_foreground_v2(
-        plugin,
-        job_result,
-        config_value_notice=config_value_notice,
-        job_id=job_id,
-        task_id=task_id,
+
+    result = job_result.result
+    urls, paths = split_artifacts(result.artifacts)
+    notice = _joined_notice(
+        config_value_notice,
+        generation_reference_note(plugin, job_id),
+        _native_task_notice(task_id),
     )
+    if return_images:
+        return _format_returned_images(
+            urls, paths, result.text, notice, forum=forum_mode
+        )
+    return _build_call_tool_result(urls, paths, result.text, notice)
 
 
 async def _run_single_v2(
@@ -1277,7 +1012,7 @@ async def _run_single_v2(
     trusted_local: bool = False,
     template_id: str | None = None,
 ) -> Any:
-    """单图 v2：生成与后台投递都由调度器执行，工具侧不创建任何 task、不扣额度。"""
+    """通过调度器受理单图任务，并等待原生后台结果。"""
     ref_count = len(reference_images)
     avatar_count = len(avatar_reference)
     request_routing_mode = routing_mode(provider, model)
@@ -1321,138 +1056,16 @@ async def _run_single_v2(
     logger.info(
         f"[工具调用] v2 提交成功: job_id={job_id}, umo={getattr(event, 'unified_msg_origin', None)}"
     )
-    # ========== 4.30+ 原生后台：宿主已立即受理，等最终结果返回一次 ==========
-    if astrbot_compat.has_native_background_task():
-        return await _run_single_native(
-            plugin,
-            event,
-            service,
-            job_id=job_id,
-            request_routing_mode=request_routing_mode,
-            return_images=return_images,
-            forum_mode=forum_mode,
-            config_value_notice=config_value_notice,
-        )
-    # ========== deliver=return：同步等待生成完成 ==========
-    if return_images:
-        logger.info("[后台任务] 仅返回路径：同步等待图片生成完成……")
-        try:
-            success, result_data = await generator.wait_v2(
-                v2_service=service,
-                handle=handle,
-                requested_provider=provider,
-                requested_model=model,
-                image_count=1,
-                event=event,
-            )
-            if _event_stopped(event):
-                raise asyncio.CancelledError
-            return _format_returned_images(
-                success,
-                result_data,
-                config_value_notice,
-                generation_reference_note(plugin, job_id),
-                forum=forum_mode,
-            )
-        except ForegroundStopped:
-            raise asyncio.CancelledError from None
-        except Exception as e:
-            logger.error(
-                f"[后台任务] 图片生成异常：{redact_text(str(e))[:240]}", exc_info=True
-            )
-            return f"❌ 图片生成过程中出错：{str(e)}"
-
-    foreground_wait_seconds = _resolve_foreground_wait_seconds(plugin, event)
-    delivery = ToolBackgroundDelivery(plugin, event, scene="后台任务")
-    delivery._job_id = job_id
-    result_wait = service.result_wait_timeout(generator.total_timeout)
-    job_result = None
-    background_notice: str | None = None
-    try:
-        if foreground_wait_seconds <= 0:
-            if service.attach_delivery(job_id, delivery):
-                background_notice = _build_background_start_notice(
-                    ref_count=ref_count,
-                    avatar_count=avatar_count,
-                    resolution=resolution,
-                    aspect_ratio=aspect_ratio,
-                    llm_notice=config_value_notice,
-                )
-            else:
-                logger.warning(
-                    f"[前台等待] attach_delivery 返回 False，回退同步等待: job_id={job_id}, task_id={getattr(delivery, '_task_id', None)}"
-                )
-                job_result = await wait_foreground_job(
-                    event, service, job_id, timeout=result_wait
-                )
-        else:
-            logger.debug(f"[前台等待] 最多等待 {foreground_wait_seconds} 秒。")
-            try:
-                job_result = await wait_foreground_job(
-                    event, service, job_id, timeout=foreground_wait_seconds
-                )
-            except asyncio.TimeoutError:
-                logger.info(
-                    f"[前台等待] 等待超时，切换为后台继续生成: job_id={job_id}, "
-                    f"task_id={getattr(delivery, '_task_id', None)}, "
-                    f"umo={getattr(event, 'unified_msg_origin', None)}, waited_seconds={foreground_wait_seconds}"
-                )
-                if service.attach_delivery(job_id, delivery):
-                    background_notice = _build_background_fallback_notice(
-                        ref_count=ref_count,
-                        avatar_count=avatar_count,
-                        resolution=resolution,
-                        aspect_ratio=aspect_ratio,
-                        waited_seconds=foreground_wait_seconds,
-                        llm_notice=config_value_notice,
-                    )
-                else:
-                    # 超时的瞬间 Job 已越过投递判定点，结果就绪在即：按前台完成处理。
-                    logger.warning(
-                        f"[前台等待] attach_delivery 返回 False，回退同步等待: job_id={job_id}, task_id={getattr(delivery, '_task_id', None)}"
-                    )
-                    job_result = await wait_foreground_job(
-                        event, service, job_id, timeout=result_wait
-                    )
-    except (asyncio.CancelledError, ForegroundStopped):
-        await cancel_unsettled_job(service, job_id)
-        raise asyncio.CancelledError from None
-    except asyncio.TimeoutError:
-        await cancel_unsettled_job(service, job_id)
-        return api_failure_message(
-            message="生成等待超时",
-            status_code=None,
-            error_type="timeout",
-            total_timeout=generator.total_timeout,
-        )
-    except Exception as e:
-        logger.error(
-            f"[前台等待] 图像生成异常：{redact_text(str(e))[:240]}", exc_info=True
-        )
-        await cancel_unsettled_job(service, job_id)
-        return f"❌ 图片生成过程中出错：{str(e)}"
-
-    try:
-        if background_notice is not None:
-            return await _start_background_record_v2(
-                plugin,
-                event,
-                delivery,
-                request_routing_mode,
-                background_notice,
-                service=service,
-                job_id=job_id,
-            )
-        if _event_stopped(event):
-            raise asyncio.CancelledError
-        return await _finish_foreground_v2(
-            plugin, job_result, config_value_notice=config_value_notice, job_id=job_id
-        )
-    except Exception as e:
-        logger.error(
-            f"[前台等待] 图像生成异常：{redact_text(str(e))[:240]}", exc_info=True
-        )
-        return f"❌ 图片生成过程中出错：{str(e)}"
+    return await _run_single_native(
+        plugin,
+        event,
+        service,
+        job_id=job_id,
+        request_routing_mode=request_routing_mode,
+        return_images=return_images,
+        forum_mode=forum_mode,
+        config_value_notice=config_value_notice,
+    )
 
 
 def _build_batch_native_result(results: list[dict[str, Any]], task_id: str) -> str:
@@ -1464,17 +1077,17 @@ def _build_batch_native_result(results: list[dict[str, Any]], task_id: str) -> s
             lines.append(
                 f"- {item['name']}: {item['generated_images']}/{item['requested_images']} 张"
             )
-            locations = image_location_list(item["image_urls"], item["image_paths"])
-            lines.extend(
-                f"  图片 {index}: {location}"
-                for index, location in enumerate(locations, start=1)
-            )
         else:
             lines.append(
                 f"- {item['name']}: 失败或未完成，"
                 f"{item['generated_images']}/{item['requested_images']} 张，"
                 f"{item.get('error') or '未知错误'}"
             )
+        locations = image_location_list(item["image_urls"], item["image_paths"])
+        lines.extend(
+            f"  图片 {index}: {location}"
+            for index, location in enumerate(locations, start=1)
+        )
     lines.append(
         "需要发送给用户时，请调用 send_message_to_user 的 image 工具；"
         "不要把图片数据重新编码后放入上下文。"
@@ -1484,7 +1097,6 @@ def _build_batch_native_result(results: list[dict[str, Any]], task_id: str) -> s
 
 async def _finish_batch_native(
     plugin: Any,
-    event: Any,
     service: Any,
     *,
     handle: Any,
@@ -1492,14 +1104,9 @@ async def _finish_batch_native(
     task_id: str,
     prepared_items: list[dict[str, Any]],
 ) -> str:
-    """4.30 原生后台批量：等父 Job 终态，把聚合结果作为一次文本结果返回宿主。
-
-    宿主唤醒是唯一唤醒路径；用户停止时宿主取消本 call 并自行关闭唤醒，
-    已受理的批量 Job 不取消，记录由投递方在 Job 结束后收尾。
-    """
+    """等待父任务结束，将各子项的结果一次返回给宿主。"""
     generator = plugin.image_generator
-    # 父 Job 没有 deadline；子 Job 逐个排队，按完全串行上界等待，
-    # 更久的等待由宿主原生后台超时取消（同上不取消 Job）。
+    # 父任务没有截止时间，等待上限按子项逐张串行生成计算。
     serial_deadline = generator.total_timeout * sum(
         int(item["image_count"]) for item in prepared_items
     )
@@ -1507,8 +1114,6 @@ async def _finish_batch_native(
         job_result = await service.wait(
             handle.job_id, timeout=service.result_wait_timeout(serial_deadline)
         )
-    except asyncio.CancelledError:
-        raise
     except asyncio.TimeoutError:
         return _with_task_notice(
             api_failure_message(
@@ -1539,12 +1144,7 @@ async def _run_batch_v2(
     modes = {item["routing_mode"] for item in prepared_items}
     batch_mode = next(iter(modes)) if len(modes) == 1 else "mixed"
     message = routing_description(batch_mode)
-    native_background = astrbot_compat.has_native_background_task()
-    delivery = (
-        NativeToolBatchDelivery(plugin, event)
-        if native_background
-        else ToolBatchDelivery(plugin, event)
-    )
+    delivery = NativeToolBatchDelivery(plugin, event)
     token = None
     try:
         token = await bind_session_image_dir(event, generator.context)
@@ -1654,30 +1254,18 @@ async def _run_batch_v2(
         await asyncio.shield(service.cancel(handle.job_id))
         raise
     task_id = record["task_id"]
-    if native_background:
-        logger.info(
-            f"[批量任务] v2 原生后台建档: task_id={task_id}, parent_job_id={getattr(handle, 'job_id', None)}, "
-            f"items={len(prepared_items)}, umo={getattr(event, 'unified_msg_origin', None)}"
-        )
-        return await _finish_batch_native(
-            plugin,
-            event,
-            service,
-            handle=handle,
-            delivery=delivery,
-            task_id=task_id,
-            prepared_items=prepared_items,
-        )
-    try:
-        await register_background_job_stop(event, service, handle.job_id)
-    except asyncio.CancelledError:
-        _mark_event_stopped(event)
-        raise
     logger.info(
-        f"[批量任务] v2 后台建档: task_id={task_id}, parent_job_id={getattr(handle, 'job_id', None)}, "
+        f"[批量任务] 原生后台建档: task_id={task_id}, parent_job_id={handle.job_id}, "
         f"items={len(prepared_items)}, umo={getattr(event, 'unified_msg_origin', None)}"
     )
-    return _background_json(task_id, batch_mode, message)
+    return await _finish_batch_native(
+        plugin,
+        service,
+        handle=handle,
+        delivery=delivery,
+        task_id=task_id,
+        prepared_items=prepared_items,
+    )
 
 
 # gen: 引用的画廊图在工具层读成 data URI，单文件上限。
@@ -1813,7 +1401,7 @@ def _expand_tool_keywords(
     """关键词 auto 注入：返回 (新 references, 追加提示词, 提示文本)。
 
     匹配用模板渲染前的原始 prompt；注入的库文件路径接在消息图之后，
-    由 v2 的受信根目录放行。提示文本进入前台 notice，纯文本无图片数据。
+    由 v2 的受信根目录放行，生成结果只附纯文本提示。
     """
     trigger = getattr(plugin, "keyword_trigger", None)
     generator = getattr(plugin, "image_generator", None)
@@ -2028,10 +1616,7 @@ class GeminiImageBatchTool(FunctionTool[AstrAgentContext]):
     )
     parameters: dict = Field(default_factory=dict)
     plugin: Any = Field(default=None, repr=False)
-    # 4.30+ 由宿主 executor 在 call 前检查：立即受理为原生后台任务。
-    is_background_task: bool = Field(
-        default_factory=astrbot_compat.has_native_background_task
-    )
+    is_background_task: bool = True
 
     def refresh_from_plugin(self) -> None:
         self.parameters = _build_batch_tool_parameters(self.plugin)
@@ -2069,12 +1654,7 @@ class GeminiImageBatchTool(FunctionTool[AstrAgentContext]):
 
 @dataclass
 class GeminiImageGenerationTool(FunctionTool[AstrAgentContext]):
-    """
-    Gemini 图像生成工具（触发器模式）
-
-    当当前请求需要图像生成、绘画、改图、换风格或手办化时调用此函数。
-    工具会优先在前台短时间等待，快速完成则直接返回结果，后台反向激活主 Agent 发送图片。
-    """
+    """通过宿主原生后台任务生成或修改图片。"""
 
     name: str = "gemini_image_generation"
     handler_module_path: str = "astrbot_plugin_gemini_image_generation"
@@ -2083,10 +1663,7 @@ class GeminiImageGenerationTool(FunctionTool[AstrAgentContext]):
 
     # 插件实例引用（在创建时设置）
     plugin: Any = Field(default=None, repr=False)
-    # 4.30+ 由宿主 executor 在 call 前检查：立即受理为原生后台任务。
-    is_background_task: bool = Field(
-        default_factory=astrbot_compat.has_native_background_task
-    )
+    is_background_task: bool = True
 
     def refresh_from_plugin(self) -> None:
         self.description = _build_tool_description(self.plugin)
@@ -2096,12 +1673,7 @@ class GeminiImageGenerationTool(FunctionTool[AstrAgentContext]):
     async def call(
         self, context: ContextWrapper[AstrAgentContext], **kwargs
     ) -> ToolExecResult:
-        """
-        执行图像生成工具（触发器模式）
-
-        Foreground-first hybrid mode for normal chats.
-        When deliver="return", the tool waits synchronously and returns image paths.
-        """
+        """提交单图任务并把最终结果返回给宿主。"""
         self.refresh_from_plugin()
         event = context.context.event
         plugin = self.plugin

@@ -15,6 +15,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from astrbot.api import logger
+from astrbot.api.web import (
+    error_response,
+    file_response,
+    json_response,
+    request,
+    stream_response,
+)
 
 from .core.errors import redact_artifact_reference, redact_url
 from .generation_tracker import GenerationTracker, without_session_origin
@@ -22,24 +29,6 @@ from .prompt_templates import TemplateValidationError
 from .reference_library import ReferenceLibraryError
 from .studio_parameters import clean_browser_preferences
 from .web_studio_service import StudioServiceError, WebStudioService
-
-try:
-    from astrbot.api.web import (
-        error_response,
-        file_response,
-        json_response,
-        request,
-        stream_response,
-    )
-
-    WEB_API_AVAILABLE = True
-except (ImportError, AttributeError):
-    error_response = None
-    file_response = None
-    json_response = None
-    request = None
-    stream_response = None
-    WEB_API_AVAILABLE = False
 
 PLUGIN_NAME = "astrbot_plugin_gemini_image_generation"
 WEBUI_PREFIX = f"/{PLUGIN_NAME}/webui"
@@ -351,8 +340,6 @@ class WebStudioAPI:
         return None
 
     def register(self, context: Any) -> list[tuple[Any, ...]]:
-        if not WEB_API_AVAILABLE:
-            return []
         entries = []
         registered = getattr(context, "registered_web_apis", [])
         for suffix, method_name, methods, description in self.ROUTES:

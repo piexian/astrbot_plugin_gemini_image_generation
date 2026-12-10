@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import sys
 import types
+from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,3 +62,67 @@ if "astrbot.api" not in sys.modules:
     astrbot_module.api = api_module
     sys.modules["astrbot"] = astrbot_module
     sys.modules["astrbot.api"] = api_module
+
+    web_module = types.ModuleType("astrbot.api.web")
+    for name in (
+        "error_response",
+        "file_response",
+        "json_response",
+        "request",
+        "stream_response",
+    ):
+        setattr(web_module, name, None)
+    sys.modules[web_module.__name__] = web_module
+
+    workspace_module = types.ModuleType("astrbot.core.workspace")
+    workspaces = TemporaryDirectory(prefix="gemini-test-workspaces-")
+    workspace_module.default_workspace_root = lambda umo: (
+        Path(workspaces.name) / quote(umo, safe="")
+    )
+
+    async def _resolve_workspace_root(umo):
+        return workspace_module.default_workspace_root(umo)
+
+    workspace_module.resolve_workspace_root_for_umo = _resolve_workspace_root
+    sys.modules[workspace_module.__name__] = workspace_module
+
+    registry_module = types.ModuleType("astrbot.core.utils.active_event_registry")
+
+    def _get_background_stop_signal(event):
+        get_extra = getattr(event, "get_extra", lambda key: None)
+        signal = get_extra("_background_stop_signal")
+        if signal is None:
+            signal = asyncio.Event()
+            if hasattr(event, "set_extra"):
+                event.set_extra("_background_stop_signal", signal)
+        if get_extra("agent_stop_requested"):
+            signal.set()
+        return signal
+
+    registry_module.active_event_registry = types.SimpleNamespace(
+        get_background_stop_signal=_get_background_stop_signal
+    )
+    sys.modules[registry_module.__name__] = registry_module
+
+
+try:
+    import_module("mcp.types")
+except ModuleNotFoundError as exc:
+    if exc.name != "mcp":
+        raise
+
+    @dataclass
+    class _TextContent:
+        type: str
+        text: str
+
+    @dataclass
+    class _CallToolResult:
+        content: list[_TextContent]
+
+    mcp_module = types.ModuleType("mcp")
+    mcp_module.types = types.ModuleType("mcp.types")
+    mcp_module.types.TextContent = _TextContent
+    mcp_module.types.CallToolResult = _CallToolResult
+    sys.modules["mcp"] = mcp_module
+    sys.modules["mcp.types"] = mcp_module.types
