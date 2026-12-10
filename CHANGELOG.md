@@ -4,6 +4,10 @@
 
 ## [4.2.0] - 2026-12-11
 
+### 注意
+
+插件 4.2.0 不再支持低于 4.30.4 的 AstrBot。如果暂时不能升级 AstrBot，请继续使用插件 4.1.5，或[下载 4.1.5 安装包](https://github.com/piexian/astrbot_plugin_gemini_image_generation/releases/download/v4.1.5/astrbot_plugin_gemini_image_generation-v4.1.5.zip)手动安装。插件 4.1.5 最低支持 AstrBot 4.10.4。
+
 ### Changed
 
 - 最低 AstrBot 版本升至 4.30.4。其他插件通过 `context.service.require()` 调用 `image-generation`，完成回调改为登记服务地址；旧的 `get_service(1)` 和函数回调不再提供。迁移示例见[插件接入指南](docs/plugin-api.md)。
