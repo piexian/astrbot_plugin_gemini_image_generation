@@ -1,10 +1,10 @@
-"""Versioned, same-process image service for other AstrBot plugins."""
+"""向同一 AstrBot 实例内的插件提供生图服务。"""
 
 from __future__ import annotations
 
 import asyncio
 import copy
-import inspect
+import re
 import uuid
 from functools import wraps
 from pathlib import Path
@@ -30,7 +30,7 @@ from .provider_capabilities import (
     select_candidates,
 )
 from .v2_bridge import build_request as v2_build_request
-from .v2_sdk_delivery import SdkDelivery
+from .v2_sdk_delivery import PluginServiceDelivery
 
 
 class PluginServiceError(RuntimeError):
@@ -68,17 +68,43 @@ def _text(value, name, maximum=128, required=False):
     return value
 
 
-class ImageGenerationService:
-    api_version = 1
+def _callback_address(callback: dict[str, str] | None) -> tuple[str, str] | None:
+    if callback is None:
+        return None
+    if type(callback) is not dict or callback.keys() != {"plugin_id", "service_id"}:
+        raise PluginServiceError(
+            "invalid_request", "callback 必须是仅含 plugin_id 和 service_id 的对象"
+        )
+    plugin_id = callback["plugin_id"]
+    if (
+        type(plugin_id) is not str
+        or plugin_id.count("/") != 1
+        or ":" in plugin_id
+        or not plugin_id.isprintable()
+        or plugin_id != plugin_id.lower()
+        or any(not part or part != part.strip() for part in plugin_id.split("/"))
+    ):
+        raise PluginServiceError(
+            "invalid_request", "callback.plugin_id 必须是小写的 author/name"
+        )
+    service_id = callback["service_id"]
+    if type(service_id) is not str or not re.fullmatch(
+        r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*", service_id
+    ):
+        raise PluginServiceError(
+            "invalid_request", "callback.service_id 不是有效的服务 ID"
+        )
+    return plugin_id, service_id
 
-    # SDK v1 固定能力标识：声明接口实现支持的能力，不代表账号权限或当前可执行。
+
+class ImageGenerationService:
     features = ("image.generate", "image.tasks", "image.callbacks")
 
     def __init__(self, plugin):
         self.plugin = plugin
         self.instance_id = uuid.uuid4().hex
         self._state = "initializing"
-        self._callbacks = {}
+        self._callbacks: dict[str, tuple[str, str]] = {}
         self._callback_tasks = {}
         self._events = {}
         self._v2_jobs = {}
@@ -87,13 +113,7 @@ class ImageGenerationService:
     def initialized(self):
         self._state = "ready"
 
-    def for_api_version(self, api_version: int = 1) -> ImageGenerationService:
-        """按 SDK 约定协商版本并返回当前服务实例；只接受真正的 int 1。"""
-        if type(api_version) is not int or api_version != 1:
-            raise PluginServiceError("unsupported_version", "仅支持插件生图接口 v1")
-        return self
-
-    def get_status(self) -> dict[str, Any]:
+    async def get_status(self) -> dict[str, Any]:
         state, reason = self._state, None
         if state in {"closing", "closed"}:
             reason = "service_closed"
@@ -112,7 +132,6 @@ class ImageGenerationService:
         if state == "ready" and not accepting:
             reason = "service_closing" if scheduler.closed else "queue_full"
         return {
-            "api_version": self.api_version,
             "instance_id": self.instance_id,
             "state": state,
             "ready": state == "ready",
@@ -122,20 +141,20 @@ class ImageGenerationService:
             "queued_requests": len(scheduler.waiters),
         }
 
-    async def wait_ready(self, timeout: float | None = None):
+    async def wait_ready(self, timeout: float | None = None) -> dict[str, Any]:
         async with asyncio.timeout(timeout):
             while True:
-                status = self.get_status()
+                status = await self.get_status()
                 if status["ready"]:
                     return status
                 if status["state"] in {"closing", "closed"}:
                     raise PluginServiceError(
                         "service_closed", "服务实例已关闭，请重新获取"
                     )
-                # Config transactions can change readiness without replacing this facade.
+                # 供应商热更新可能改变就绪状态，但不会替换服务实例。
                 await asyncio.sleep(0.1)
 
-    def capabilities(self):
+    async def capabilities(self) -> dict[str, Any]:
         candidates = []
         for candidate in self.plugin.cfg.provider_candidates:
             capability = copy.deepcopy(candidate_capability(candidate))
@@ -151,14 +170,13 @@ class ImageGenerationService:
                 }
             )
         return {
-            "api_version": self.api_version,
             "features": list(self.features),
             "max_images_per_task": self.plugin.cfg.batch_max_images_per_task,
             "candidates": candidates,
         }
 
-    def _admit(self):
-        status = self.get_status()
+    async def _admit(self):
+        status = await self.get_status()
         if not status["accepting_tasks"]:
             raise PluginServiceError(
                 status["reason"] or "not_ready", "生图服务暂不可接收任务"
@@ -172,7 +190,7 @@ class ImageGenerationService:
         prompt: str,
         plugin_name: str = "",
         umo: str | None = None,
-        requester: dict | None = None,
+        requester: dict[str, str] | None = None,
         use_rate_limit: bool = False,
         reference_images: list[str] | None = None,
         provider: str | None = None,
@@ -183,9 +201,9 @@ class ImageGenerationService:
         negative_prompt: str | None = None,
         watermark: bool | None = None,
         quality: str | None = None,
-        on_complete=None,
+        callback: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        self._admit()
+        await self._admit()
         plugin_id = _text(plugin_id, "plugin_id", required=True)
         plugin_name = _text(plugin_name, "plugin_name", 200)
         if not isinstance(prompt, str) or not prompt.strip():
@@ -212,11 +230,7 @@ class ImageGenerationService:
             if key in {"user_id", "user_name", "group_id", "chat_type"}
         }
         requester["umo"] = umo or ""
-        if on_complete is not None and not (
-            inspect.iscoroutinefunction(on_complete)
-            or inspect.iscoroutinefunction(getattr(on_complete, "__call__", None))
-        ):
-            raise PluginServiceError("invalid_request", "on_complete 必须是异步函数")
+        callback_address = _callback_address(callback)
         parameters = {
             "provider": provider,
             "model": model,
@@ -266,7 +280,7 @@ class ImageGenerationService:
             prompt=prompt,
             image_count=image_count,
             watermark=watermark,
-            on_complete=on_complete,
+            callback_address=callback_address,
         )
 
     async def _submit_v2(
@@ -283,9 +297,9 @@ class ImageGenerationService:
         prompt: str,
         image_count: int,
         watermark: bool | None,
-        on_complete: Any,
+        callback_address: tuple[str, str] | None,
     ) -> dict[str, Any]:
-        delivery = SdkDelivery(self)
+        delivery = PluginServiceDelivery(self)
         total_timeout = max(int(getattr(self.plugin.cfg, "total_timeout", 120)), 1)
         quota = False
         if use_rate_limit:
@@ -362,10 +376,10 @@ class ImageGenerationService:
                 generated_images=0,
                 image_urls=[],
                 image_paths=[],
-                callback_status="pending" if on_complete else "none",
+                callback_status="pending" if callback_address else "none",
             )
-            if on_complete:
-                self._callbacks[task_id] = on_complete
+            if callback_address:
+                self._callbacks[task_id] = callback_address
             self._v2_jobs[task_id] = (v2_service, handle.job_id)
             logger.info(
                 f"[插件接入] v2 提交完成: plugin_id={plugin_id}, job_id={handle.job_id}, "
@@ -420,7 +434,7 @@ class ImageGenerationService:
             result.append(ref)
         return list(dict.fromkeys(result))
 
-    async def get_task(self, task_id: str, *, plugin_id: str):
+    async def get_task(self, task_id: str, *, plugin_id: str) -> dict[str, Any]:
         if self._state in {"closing", "closed"}:
             raise PluginServiceError("service_closed", "服务实例已关闭，请重新获取")
         if _text(task_id, "task_id", required=True) != task_id:
@@ -437,7 +451,7 @@ class ImageGenerationService:
 
     async def wait_task(
         self, task_id: str, *, plugin_id: str, timeout: float | None = None
-    ):
+    ) -> dict[str, Any]:
         record = await self.get_task(task_id, plugin_id=plugin_id)
         if timeout is None:
             try:
@@ -450,7 +464,7 @@ class ImageGenerationService:
             await asyncio.wait_for(event.wait(), timeout)
         return await self.get_task(task_id, plugin_id=plugin_id)
 
-    async def cancel_task(self, task_id: str, *, plugin_id: str):
+    async def cancel_task(self, task_id: str, *, plugin_id: str) -> dict[str, Any]:
         record = await self.get_task(task_id, plugin_id=plugin_id)
         if record["status"] not in TERMINAL_STATUSES:
             v2_job = self._v2_jobs.get(task_id)
@@ -459,7 +473,7 @@ class ImageGenerationService:
                 await service.cancel(record.get("job_id") or v2_job[1])
         return await self.get_task(task_id, plugin_id=plugin_id)
 
-    async def remove_callback(self, task_id: str, *, plugin_id: str):
+    async def remove_callback(self, task_id: str, *, plugin_id: str) -> bool:
         await self.get_task(task_id, plugin_id=plugin_id)
         removed = self._callbacks.pop(task_id, None) is not None
         if removed:

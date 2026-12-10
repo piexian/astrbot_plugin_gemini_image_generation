@@ -1,6 +1,17 @@
 <!-- 更新日志只记录插件用户最终可见的功能变化和插件运行行为变化；仓库整理、开发工具、测试、文档与 CI 等内部改动不记录，未发布版本的中间开发过程和阶段性修复不单独记录，按最终交付的插件用户可见行为归纳。 -->
 > 更早版本（v1–v3）的更新日志已归档：[v1](docs/changelog/v1.md) · [v2](docs/changelog/v2.md) · [v3](docs/changelog/v3.md)。
 
+## [4.2.0] - 2026-12-11
+
+### 注意
+
+插件 4.2.0 不再支持低于 4.30.4 的 AstrBot。如果暂时不能升级 AstrBot，请继续使用插件 4.1.5，或[下载 4.1.5 安装包](https://github.com/piexian/astrbot_plugin_gemini_image_generation/releases/download/v4.1.5/astrbot_plugin_gemini_image_generation-v4.1.5.zip)手动安装。插件 4.1.5 最低支持 AstrBot 4.10.4。
+
+### Changed
+
+- 最低 AstrBot 版本升至 4.30.4。其他插件通过 `context.service.require()` 调用 `image-generation`，完成回调改为登记服务地址；旧的 `get_service(1)` 和函数回调不再提供。迁移示例见[插件接入指南](docs/plugin-api.md)。
+- AI 生图只使用宿主原生后台任务，移除前台等待预留比例和后台失败回灌开关。
+
 ## [4.1.5] - 2026-12-04
 
 ### Fixed

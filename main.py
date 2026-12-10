@@ -23,6 +23,7 @@ from astrbot.api.message_components import Node, Plain
 from astrbot.api.star import Context, Star
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
+from .service_protocol import ImageGenerationProtocol
 from .tl import (
     AvatarHandler,
     ConfigLoader,
@@ -71,7 +72,7 @@ from .tl.keyword_media import KeywordMediaService
 from .tl.keyword_trigger import KeywordTriggerService
 from .tl.llm_query_tools import GeminiImageLookupTool, GeminiImageShareTool
 from .tl.llm_tools import GeminiImageBatchTool, GeminiImageGenerationTool
-from .tl.plugin_config import get_session_tool_timeout, max_configured_reference_images
+from .tl.plugin_config import max_configured_reference_images
 from .tl.plugin_service import ImageGenerationService
 from .tl.prompt_templates import PromptTemplateStore, builtin_template, render_template
 from .tl.provider_capabilities import parse_model_selector, select_candidates
@@ -231,11 +232,11 @@ class GeminiImageGenerationPlugin(Star):
 
         # 插件重载不会再次触发 AstrBot 全局 loaded hook，因此必须在构造期注册。
         self._register_web_studio_routes()
-        self._public_service.initialized()
 
-    def get_service(self, api_version: int = 1) -> ImageGenerationService:
-        """获取公开服务；调用前通过 get_status()/wait_ready() 确认可用状态。"""
-        return self._public_service.for_api_version(api_version)
+    async def initialize(self) -> None:
+        """在宿主初始化期间注册生图服务。"""
+        self.context.service.provide((ImageGenerationProtocol, self._public_service))
+        self._public_service.initialized()
 
     def _cleanup_legacy_cache_dirs(self):
         """清理旧版本插件数据目录下的缓存（已迁移到 AstrBot 临时目录）。
@@ -527,18 +528,12 @@ class GeminiImageGenerationPlugin(Star):
 
     def _register_web_studio_routes(self) -> None:
         try:
-            from .tl.web_api import WEB_API_AVAILABLE, WebStudioAPI
-
-            if not WEB_API_AVAILABLE:
-                logger.warning(
-                    "[WebUI] 当前 AstrBot 版本不支持插件 Web API，已跳过工作台路由"
-                )
-                return
             from .tl.provider_application import ProviderApplication
             from .tl.studio_keywords import StudioKeywordService
             from .tl.studio_limits import StudioLimitsService
             from .tl.studio_providers import ProviderConfigService
             from .tl.studio_templates import StudioTemplateService
+            from .tl.web_api import WebStudioAPI
 
             self.studio_limits = StudioLimitsService(
                 self.raw_config,
@@ -660,12 +655,6 @@ class GeminiImageGenerationPlugin(Star):
         logger.info("Gemini 图像生成插件已卸载")
 
     # ===== 配置和客户端管理 =====
-
-    def get_tool_timeout(self, event: AstrMessageEvent | None = None) -> int:
-        """获取当前聊天环境的 tool_call_timeout 配置"""
-        return get_session_tool_timeout(
-            self.context, event.unified_msg_origin if event else None, event=event
-        )
 
     def _ensure_api_client(self, *, quiet: bool = False) -> bool:
         """确保 API 客户端已初始化"""
@@ -1995,13 +1984,6 @@ class GeminiImageGenerationPlugin(Star):
         else:
             rate_limit_status = "✗ 禁用"
 
-        tool_timeout = self.get_tool_timeout(event)
-        timeout_warning = ""
-        if tool_timeout < 90:
-            timeout_warning = (
-                f"⚠️ LLM工具超时时间较短({tool_timeout}秒)，建议设置为90-120秒"
-            )
-
         template_data = {
             "title": f"Gemini 图像生成插件 {self.version}",
             "model": provider_summary,
@@ -2017,9 +1999,8 @@ class GeminiImageGenerationPlugin(Star):
             "grounding_status": grounding_status,
             "avatar_status": avatar_status,
             "smart_retry_status": smart_retry_status,
-            "tool_timeout": tool_timeout,
+            "total_timeout": self.cfg.total_timeout,
             "rate_limit_status": rate_limit_status,
-            "timeout_warning": timeout_warning if timeout_warning else "",
             "enable_sticker_split": self.cfg.enable_sticker_split,
         }
 

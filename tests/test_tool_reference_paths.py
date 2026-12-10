@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import tl.tool_path_guard as path_guard
+from tl.background_tasks import BackgroundTaskManager
 from tl.core.results import GenerationResult
 from tl.core.states import JobState
 from tl.image_generator import ImageGenerator
@@ -449,6 +450,7 @@ class _FakeV2Service:
 
     async def wait(self, job_id, timeout=None):
         return SimpleNamespace(
+            job_id=job_id,
             state=JobState.SUCCEEDED,
             result=GenerationResult(
                 artifacts=(str(self.generated_path),),
@@ -490,8 +492,8 @@ class _FakePlugin:
         self.v2_service = _FakeV2Service(generated_path)
         self.captured_reference_images: list[str] | None = None
         self.captured_avatar_reference: list[str] | None = None
-        self.message_sender = SimpleNamespace(
-            merge_available_images=lambda urls, paths: [*(urls or []), *(paths or [])],
+        self.background_task_manager = BackgroundTaskManager(
+            generated_path.parent / "records"
         )
         self.generation_tracker = SimpleNamespace(enabled=False)
         self.image_generator = ImageGenerator(
@@ -509,9 +511,6 @@ class _FakePlugin:
 
     def _ensure_v2_service(self):
         return self.v2_service
-
-    def get_tool_timeout(self, event):
-        return 10
 
     async def _fetch_images_from_event(self, event, include_at_avatars=False):
         self.captured_avatar_reference = []

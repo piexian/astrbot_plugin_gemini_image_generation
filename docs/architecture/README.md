@@ -21,9 +21,9 @@ v2 把入口收敛为同一条链路：入口只转换 `GenerationRequest` 和�
 保持：
 
 - 命令名称、AstrBot 事件回复与图片发送方式。
-- LLM 工具名、前台/后台提示和任务查询方式。
+- LLM 工具名、宿主原生后台受理和任务查询方式。
 - WebUI 现有 API 路径与请求/响应结构。
-- 公开 SDK `get_service(1)`、提交、等待、任务状态与回调语义。
+- `image-generation` 服务的任务归属、查询、等待、取消和回调状态。
 - 现有供应商配置格式。
 
 行为差异和安全策略调整集中记录在[升级与兼容说明](migration.md)及 `CHANGELOG.md`，不把“接口兼容”理解为所有边界行为完全一致。
@@ -35,7 +35,7 @@ v2 把入口收敛为同一条链路：入口只转换 `GenerationRequest` 和�
 - 命令：`main.py`
 - LLM 工具：`tl/llm_tools.py`、`tl/batch_generation.py`、`tl/background_tasks.py`
 - WebUI：`tl/web_studio_service.py`、`tl/web_api.py`、`tl/generation_tracker.py`
-- SDK：`tl/plugin_service.py`
+- 插件间服务：`service_protocol.py` 声明契约，`tl/plugin_service.py` 实现任务操作。
 - v2 核心：`tl/core/` 与 `tl/v2_*.py`
 
 供应商适配器（`tl/api/`）和配置格式是兼容边界。新增供应商按[《新增 API 供应商》](../新增API供应商.md)实现，并运行 `tests/test_provider_contracts.py`；无需为 v2 另写调度、限流或历史逻辑。

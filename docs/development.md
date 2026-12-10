@@ -27,6 +27,17 @@ python -m compileall -q .
 pytest -q tests/test_provider_contracts.py
 ```
 
+在独立虚拟环境中验证发布包和插件间调用：
+
+```bash
+python -m pip install 'astrbot==4.30.4' -r requirements.txt pytest pytest-asyncio
+export GEMINI_PLUGIN_ZIP="${TMPDIR:-/tmp}/image-generation.zip"
+python scripts/package_plugin.py "$GEMINI_PLUGIN_ZIP"
+pytest --noconftest -q tests/native_image_service_probe.py
+```
+
+该用例启动真实宿主，在临时数据目录安装 ZIP 和消费插件，通过本地 HTTP 服务返回测试图片。
+
 Ruff lint 参数与 `.github/workflows/code-quality.yml` 保持一致：
 
 ```bash
@@ -99,7 +110,7 @@ ruff format --check . --line-length 88 --exclude plans,docs,templates
 - `v2_bridge.py`：入口请求与旧结果格式转换。
 - `v2_admission.py`：共享额度、FIFO、WebUI 并发与组合准入。
 - `v2_tracking.py`：生命周期观察者、生成历史投影与运行时进度。
-- `v2_tool_delivery.py`：LLM 工具单图/批量结果回灌（4.29 及以下）；`NativeToolDelivery` / `NativeToolBatchDelivery` 为 4.30+ 原生后台任务只收尾后台记录，宿主唤醒由 `is_background_task` 负责。
-- `v2_sdk_delivery.py`：公开 SDK 任务记录、等待、回调与取消适配。
+- `v2_tool_delivery.py`：收尾原生 LLM 后台任务记录，由 AstrBot 将最终结果交回主 Agent。
+- `v2_sdk_delivery.py`：保存插件服务的任务结果，唤醒等待者并向消费方的服务地址投递完成回调。
 
 架构状态和接入边界见[架构说明](architecture/README.md)，升级后的行为差异与数据兼容见[升级与兼容说明](architecture/migration.md)。

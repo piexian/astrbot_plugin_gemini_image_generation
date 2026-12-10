@@ -97,17 +97,7 @@ jobs:
           test -s section.md
 
       - name: 打包插件 ZIP
-        run: |
-          STAGE=astrbot_plugin_gemini_image_generation
-          rm -rf "$STAGE" "${STAGE}-${{ needs.prepare.outputs.tag }}.zip"
-          mkdir -p "$STAGE"
-          cp -r .astrbot-plugin docs templates tl views "$STAGE"/
-          find "$STAGE" -type d -name '__pycache__' -exec rm -rf {} +
-          find "$STAGE" -type f -name '*.pyc' -delete
-          cp CHANGELOG.md LICENSE README.md _conf_schema.json logo.png \
-            main.py metadata.yaml requirements.txt "$STAGE"/
-          zip -qr "${STAGE}-${{ needs.prepare.outputs.tag }}.zip" "$STAGE"
-          test -s "${STAGE}-${{ needs.prepare.outputs.tag }}.zip"
+        run: python3 scripts/package_plugin.py "astrbot_plugin_gemini_image_generation-${{ needs.prepare.outputs.tag }}.zip"
 
       - name: 创建并推送版本标签
         run: |

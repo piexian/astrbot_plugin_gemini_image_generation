@@ -71,7 +71,6 @@ class _Service:
 def _api(tmp_path, monkeypatch) -> WebStudioAPI:
     import tl.web_api as module
 
-    monkeypatch.setattr(module, "WEB_API_AVAILABLE", True)
     monkeypatch.setattr(module, "json_response", _json_response)
     monkeypatch.setattr(module, "error_response", _error_response)
     monkeypatch.setattr(module, "file_response", _file_response)

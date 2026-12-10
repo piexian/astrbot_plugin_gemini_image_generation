@@ -1,0 +1,199 @@
+"""在隔离的 AstrBot 4.30.4 上安装发布包并验证跨插件调用。"""
+
+import asyncio
+import base64
+import json
+import os
+import shutil
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from PIL import Image
+
+PLUGIN = "astrbot_plugin_gemini_image_generation"
+PROVIDER = f"piexian/{PLUGIN}"
+CONSUMER = "image_service_consumer"
+FIXTURE = Path(__file__).resolve().parent / "fixtures" / CONSUMER
+
+
+async def _command_result(ctx, text):
+    from astrbot.api.event import AstrMessageEvent
+    from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+    from astrbot.core.platform.message_type import MessageType
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+    from astrbot.core.star.filter.command import CommandFilter
+    from astrbot.core.star.star_manager import star_handlers_registry
+
+    consumer = ctx.get_registered_star(CONSUMER)
+    handlers = star_handlers_registry.get_handlers_by_module_name(consumer.module_path)
+    handler = next(item for item in handlers if item.handler_name == "draw")
+    command = next(f for f in handler.event_filters if isinstance(f, CommandFilter))
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.sender = MessageMember(user_id="tester", nickname="tester")
+    message.message = []
+    event = AstrMessageEvent(
+        text, message, PlatformMetadata("probe", "probe", "probe"), "test"
+    )
+    event.is_at_or_wake_command = True
+    assert command.filter(event, ctx.get_config())
+    return (
+        await anext(handler.handler(event, **event.get_extra("parsed_params")))
+    ).get_plain_text()
+
+
+async def _callback_record(service, task_id):
+    async with asyncio.timeout(5):
+        while True:
+            record = await service.get_task(task_id, plugin_id=CONSUMER)
+            if record["callback_status"] not in {"pending", "running"}:
+                return record
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
+    upload = tmp_path / "plugin.zip"
+    shutil.copyfile(os.environ["GEMINI_PLUGIN_ZIP"], upload)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+    monkeypatch.setenv("ASTRBOT_DISABLE_METRICS", "1")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    from astrbot.api.star import ServiceUnavailableError
+    from astrbot.core import astrbot_config, db_helper
+    from astrbot.core.config.default import VERSION
+    from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
+    from astrbot.core.log import LogBroker
+    from astrbot.core.utils import llm_metadata
+
+    assert VERSION == "4.30.4"
+    astrbot_config["log_level"] = "WARNING"
+    entered, release = asyncio.Event(), asyncio.Event()
+    png = BytesIO()
+    Image.new("RGB", (16, 16), "green").save(png, "PNG")
+    prompts = []
+
+    async def generate(request):
+        body = await request.json()
+        prompts.append(body["prompt"])
+        entered.set()
+        await release.wait()
+        return web.json_response(
+            {"data": [{"b64_json": base64.b64encode(png.getvalue()).decode()}]}
+        )
+
+    async def models(request):
+        return web.json_response({})
+
+    app = web.Application()
+    app.router.add_post("/v1/images/generations", generate)
+    app.router.add_get("/models", models)
+    async with TestServer(app) as server, asyncio.timeout(120):
+        monkeypatch.setattr(
+            llm_metadata, "LLM_METADATA_URLS", (str(server.make_url("/models")),)
+        )
+        host = AstrBotCoreLifecycle(LogBroker(), db_helper)
+        await host.initialize()
+        try:
+            manager, ctx = host.plugin_manager, host.star_context
+            await manager.install_plugin_from_file(str(upload))
+            first = await ctx.service.require(PROVIDER, "image-generation", timeout=0)
+            assert ctx.get_registered_star(PLUGIN).services == ["image-generation"]
+            assert (await first.get_status())["reason"] == "not_configured"
+            assert not hasattr(ctx.get_registered_star(PLUGIN).star_cls, "get_service")
+
+            config_path = tmp_path / "data" / "config" / f"{PLUGIN}_config.json"
+            config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+            config["provider_settings"]["provider_overrides"] = [
+                {
+                    "__template_key": "openai_images",
+                    "model": "gpt-image-1",
+                    "api_keys": ["local-fixture"],
+                    "api_base": str(server.make_url("/v1")),
+                }
+            ]
+            config["image_generation_settings"].update(
+                generation_max_concurrency=1, generation_max_queue_size=1
+            )
+            config_path.write_text(json.dumps(config), encoding="utf-8-sig")
+            assert await manager.reload(PLUGIN) == (True, None)
+            with pytest.raises(ServiceUnavailableError):
+                await first.get_status()
+            service = await ctx.service.require(PROVIDER, "image-generation", timeout=0)
+            assert (await service.wait_ready(timeout=3))["accepting_tasks"]
+            assert (await service.capabilities())["candidates"][0][
+                "model"
+            ] == "gpt-image-1"
+
+            shutil.copytree(FIXTURE, Path(manager.plugin_store_path) / CONSUMER)
+            assert await manager.load(specified_dir_name=CONSUMER) == (True, None)
+            old_results = ctx.get_registered_star(CONSUMER).star_cls.results
+            with pytest.raises(RuntimeError) as invalid:
+                await _command_result(ctx, "probe_image")
+            assert invalid.value.code == "invalid_request"
+            task_id = await _command_result(ctx, "probe_image draw a cover")
+            await asyncio.wait_for(entered.wait(), 8)
+            with pytest.raises(PermissionError):
+                await service.get_task(task_id, plugin_id="other")
+            with pytest.raises(TimeoutError):
+                await service.wait_task(task_id, plugin_id=CONSUMER, timeout=0.01)
+            waiting = await service.submit(
+                plugin_id=CONSUMER,
+                prompt="queued",
+                callback={
+                    "plugin_id": f"fixture/{CONSUMER}",
+                    "service_id": "image-result",
+                },
+            )
+            assert await service.remove_callback(waiting["task_id"], plugin_id=CONSUMER)
+            assert not await service.remove_callback(
+                waiting["task_id"], plugin_id=CONSUMER
+            )
+            with pytest.raises(RuntimeError) as full:
+                await service.submit(plugin_id=CONSUMER, prompt="overflow")
+            assert full.value.code == "queue_full"
+            assert (await service.cancel_task(waiting["task_id"], plugin_id=CONSUMER))[
+                "status"
+            ] == "interrupted"
+
+            assert await manager.reload(CONSUMER) == (True, None)
+            release.set()
+            result = await service.wait_task(task_id, plugin_id=CONSUMER, timeout=10)
+            callback = await asyncio.wait_for(
+                ctx.get_registered_star(CONSUMER).star_cls.results.get(), 5
+            )
+            assert old_results.empty() and callback["task_id"] == task_id
+            assert result["status"] == callback["status"] == "succeeded"
+            assert Path(result["image_paths"][0]).read_bytes() == png.getvalue()
+            assert (await _callback_record(service, task_id))[
+                "callback_status"
+            ] == "succeeded"
+
+            await manager.turn_off_plugin(CONSUMER)
+            offline = await service.submit(
+                plugin_id=CONSUMER,
+                prompt="offline",
+                callback={
+                    "plugin_id": f"fixture/{CONSUMER}",
+                    "service_id": "image-result",
+                },
+            )
+            offline_record = await _callback_record(service, offline["task_id"])
+            assert (
+                offline_record["status"] == "succeeded"
+                and offline_record["callback_status"] == "failed"
+            )
+            assert prompts == ["draw a cover", "offline"]
+            assert await manager.reload(PLUGIN) == (True, None)
+            fresh = await ctx.service.require(PROVIDER, "image-generation", timeout=0)
+            saved = await fresh.get_task(task_id, plugin_id=CONSUMER)
+            assert saved["image_paths"] == result["image_paths"]
+            assert saved["callback_status"] == "succeeded"
+        finally:
+            release.set()
+            await host.stop()

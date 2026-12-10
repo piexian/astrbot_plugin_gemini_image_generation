@@ -1,6 +1,8 @@
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,7 +14,7 @@ from tl.generation_scheduler import GenerationScheduler, scheduled_generation
 from tl.generation_tracker import GenerationTracker
 from tl.image_generator import ImageGenerator
 from tl.plugin_config import PluginConfig, ProviderCandidate
-from tl.plugin_service import ImageGenerationService
+from tl.plugin_service import ImageGenerationService, PluginServiceError
 from tl.provider_runtime import ProviderRuntime
 from tl.rate_limiter import RateLimiter
 from tl.v2_admission import LegacyFifoLimiter, RateLimiterQuota
@@ -54,6 +56,9 @@ def make_service(tmp_path, *, history=True):
         return []
 
     plugin = SimpleNamespace(
+        context=SimpleNamespace(
+            service=SimpleNamespace(require=AsyncMock(return_value=None))
+        ),
         cfg=cfg,
         api_client=client,
         provider_runtime=ProviderRuntime(),
@@ -93,6 +98,79 @@ async def close_service(service):
     await service.plugin.background_task_manager.close()
     await service.plugin.generation_tracker.close()
     await service.plugin.rate_limiter.close()
+
+
+@pytest.mark.asyncio
+async def test_submit_rejects_old_function_keyword(tmp_path):
+    service, _ = make_service(tmp_path)
+    try:
+        with pytest.raises(TypeError, match="on_complete"):
+            await service.submit(
+                plugin_id="a", prompt="draw", on_complete=asyncio.sleep
+            )
+        service.plugin.context.service.require.assert_not_awaited()
+    finally:
+        await close_service(service)
+
+
+@pytest.mark.asyncio
+async def test_service_queries_report_instance_readiness_and_capabilities(tmp_path):
+    service, _ = make_service(tmp_path)
+    try:
+        status = await service.get_status()
+        assert status["instance_id"] == service.instance_id
+        assert status["accepting_tasks"]
+        assert await service.wait_ready(timeout=0) == status
+        capabilities = await service.capabilities()
+        assert json.loads(json.dumps(capabilities, allow_nan=False)) == capabilities
+        assert "api_version" not in status and "api_version" not in capabilities
+        assert capabilities["features"] == [
+            "image.generate",
+            "image.tasks",
+            "image.callbacks",
+        ]
+        assert [item["id"] for item in capabilities["candidates"]] == ["xai#1"]
+
+        service.plugin.api_client = None
+        status = await service.get_status()
+        assert status["reason"] == "not_configured" and not status["ready"]
+        with pytest.raises(TimeoutError):
+            await service.wait_ready(timeout=0)
+        with pytest.raises(PluginServiceError) as caught:
+            await service.get_task("unknown", plugin_id="a")
+        assert caught.value.code == "task_not_found"
+    finally:
+        await close_service(service)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "callback",
+    [
+        asyncio.sleep,
+        {},
+        {"plugin_id": "team/receiver"},
+        {"plugin_id": "team/receiver", "service_id": "done", "method": "other"},
+        {"plugin_id": "receiver", "service_id": "done"},
+        {"plugin_id": "Team/receiver", "service_id": "done"},
+        {"plugin_id": "/receiver", "service_id": "done"},
+        {"plugin_id": "team/receiver/extra", "service_id": "done"},
+        {"plugin_id": "team/receiver:sub", "service_id": "done"},
+        {"plugin_id": ["team/receiver"], "service_id": "done"},
+        {"plugin_id": "team/receiver", "service_id": "image_done"},
+        {"plugin_id": "team/receiver", "service_id": asyncio.sleep},
+    ],
+)
+async def test_submit_rejects_invalid_callback_before_generation(tmp_path, callback):
+    service, _ = make_service(tmp_path)
+    try:
+        with pytest.raises(PluginServiceError) as caught:
+            await service.submit(plugin_id="a", prompt="draw", callback=callback)
+        assert caught.value.code == "invalid_request"
+        assert not service.plugin.api_client.entered.is_set()
+        service.plugin.context.service.require.assert_not_awaited()
+    finally:
+        await close_service(service)
 
 
 @pytest.mark.asyncio
@@ -136,19 +214,37 @@ async def test_partial_generation_preserves_images_and_restart_does_not_replay_c
         return await original(config, **kwargs)
 
     service.plugin.api_client.generate_image = generate
-    accepted = await service.submit(plugin_id="a", prompt="draw", image_count=2)
-    result = await service.wait_task(accepted["task_id"], plugin_id="a")
-    assert result["status"] == "partial_success" and result["generated_images"] == 1
-    await service.close()
-    # Simulate a process exit between generation completion and callback delivery.
-    await service.plugin.background_task_manager.update(
-        accepted["task_id"], callback_status="pending"
+    on_complete = AsyncMock()
+    service.plugin.context.service.require.return_value = SimpleNamespace(
+        on_complete=on_complete
     )
-    reloaded = BackgroundTaskManager(tmp_path)
-    restored = await reloaded.get_for_plugin(accepted["task_id"], "a")
-    assert restored["status"] == "partial_success"
-    assert restored["callback_status"] == "interrupted"
-    await close_service(service)
+    try:
+        accepted = await service.submit(
+            plugin_id="a",
+            prompt="draw",
+            image_count=2,
+            callback={"plugin_id": "team/receiver", "service_id": "done"},
+        )
+        task_id = accepted["task_id"]
+        result = await service.wait_task(task_id, plugin_id="a", timeout=5)
+        await service.plugin._v2_service.wait(result["job_id"], timeout=5)
+        assert result["status"] == "partial_success" and result["generated_images"] == 1
+        on_complete.assert_awaited_once()
+    finally:
+        await close_service(service)
+
+    # 模拟进程退出时，磁盘上最后保存的回调状态仍是 pending。
+    await BackgroundTaskManager(tmp_path).update(task_id, callback_status="pending")
+    reloaded, _ = make_service(tmp_path)
+    try:
+        assert (await reloaded.get_status())["instance_id"] != accepted["instance_id"]
+        restored = await reloaded.wait_task(task_id, plugin_id="a", timeout=0)
+        assert restored["status"] == "partial_success"
+        assert restored["image_urls"] == result["image_urls"]
+        assert restored["callback_status"] == "interrupted"
+        reloaded.plugin.context.service.require.assert_not_awaited()
+    finally:
+        await close_service(reloaded)
 
 
 @pytest.mark.asyncio

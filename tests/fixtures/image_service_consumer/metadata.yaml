@@ -1,0 +1,4 @@
+name: image_service_consumer
+author: fixture
+version: 1.0.0
+desc: 验证宿主插件服务调用与完成回调。

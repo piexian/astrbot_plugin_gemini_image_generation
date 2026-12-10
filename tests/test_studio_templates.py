@@ -239,7 +239,6 @@ def _api(tmp_path, monkeypatch, service=None):
     import tl.web_api as module
     from tl.generation_tracker import GenerationTracker
 
-    monkeypatch.setattr(module, "WEB_API_AVAILABLE", True)
     monkeypatch.setattr(module, "json_response", _json_response)
     monkeypatch.setattr(module, "error_response", _error_response)
     monkeypatch.setattr(module, "file_response", _file_response)

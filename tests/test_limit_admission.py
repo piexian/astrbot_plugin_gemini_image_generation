@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import json
 import os
 import shlex
 import time
@@ -17,7 +16,7 @@ from astrbot.api import logger
 # 复用现有宿主 stub；测试执行真实工具和命令方法，不加载 AstrBot 服务。
 from tests.test_llm_routing_and_tasks import _context, _Event
 from tests.test_web_studio_service import _config, _png, _SequenceClient
-from tl import enhanced_prompts, llm_tools
+from tl import enhanced_prompts
 from tl.api_types import ApiRequestConfig
 from tl.background_notify import (
     ForegroundStopped,
@@ -307,7 +306,6 @@ def _tool_plugin(tmp_path, *, allowed=True):
     config = _config()
     config.batch_max_images_per_task = 10
     config.preserve_reference_image_size = False
-    config.llm_tool_timeout_reserve_percent = 100
     config.batch_concurrency = 2
     manager = BackgroundTaskManager(tmp_path)
     limiter = _Limiter(allowed=allowed)
@@ -317,12 +315,7 @@ def _tool_plugin(tmp_path, *, allowed=True):
         rate_limiter=limiter,
         background_task_manager=manager,
         _fetch_images_from_event=AsyncMock(return_value=([], [])),
-        get_tool_timeout=lambda event: 1,
         v2_dir=tmp_path / "v2",
-        message_sender=SimpleNamespace(
-            merge_available_images=lambda urls, paths: [*(urls or []), *(paths or [])],
-            prepare_text_content=lambda text, refs: text or "",
-        ),
         generation_tracker=SimpleNamespace(enabled=False),
     )
     plugin.image_generator = ImageGenerator(
@@ -377,8 +370,7 @@ async def test_llm_batch_charges_prepared_task_count_once(tmp_path, allowed):
             _context(_Event()), tasks=items
         )
         if allowed:
-            json.loads(result)
-            await service.wait(_parent_job_id(await _jobs(service)), timeout=30)
+            assert "成功 2/2 项" in result
             assert len(client.configs) == 5
         else:
             assert result == "global exhausted"
@@ -389,74 +381,28 @@ async def test_llm_batch_charges_prepared_task_count_once(tmp_path, allowed):
         await plugin.background_task_manager.close()
 
 
-async def _jobs(service):
-    return await service._scheduler.store.list_jobs()
-
-
-def _parent_job_id(jobs):
-    return next(job.job_id for job in jobs if job.request.metadata.get("batch_parent"))
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["foreground", "background", "fallback", "forum"])
-async def test_llm_single_charges_once_across_execution_modes(
-    tmp_path, monkeypatch, mode
-):
+@pytest.mark.parametrize("deliver", ["user", "return", "forum"])
+async def test_llm_single_charges_once_across_delivery_modes(tmp_path, deliver):
     plugin = _tool_plugin(tmp_path)
     service, client = await _install_tool_v2(plugin, plugin.rate_limiter)
-    gate = asyncio.Event()
-    client.gate = gate if mode == "fallback" else None
-    foreground = {"background": 0, "fallback": 0.01}.get(mode, 30)
-    monkeypatch.setattr(
-        llm_tools, "_resolve_foreground_wait_seconds", lambda *_: foreground
-    )
-
-    async def call_tool_result(**kwargs):
-        # 本模块没有真实 mcp 类型：前台结果改用可读文本断言。
-        return "\n".join([*kwargs["image_urls"], *kwargs["image_paths"]])
-
-    monkeypatch.setattr(llm_tools, "_build_call_tool_result", call_tool_result)
     try:
+        event = _Event()
         result = await GeminiImageGenerationTool(plugin=plugin).call(
-            _context(_Event()), prompt="draw", for_forum=mode == "forum"
+            _context(event), prompt="draw", deliver=deliver
         )
-        if mode in {"background", "fallback"}:
-            assert json.loads(result)["status"] == "running"
-            gate.set()
-            await _eventually(lambda: _terminal_record(plugin))
-            # 生成成功但本模块没有官方回灌 API：投递不回执，记录按部分成功收尾。
-            (record,) = plugin.background_task_manager._records.values()
-            assert record["status"] == "partial_success"
-            assert record["items"][0]["success"] is True
-            assert record["items"][0]["delivery_success"] is False
-        else:
-            # 前台路径拿到结果后直接返回图片位置；不建后台记录。
-            assert "out-1.png" in result
-            assert plugin.background_task_manager._records == {}
+        text = result.content[0].text if deliver == "user" else result
+        (record,) = await plugin.background_task_manager.list_for_session(
+            event.unified_msg_origin, limit=2
+        )
+        assert record["status"] == "succeeded"
+        assert record["task_id"] in text and "out-1.png" in text
+        assert event.sent == []
         assert plugin.rate_limiter.calls == [(_Event.unified_msg_origin, 1)]
         assert len(client.configs) == 1
     finally:
         await service.close()
         await plugin.background_task_manager.close()
-
-
-async def _terminal_record(plugin):
-    records = list(plugin.background_task_manager._records.values())
-    return bool(records) and records[0]["status"] in {
-        "succeeded",
-        "partial_success",
-        "failed",
-        "interrupted",
-    }
-
-
-async def _eventually(check, timeout=5.0):
-    deadline = asyncio.get_running_loop().time() + timeout
-    while True:
-        if await check():
-            return
-        assert asyncio.get_running_loop().time() < deadline, "条件在限定时间内未成立"
-        await asyncio.sleep(0.01)
 
 
 def _command_class():
