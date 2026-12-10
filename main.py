@@ -23,6 +23,7 @@ from astrbot.api.message_components import Node, Plain
 from astrbot.api.star import Context, Star
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
+from .service_protocol import ImageGenerationProtocol
 from .tl import (
     AvatarHandler,
     ConfigLoader,
@@ -231,11 +232,11 @@ class GeminiImageGenerationPlugin(Star):
 
         # 插件重载不会再次触发 AstrBot 全局 loaded hook，因此必须在构造期注册。
         self._register_web_studio_routes()
-        self._public_service.initialized()
 
-    def get_service(self, api_version: int = 1) -> ImageGenerationService:
-        """获取公开服务；调用前通过 get_status()/wait_ready() 确认可用状态。"""
-        return self._public_service.for_api_version(api_version)
+    async def initialize(self) -> None:
+        """在宿主初始化期间注册生图服务。"""
+        self.context.service.provide((ImageGenerationProtocol, self._public_service))
+        self._public_service.initialized()
 
     def _cleanup_legacy_cache_dirs(self):
         """清理旧版本插件数据目录下的缓存（已迁移到 AstrBot 临时目录）。

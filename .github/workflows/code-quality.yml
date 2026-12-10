@@ -121,6 +121,14 @@ jobs:
       - name: Run pytest
         run: pytest -n auto --dist loadfile -q
 
+      - name: Install and call the release ZIP on AstrBot 4.30.4
+        env:
+          GEMINI_PLUGIN_ZIP: ${{ runner.temp }}/image-generation.zip
+        run: |
+          python -m pip install 'astrbot==4.30.4'
+          python scripts/package_plugin.py "$GEMINI_PLUGIN_ZIP"
+          pytest --noconftest -q tests/native_image_service_probe.py
+
   frontend:
     needs: changes
     if: needs.changes.outputs.frontend == 'true'

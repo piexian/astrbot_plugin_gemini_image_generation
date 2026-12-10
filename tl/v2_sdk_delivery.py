@@ -1,4 +1,4 @@
-"""公开 SDK 的 v2 任务投递适配器。"""
+"""插件生图服务的 v2 任务投递适配器。"""
 
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from .v2_bridge import job_deadline_seconds, split_artifacts, v2_failure_message
 _CALLBACK_TIMEOUT_SECONDS = 30
 
 
-class SdkDelivery:
-    """把 v2 终态写回 SDK 后台记录，并保持回调与等待语义。"""
+class PluginServiceDelivery:
+    """把生成结果写入任务记录，再通知等待者和回调服务。"""
 
     def __init__(self, service: Any) -> None:
         self._service = service
@@ -36,11 +36,11 @@ class SdkDelivery:
                 await asyncio.wait_for(self._record_ready.wait(), timeout=30)
             except asyncio.TimeoutError:
                 logger.warning(
-                    f"[插件接入] 等待 SDK 后台记录绑定超时: job_id={getattr(self, '_job_id', None)}, task_id={self._task_id}"
+                    f"[插件接入] 等待插件后台记录绑定超时: job_id={getattr(self, '_job_id', None)}, task_id={self._task_id}"
                 )
                 raise
         if not self._task_id:
-            raise RuntimeError("SDK 后台记录未创建")
+            raise RuntimeError("插件后台记录未创建")
         return self._task_id
 
     async def job_started(self, job: Any) -> None:
@@ -140,7 +140,11 @@ class SdkDelivery:
         self._service._v2_jobs.pop(task_id, None)
 
     async def _run_callback(
-        self, task_id: str, job_id: str, callback: Any, record: dict[str, Any]
+        self,
+        task_id: str,
+        job_id: str,
+        address: tuple[str, str],
+        record: dict[str, Any],
     ) -> None:
         manager = self._plugin.background_task_manager
         if self._service._state != "ready":
@@ -150,22 +154,34 @@ class SdkDelivery:
             await self._service._update_history(job_id, callback_status="interrupted")
             return
 
-        await manager.update(task_id, best_effort=True, callback_status="running")
-        await self._service._update_history(job_id, callback_status="running")
-        callback_task = asyncio.create_task(callback(without_session_origin(record)))
-        self._service._callback_tasks[task_id] = callback_task
-        callback_status = "succeeded"
         try:
+            await manager.update(task_id, best_effort=True, callback_status="running")
+            await self._service._update_history(job_id, callback_status="running")
+            callback_task = asyncio.create_task(self._notify(address, record))
+            self._service._callback_tasks[task_id] = callback_task
             await asyncio.wait_for(callback_task, _CALLBACK_TIMEOUT_SECONDS)
         except asyncio.CancelledError:
             callback_status = "interrupted"
         except Exception as exc:
             callback_status = "failed"
             logger.warning(
-                f"[插件接入] 任务 {task_id} 完成回调失败: {redact_text(str(exc))[:240]}",
-                exc_info=True,
+                "[插件接入] 任务 %s 的回调 %s:%s 失败，保留生成结果：%s",
+                task_id,
+                *address,
+                redact_text(exc)[:240] or type(exc).__name__,
             )
+        else:
+            callback_status = "succeeded"
         finally:
             self._service._callback_tasks.pop(task_id, None)
         await manager.update(task_id, best_effort=True, callback_status=callback_status)
         await self._service._update_history(job_id, callback_status=callback_status)
+
+    async def _notify(self, address: tuple[str, str], record: dict[str, Any]) -> None:
+        if self._service._state != "ready":
+            raise asyncio.CancelledError
+        plugin_id, service_id = address
+        handle = await self._plugin.context.service.require(
+            plugin_id=plugin_id, service_id=service_id, timeout=0
+        )
+        await handle.on_complete(without_session_origin(record))

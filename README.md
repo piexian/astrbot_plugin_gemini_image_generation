@@ -15,14 +15,14 @@
 - **LLM 工具集成**：AI 在对话中自动调用生图，支持单图、批量、查询记录与共享图片，任务完成自动通知。详见 [LLM 工具集成](docs/usage.md#llm-工具集成)。
 - **插件接入接口**：其他 AstrBot 插件可调用本插件的生图服务，支持查询、等待与完成回调。详见 [接入指南](docs/plugin-api.md)。
 - **限流与额度**：群白名单／黑名单、生成额度与限流，生成图按容量自动清理。详见 [限流控制](docs/usage.md#限流控制)。
-- **内置 WebUI 创作台**：Dashboard 里的可视化创作台（需 AstrBot ≥4.29），生图、参考图库、历史画廊与供应商配置。详见 [WebUI 创作台](docs/usage.md#webui-创作台)。
+- **内置 WebUI 创作台**：Dashboard 里的可视化创作台，生图、参考图库、历史画廊与供应商配置。详见 [WebUI 创作台](docs/usage.md#webui-创作台)。
 - **提示词模板与广场**：快速模式提示词是可编辑模板，支持模板包导入导出；广场可管理模板并检索、导入、分享在线模板。详见 [模板库](docs/templates.md) 与 [提示词广场](docs/usage.md#提示词广场)。
 
 ## 快速安装
 
 ### 前置要求
 
-- AstrBot 4.10.4+（WebUI 创作台需 ≥4.29，后台生图停止联动需 ≥4.29.0b2；4.30+ 工具后台任务由宿主原生后台机制受理与唤醒，4.29 及以下由插件自行回灌）
+- AstrBot 4.30.4 或更高的 4.x 版本
 - Python 3.12+
 - NapCat（目前主要适配 NapCat 平台）
 - QQ 官方机器人 WebSocket（`qq_official`，头像参考已通过真实实例验证）
@@ -61,7 +61,7 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 - [提示词模板库](docs/templates.md)
 - [故障排除](https://github.com/piexian/astrbot_plugin_gemini_image_generation/blob/master/docs/troubleshooting.md)
 - [新增 API 供应商](https://github.com/piexian/astrbot_plugin_gemini_image_generation/blob/master/docs/新增API供应商.md)
-- [其他插件接入指南（API v1）](docs/plugin-api.md)
+- [其他插件接入指南（AstrBot 原生服务）](docs/plugin-api.md)
 
 ## 常用命令
 
@@ -113,7 +113,7 @@ astrbot_plugin_gemini_image_generation/
 ├── main.py                 # 插件主入口
 ├── _conf_schema.json       # 配置 Schema
 ├── docs/                   # 配置、使用、故障排除和适配器文档
-├── views/                  # Dashboard 插件视图（studio 创作台，纯静态，需 AstrBot ≥4.29）
+├── views/                  # Dashboard 插件视图（studio 创作台，纯静态）
 ├── .astrbot-plugin/i18n/   # 视图标题与界面文案翻译（跟随 Dashboard 语言）
 ├── templates/              # 帮助页面模板
 └── tl/                     # 核心模块和供应商适配器

@@ -1,9 +1,11 @@
-"""公开 SDK 的 v2 提交、投递与生命周期测试。"""
+"""插件生图服务的 v2 提交、投递与生命周期测试。"""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -17,9 +19,18 @@ from tl.core.errors import (
     ServiceClosedError,
 )
 from tl.core.stack import build_generation_stack
+from tl.core.states import JobState
 from tl.plugin_service import PluginServiceError
 from tl.v2_admission import LegacyFifoLimiter, RateLimiterQuota
 from tl.v2_tracking import TrackerProjection
+
+CALLBACK = {"plugin_id": "team/astrbot_plugin_receiver", "service_id": "image-complete"}
+
+
+def provide_receiver(service, on_complete):
+    require = service.plugin.context.service.require
+    require.return_value = SimpleNamespace(on_complete=on_complete)
+    return require
 
 
 async def make_v2_service(tmp_path, archive=None):
@@ -68,13 +79,12 @@ async def test_v2_end_to_end_fill_archive_callback_and_wait(tmp_path):
     async def archive(urls, paths, **kwargs):
         return [f"archived-{index}.png" for index, _ in enumerate(urls + paths, 1)]
 
-    service, stack, _ = await make_v2_service(tmp_path, archive=archive)
-    callback_records = []
-    callback_done = asyncio.Event()
-
-    async def on_complete(record):
-        callback_records.append(record)
-        callback_done.set()
+    service, stack, gate = await make_v2_service(tmp_path, archive=archive)
+    gate.clear()
+    address = CALLBACK.copy()
+    old_receiver = AsyncMock()
+    require = provide_receiver(service, old_receiver)
+    on_complete = AsyncMock()
 
     try:
         accepted = await service.submit(
@@ -82,16 +92,19 @@ async def test_v2_end_to_end_fill_archive_callback_and_wait(tmp_path):
             plugin_name="插件 A",
             prompt="draw",
             image_count=2,
-            on_complete=on_complete,
+            callback=address,
         )
+        require.assert_not_awaited()
+        address.update(plugin_id="other/receiver", service_id="other-result")
+        provide_receiver(service, on_complete)
+        gate.set()
         assert accepted == {
             "task_id": accepted["task_id"],
             "status": "queued",
             "instance_id": service.instance_id,
         }
         result = await service.wait_task(accepted["task_id"], plugin_id="a", timeout=5)
-        await asyncio.wait_for(callback_done.wait(), 5)
-        await wait_v2_delivery(service, accepted["task_id"])
+        await stack.wait(result["job_id"], timeout=5)
         final = await service.get_task(accepted["task_id"], plugin_id="a")
 
         assert result["status"] == "succeeded"
@@ -103,7 +116,16 @@ async def test_v2_end_to_end_fill_archive_callback_and_wait(tmp_path):
             "archived-2.png",
         ]
         assert final["callback_status"] == "succeeded"
-        assert callback_records[0]["task_id"] == accepted["task_id"]
+        require.assert_awaited_once_with(**CALLBACK, timeout=0)
+        old_receiver.assert_not_awaited()
+        on_complete.assert_awaited_once()
+        callback_record = on_complete.await_args.args[0]
+        assert (
+            json.loads(json.dumps(callback_record, allow_nan=False)) == callback_record
+        )
+        assert callback_record["task_id"] == accepted["task_id"]
+        assert callback_record["image_paths"] == result["image_paths"]
+        assert "umo" not in callback_record["requester"]
         assert service.plugin.api_client.calls == 2
         assert service._v2_jobs == {}
         history = service.plugin.generation_tracker.get(result["job_id"])
@@ -111,6 +133,7 @@ async def test_v2_end_to_end_fill_archive_callback_and_wait(tmp_path):
         assert history["images"] == ["archived-1.png", "archived-2.png"]
         assert history["callback_status"] == "succeeded"
     finally:
+        gate.set()
         await close_service(service, stack)
 
 
@@ -249,28 +272,23 @@ async def test_v2_partial_fill_returns_original_sources(tmp_path):
 @pytest.mark.asyncio
 async def test_v2_failure_updates_record_and_runs_callback(tmp_path):
     service, stack, _ = await make_v2_service(tmp_path)
-    callback_records = []
-    callback_done = asyncio.Event()
+    on_complete = AsyncMock()
+    require = provide_receiver(service, on_complete)
 
     async def fail(config, **kwargs):
         raise APIError("上游失败", 500, "server")
 
-    async def on_complete(record):
-        callback_records.append(record)
-        callback_done.set()
-
     service.plugin.api_client.generate_image = fail
     try:
-        accepted = await service.submit(
-            plugin_id="a", prompt="draw", on_complete=on_complete
-        )
+        accepted = await service.submit(plugin_id="a", prompt="draw", callback=CALLBACK)
         result = await service.wait_task(accepted["task_id"], plugin_id="a", timeout=5)
         assert result["status"] == "failed"
         assert result["error"]
         assert result["generated_images"] == 0
-        await asyncio.wait_for(callback_done.wait(), 5)
         await wait_v2_delivery(service, accepted["task_id"])
-        assert callback_records[0]["task_id"] == accepted["task_id"]
+        require.assert_awaited_once_with(**CALLBACK, timeout=0)
+        on_complete.assert_awaited_once()
+        assert on_complete.await_args.args[0]["error"] == result["error"]
         final = await service.get_task(accepted["task_id"], plugin_id="a")
         assert final["callback_status"] == "succeeded"
     finally:
@@ -281,12 +299,16 @@ async def test_v2_failure_updates_record_and_runs_callback(tmp_path):
 async def test_v2_cancel_task_returns_interrupted(tmp_path):
     service, stack, gate = await make_v2_service(tmp_path)
     gate.clear()
+    on_complete = AsyncMock()
+    provide_receiver(service, on_complete)
     try:
-        accepted = await service.submit(plugin_id="a", prompt="draw")
+        accepted = await service.submit(plugin_id="a", prompt="draw", callback=CALLBACK)
         await asyncio.wait_for(service.plugin.api_client.entered.wait(), 5)
         result = await service.cancel_task(accepted["task_id"], plugin_id="a")
         assert result["status"] == "interrupted"
         assert result["error"] == "任务已取消"
+        on_complete.assert_awaited_once()
+        assert on_complete.await_args.args[0]["status"] == "interrupted"
     finally:
         gate.set()
         await close_service(service, stack)
@@ -296,16 +318,9 @@ async def test_v2_cancel_task_returns_interrupted(tmp_path):
 async def test_close_cancels_v2_and_skips_callback(tmp_path):
     service, stack, gate = await make_v2_service(tmp_path)
     gate.clear()
-    called = False
-
-    async def on_complete(record):
-        nonlocal called
-        called = True
 
     try:
-        accepted = await service.submit(
-            plugin_id="a", prompt="draw", on_complete=on_complete
-        )
+        accepted = await service.submit(plugin_id="a", prompt="draw", callback=CALLBACK)
         await asyncio.wait_for(service.plugin.api_client.entered.wait(), 5)
         await service.close()
         record = await service.plugin.background_task_manager.get_for_plugin(
@@ -313,10 +328,137 @@ async def test_close_cancels_v2_and_skips_callback(tmp_path):
         )
         assert record["status"] == "interrupted"
         assert record["callback_status"] == "interrupted"
-        assert called is False
+        service.plugin.context.service.require.assert_not_awaited()
     finally:
         gate.set()
         await close_service(service, stack, facade_closed=True)
+
+
+@pytest.mark.asyncio
+async def test_pending_callback_can_only_be_removed_by_task_owner(tmp_path):
+    service, stack, gate = await make_v2_service(tmp_path)
+    gate.clear()
+    try:
+        accepted = await service.submit(plugin_id="a", prompt="draw", callback=CALLBACK)
+        task_id = accepted["task_id"]
+        pending = await service.get_task(task_id, plugin_id="a")
+        assert pending["callback_status"] == "pending"
+        with pytest.raises(PermissionError):
+            await service.remove_callback(task_id, plugin_id=CALLBACK["plugin_id"])
+        assert await service.remove_callback(task_id, plugin_id="a")
+        assert not await service.remove_callback(task_id, plugin_id="a")
+        with pytest.raises(TimeoutError):
+            await service.wait_task(task_id, plugin_id="a", timeout=0)
+
+        gate.set()
+        result = await service.wait_task(task_id, plugin_id="a", timeout=5)
+        await stack.wait(result["job_id"], timeout=5)
+        assert result["status"] == "succeeded"
+        assert result["callback_status"] == "removed"
+        history = service.plugin.generation_tracker.get(result["job_id"])
+        assert history["callback_status"] == "removed"
+        service.plugin.context.service.require.assert_not_awaited()
+    finally:
+        gate.set()
+        await close_service(service, stack)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["unavailable", "revoked", "no_method"])
+async def test_failed_callback_preserves_queryable_result(tmp_path, failure):
+    service, stack, _ = await make_v2_service(tmp_path)
+    require = service.plugin.context.service.require
+    if failure == "unavailable":
+        require.side_effect = RuntimeError("回调服务不在线")
+    elif failure == "revoked":
+        provide_receiver(service, AsyncMock(side_effect=RuntimeError("回调句柄已失效")))
+    else:
+        require.return_value = SimpleNamespace()
+    try:
+        accepted = await service.submit(plugin_id="a", prompt="draw", callback=CALLBACK)
+        task_id = accepted["task_id"]
+        result = await service.wait_task(task_id, plugin_id="a", timeout=5)
+        job = await stack.wait(result["job_id"], timeout=5)
+        final = await service.get_task(task_id, plugin_id="a")
+        assert job.state is JobState.SUCCEEDED
+        assert final["status"] == "succeeded" and final["error"] is None
+        assert final["image_urls"] == ["https://example.org/1.png"]
+        assert final["callback_status"] == "failed"
+        assert not await service.remove_callback(task_id, plugin_id="a")
+        history = service.plugin.generation_tracker.get(result["job_id"])
+        assert history["callback_status"] == "failed"
+        require.assert_awaited_once_with(**CALLBACK, timeout=0)
+    finally:
+        await close_service(service, stack)
+
+
+@pytest.mark.asyncio
+async def test_wait_returns_while_callback_runs_and_close_interrupts_it(tmp_path):
+    service, stack, _ = await make_v2_service(tmp_path)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def on_complete(record):
+        started.set()
+        try:
+            await release.wait()
+        finally:
+            stopped.set()
+
+    require = provide_receiver(service, on_complete)
+    try:
+        accepted = await service.submit(plugin_id="a", prompt="draw", callback=CALLBACK)
+        task_id = accepted["task_id"]
+        await asyncio.wait_for(started.wait(), 5)
+        result = await service.wait_task(task_id, plugin_id="a", timeout=0)
+        assert result["status"] == "succeeded"
+        assert result["callback_status"] == "running"
+        assert not await service.remove_callback(task_id, plugin_id="a")
+        await asyncio.wait_for(service.close(), 5)
+        assert stopped.is_set()
+        final = await service.plugin.background_task_manager.get_for_plugin(
+            task_id, "a"
+        )
+        assert final["status"] == "succeeded"
+        assert final["callback_status"] == "interrupted"
+        require.assert_awaited_once_with(**CALLBACK, timeout=0)
+    finally:
+        release.set()
+        await close_service(service, stack)
+
+
+@pytest.mark.asyncio
+async def test_close_while_recording_callback_start_interrupts_notification(
+    tmp_path, monkeypatch
+):
+    service, stack, _ = await make_v2_service(tmp_path)
+    writing = asyncio.Event()
+    release = asyncio.Event()
+    update_history = service._update_history
+
+    async def hold_running_update(job_id, **changes):
+        if changes.get("callback_status") == "running":
+            writing.set()
+            await release.wait()
+        await update_history(job_id, **changes)
+
+    monkeypatch.setattr(service, "_update_history", hold_running_update)
+    try:
+        accepted = await service.submit(plugin_id="a", prompt="draw", callback=CALLBACK)
+        await asyncio.wait_for(writing.wait(), 5)
+        await asyncio.wait_for(service.close(), 5)
+        final = await service.plugin.background_task_manager.get_for_plugin(
+            accepted["task_id"], "a"
+        )
+        assert final["status"] == "succeeded"
+        assert final["callback_status"] == "interrupted"
+        history = service.plugin.generation_tracker.get(final["job_id"])
+        assert history["callback_status"] == "interrupted"
+        service.plugin.context.service.require.assert_not_awaited()
+    finally:
+        release.set()
+        await close_service(service, stack)
 
 
 @pytest.mark.asyncio
@@ -337,18 +479,24 @@ async def test_missing_v2_service_rejects_submission(tmp_path):
 async def test_v2_callback_timeout_marks_only_callback_failed(tmp_path, monkeypatch):
     import tl.v2_sdk_delivery as delivery_module
 
-    monkeypatch.setattr(delivery_module, "_CALLBACK_TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(delivery_module, "_CALLBACK_TIMEOUT_SECONDS", 0.1)
     service, stack, _ = await make_v2_service(tmp_path)
+    stopped = asyncio.Event()
 
     async def on_complete(record):
-        await asyncio.Event().wait()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    require = provide_receiver(service, on_complete)
 
     try:
-        accepted = await service.submit(
-            plugin_id="a", prompt="draw", on_complete=on_complete
-        )
+        accepted = await service.submit(plugin_id="a", prompt="draw", callback=CALLBACK)
         result = await service.wait_task(accepted["task_id"], plugin_id="a", timeout=5)
-        await wait_v2_delivery(service, accepted["task_id"])
+        await stack.wait(result["job_id"], timeout=5)
+        require.assert_awaited_once_with(**CALLBACK, timeout=0)
+        assert stopped.is_set()
         final = await service.get_task(accepted["task_id"], plugin_id="a")
         assert result["status"] == "succeeded"
         assert final["status"] == "succeeded"
