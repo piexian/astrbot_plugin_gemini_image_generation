@@ -365,12 +365,10 @@ defineExpose({
     <div class="progress-toolbar">
       <div class="toolbar-stats">
         <span class="stat-item">
-          <span>{{ t("运行中 ") }}</span
-          ><strong>{{ runningCount }}</strong>
+          <span>{{ t("运行中 ") }}</span><strong>{{ runningCount }}</strong>
         </span>
         <span class="stat-item">
-          <span>{{ t("近 24 小时 ") }}</span
-          ><strong>{{ recentCount }}</strong>
+          <span>{{ t("近 24 小时 ") }}</span><strong>{{ recentCount }}</strong>
         </span>
       </div>
       <button

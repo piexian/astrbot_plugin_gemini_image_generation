@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { describe, expect, it, vi, beforeEach } from "vite-plus/test";
 import { mount, flushPromises, type VueWrapper } from "@vue/test-utils";
 import LimitsView from "../LimitsView.vue";
 
