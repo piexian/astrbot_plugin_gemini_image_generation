@@ -513,8 +513,7 @@ defineExpose({ fetchGallery });
             @change="toggleAll"
           />
           <label for="gallery-select-all">
-            <span>{{ t("全选本页 (") }}</span
-            >{{ selectedCount }} <span>{{ t("项)") }}</span>
+            <span>{{ t("全选本页 (") }}</span>{{ selectedCount }} <span>{{ t("项)") }}</span>
           </label>
         </div>
         <div class="batch-actions">

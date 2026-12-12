@@ -27,7 +27,6 @@
     "vite": "catalog:",
     "vite-plugin-vue-devtools": "^8.2.1",
     "vite-plus": "catalog:",
-    "vitest": "catalog:",
     "vue-tsc": "^3.3.11"
   },
   "devEngines": {
