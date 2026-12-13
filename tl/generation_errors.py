@@ -55,6 +55,11 @@ def api_failure_message(
             f"\n🧐 可能原因：图像生成耗时超出插件超时限制（当前 {total_timeout} 秒）。"
             "\n✅ 建议：在插件配置中增加 total_timeout 与轮询超时，或简化提示词/减少参考图。"
         )
+        if wait_seconds is not None:
+            error_msg += (
+                f"\n⏳ 上游最近一次限流/冷却要求等待约 {wait_seconds} 秒，"
+                "冷却期内请勿立即重复调用。"
+            )
     elif error_type == "network":
         error_msg += "\n🧐 可能原因：网络连接异常或上游服务不可达。\n✅ 建议：检查网络连接和 API 地址配置，稍后重试。"
     elif status_code == 429:

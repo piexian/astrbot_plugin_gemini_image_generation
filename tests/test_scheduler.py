@@ -1105,6 +1105,35 @@ async def test_observer_failed_error_code_taken_from_route_cause(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_deadline_exceeded_route_error_preserves_cause_retry_after(tmp_path):
+    class _DeadlineAfterRateLimitProvider:
+        async def execute(self, request, *, deadline_at=None):
+            cause = LegacyProviderError(
+                "rate limited",
+                code="provider_http_429",
+                retryable=False,
+                details={"retry_after": 28.0},
+            )
+            raise ProviderRouteError(
+                "provider 调用超过总 deadline",
+                code="deadline_exceeded",
+                retryable=True,
+            ) from cause
+
+    scheduler, store = make_scheduler(tmp_path, _DeadlineAfterRateLimitProvider())
+    try:
+        handle = await scheduler.submit(request())
+        result = await scheduler.wait(handle.job_id)
+        assert result.state is JobState.FAILED
+        assert result.error_code == "deadline_exceeded"
+        assert result.retry_after == 28.0
+        stored = await store.get(handle.job_id)
+        assert stored is not None and stored.retry_after == 28.0
+    finally:
+        await scheduler.close()
+
+
+@pytest.mark.asyncio
 async def test_observer_receives_cancelled_terminal_state(tmp_path):
     observer = RecordingObserver()
     block = asyncio.Event()

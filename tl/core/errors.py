@@ -97,7 +97,10 @@ def normalize_retry_after(value: Any) -> float | None:
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    seconds = float(value)
+    try:
+        seconds = float(value)
+    except OverflowError:
+        return None
     if not math.isfinite(seconds) or seconds <= 0:
         return None
     return seconds

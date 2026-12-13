@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tl.api_types import APIError, ApiRequestConfig
+from tl.core.errors import normalize_retry_after
 from tl.generation_errors import api_failure_message, quota_fallback_message
 from tl.tl_api import (
     GeminiAPIClient,
@@ -471,3 +472,97 @@ def test_api_failure_message_and_quota_fallback_include_wait_seconds():
     assert "冷却期内请勿立即重复调用" in quota_fallback_message(42)
     assert quota_fallback_message(None) == "请求过于频繁，请稍后再试"
     assert quota_fallback_message(0) == "请求过于频繁，请稍后再试"
+
+    msg_timeout_with_cooldown = api_failure_message(
+        message="provider 调用超过总 deadline",
+        status_code=None,
+        error_type="timeout",
+        total_timeout=120,
+        retry_after=21.0,
+    )
+    assert "21 秒" in msg_timeout_with_cooldown
+    assert "冷却期内请勿立即重复调用" in msg_timeout_with_cooldown
+
+
+def test_huge_retry_delay_integers_return_none_without_overflow():
+    huge = 10**400
+    assert normalize_retry_after(huge) is None
+    assert (
+        parse_google_retry_delay(
+            {
+                "error": {
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                            "retryDelay": huge,
+                        }
+                    ]
+                }
+            }
+        )
+        is None
+    )
+    assert (
+        parse_google_retry_delay(
+            {
+                "error": {
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                            "retryDelay": {"seconds": huge, "nanos": 0},
+                        }
+                    ]
+                }
+            }
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_make_request_uses_earlier_of_preset_deadline_and_max_total_time(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client = GeminiAPIClient(["key-1"])
+    monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=object()))
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    class _FakeLoop:
+        def time(self) -> float:
+            return 100.0
+
+    monkeypatch.setattr("tl.tl_api.asyncio.get_running_loop", lambda: _FakeLoop())
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", fake_sleep)
+    perform = AsyncMock(
+        side_effect=APIError("rate limited", 429, "quota", retry_after=25.0)
+    )
+    monkeypatch.setattr(client, "_perform_request", perform)
+
+    # 预设截止时间（剩余 10s）早于 max_total_time（120s），不得放宽预算。
+    config = ApiRequestConfig(
+        model="gemini-image",
+        prompt="cat",
+        api_type="google",
+        api_key="key-1",
+        request_deadline=110.0,
+    )
+    with pytest.raises(APIError) as exc_info:
+        await client._make_request(
+            "https://api.example/v1/generate",
+            {},
+            {"x-goog-api-key": "key-1"},
+            "google",
+            "gemini-image",
+            max_retries=3,
+            max_total_time=120,
+            config=config,
+        )
+
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.retry_after == 25.0
+    assert config.request_deadline == 110.0
+    assert perform.await_count == 1
+    assert sleeps == []

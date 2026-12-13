@@ -1070,15 +1070,15 @@ class JobScheduler:
                     message = str(error)
                     retry_after = _error_retry_after(error)
                     # Router 聚合错误的原因链更具体（LegacyProviderError 的
-                    # code/message/details）；deadline_exceeded 保留聚合码。
-                    if (
-                        isinstance(error, ProviderRouteError)
-                        and code != "deadline_exceeded"
-                        and getattr(error.__cause__, "code", None)
-                    ):
-                        code = getattr(error.__cause__, "code")
-                        message = str(error.__cause__)
-                        retry_after = _error_retry_after(error.__cause__)
+                    # code/message/details）；deadline_exceeded 保留聚合码，
+                    # 但仍保留原因链里的上游冷却时间。
+                    if isinstance(error, ProviderRouteError):
+                        cause = error.__cause__
+                        if retry_after is None:
+                            retry_after = _error_retry_after(cause)
+                        if code != "deadline_exceeded" and getattr(cause, "code", None):
+                            code = getattr(cause, "code")
+                            message = str(cause)
                     job.set_error(str(code), message, retry_after=retry_after)
                     job.transition(JobState.FAILED)
                     await self.store.save(job)

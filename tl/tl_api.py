@@ -112,7 +112,7 @@ def _parse_duration_seconds(raw: Any) -> float | None:
             return None
         try:
             total = float(raw_seconds or 0) + float(raw_nanos or 0) / 1_000_000_000.0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         return normalize_retry_after(total)
     if not isinstance(raw, str):
@@ -1240,11 +1240,20 @@ class GeminiAPIClient:
         session = await self._get_session(request_proxy)
         loop = asyncio.get_running_loop()
         started_at = loop.time()
-        effective_deadline: float | None = None
+        preset_deadline = (
+            config.request_deadline
+            if config is not None and config.request_deadline is not None
+            else None
+        )
         if max_total_time_int is not None:
-            effective_deadline = started_at + max_total_time_int
-        elif config is not None and config.request_deadline is not None:
-            effective_deadline = config.request_deadline
+            computed_deadline = started_at + max_total_time_int
+            effective_deadline = (
+                min(computed_deadline, preset_deadline)
+                if preset_deadline is not None
+                else computed_deadline
+            )
+        else:
+            effective_deadline = preset_deadline
         if config is not None:
             config.request_deadline = effective_deadline
         last_error: APIError | None = None
