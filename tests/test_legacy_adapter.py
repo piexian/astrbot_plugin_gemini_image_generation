@@ -594,6 +594,18 @@ async def test_fill_reports_generated_count_and_legacy_stats(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_api_error_preserves_retry_after_in_legacy_error_details():
+    api_error = APIError("限流", 429, "quota", retry_after=35.0)
+    adapter = LegacyClientAdapter(
+        _FailingClient(api_error), provider="gemini", model="gemini-x"
+    )
+    with pytest.raises(LegacyProviderError) as exc_info:
+        await dispatch_provider(adapter, make_job(make_request()))
+    assert exc_info.value.code == "provider_http_429"
+    assert exc_info.value.details["retry_after"] == 35.0
+
+
+@pytest.mark.asyncio
 async def test_emit_generation_count_without_scope_is_noop():
     from tl.generation_scheduler import emit_generation_count
 

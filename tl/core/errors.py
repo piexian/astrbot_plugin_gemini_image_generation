@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -89,6 +90,20 @@ def redact_text(value: Any) -> str:
     text = str(value or "")
     text = _URL_RE.sub(lambda match: redact_url(match.group(0)), text)
     return _CREDENTIAL_RE.sub(r"\1***", text)
+
+
+def normalize_retry_after(value: Any) -> float | None:
+    """将上游或限流器返回的等待秒数规范化为正有限浮点数。"""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        seconds = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return seconds
 
 
 def redact_artifact_reference(value: Any) -> str:

@@ -420,3 +420,27 @@ def test_v2_failure_message_no_image_is_the_legacy_missing_file_text():
         "🧐 可能原因：生成后保存文件失败，或远程传输路径无效。\n"
         "✅ 建议：检查临时目录写入权限与磁盘空间，必要时重试。"
     )
+
+
+@pytest.mark.parametrize(
+    ("code", "retry_after", "expected_wait"),
+    [
+        ("provider_http_429", 30.0, "30 秒"),
+        ("provider_http_503", 12.2, "13 秒"),
+        ("batch_all_failed", 45.0, "45 秒"),
+    ],
+)
+def test_v2_failure_message_surfaces_retry_after_seconds(
+    code, retry_after, expected_wait
+):
+    job_result = JobResult(
+        job_id="job-1",
+        state=JobState.FAILED,
+        result=None,
+        error_code=code,
+        error_message="上游限流",
+        retry_after=retry_after,
+    )
+    message = v2_failure_message(job_result, total_timeout=120)
+    assert expected_wait in message
+    assert "冷却期内请勿立即重复调用" in message

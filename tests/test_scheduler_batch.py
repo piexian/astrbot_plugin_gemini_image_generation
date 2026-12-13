@@ -371,3 +371,30 @@ def test_legacy_fifo_limiter_skips_only_batch_parent():
     with pytest.raises(QueueFullError, match="stop here"):
         limiter.reserve(child("a"))
     assert fifo.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_all_children_failed_with_retry_after_aggregates_max_wait(tmp_path):
+    class _RateLimitedBatchProvider:
+        async def generate(self, request, attempt):
+            wait = 20.0 if request.prompt == "a" else 45.0
+            raise LegacyProviderError(
+                "rate limited",
+                code="provider_http_429",
+                retryable=False,
+                details={"retry_after": wait},
+            )
+
+    scheduler, store = make_scheduler(tmp_path, _RateLimitedBatchProvider())
+    children = [child("a"), child("b")]
+    try:
+        handle = await scheduler.submit_batch(parent(children), children, concurrency=2)
+        result = await scheduler.wait(handle.job_id)
+        assert result.state is JobState.FAILED
+        assert result.error_code == "batch_all_failed"
+        assert result.retry_after == 45.0
+        stored_parent = await store.get(handle.job_id)
+        assert stored_parent is not None
+        assert stored_parent.retry_after == 45.0
+    finally:
+        await scheduler.close()

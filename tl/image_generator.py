@@ -20,6 +20,7 @@ from .core.errors import (
     QueueFullError,
     QuotaExceededError,
     ServiceClosedError,
+    normalize_retry_after,
     redact_text,
 )
 from .core.requests import GenerationRequest
@@ -77,6 +78,7 @@ class V2Submission:
     handle: Any = None
     message: str | None = None
     silent: bool = False
+    retry_after: float | None = None
 
 
 class ImageGenerator:
@@ -427,7 +429,9 @@ class ImageGenerator:
             except QuotaExceededError as error:
                 # 与旧路径一致：额度提示原样回复，群名单拒绝时不回复。
                 return V2Submission(
-                    message=error.message, silent=bool(error.details.get("silent"))
+                    message=error.message,
+                    silent=bool(error.details.get("silent")),
+                    retry_after=normalize_retry_after(error.details.get("retry_after")),
                 )
             except (QueueFullError, ServiceClosedError) as error:
                 # 与旧路径队列满/关闭同类错误同措辞（走 APIError 分支拼装）。

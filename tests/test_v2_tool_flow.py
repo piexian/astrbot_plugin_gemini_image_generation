@@ -1576,3 +1576,94 @@ async def test_background_record_survives_cancellation_during_create(make_env, k
     record = next(iter(env.manager._records.values()))
     assert record["kind"] == kind
     assert "关闭回灌" in record["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "retry_after", "expected_wait"),
+    [
+        (429, 30.0, "30 秒"),
+        (503, 18.2, "19 秒"),
+    ],
+)
+async def test_native_single_failure_includes_upstream_retry_after(
+    make_env, status, retry_after, expected_wait
+):
+    client = GatedClient(
+        error=APIError("upstream cooldown", status, "quota", retry_after=retry_after)
+    )
+    env = await make_env(client)
+
+    result = await call(env)
+
+    assert expected_wait in result
+    assert "冷却期内请勿立即重复调用" in result
+    (record,) = await env.manager.list_for_session(UMO, limit=2)
+    assert record["status"] == "failed"
+    assert expected_wait in record["message"]
+
+
+@pytest.mark.asyncio
+async def test_native_batch_partial_and_all_failed_include_retry_after(make_env):
+    class _PartialRateLimitClient:
+        def __init__(self) -> None:
+            self.configs = []
+
+        async def generate_image(self, config, **kwargs):
+            self.configs.append(config)
+            if config.prompt == "b":
+                raise APIError("rate limited", 429, "quota", retry_after=33.0)
+            return [f"https://img.test/{config.prompt}.png"], [], None, None
+
+    partial_env = await make_env(
+        _PartialRateLimitClient(), candidates=batch_candidates()
+    )
+    partial_result = await call_batch(
+        partial_env,
+        tasks=[
+            {"name": "a", "prompt": "a", "image_count": 1, "provider": "legacy"},
+            {"name": "b", "prompt": "b", "image_count": 1, "provider": "legacy"},
+        ],
+    )
+    assert "成功 1/2 项" in partial_result
+    assert "33 秒" in partial_result
+    assert "冷却期内请勿立即重复调用" in partial_result
+
+    all_failed_env = await make_env(
+        GatedClient(error=APIError("rate limited", 429, "quota", retry_after=40.0)),
+        candidates=batch_candidates(),
+    )
+    all_failed_result = await call_batch(
+        all_failed_env,
+        tasks=[
+            {"name": "a", "prompt": "a", "image_count": 1, "provider": "legacy"},
+            {"name": "b", "prompt": "b", "image_count": 1, "provider": "legacy"},
+        ],
+    )
+    assert "40 秒" in all_failed_result
+    assert "冷却期内请勿立即重复调用" in all_failed_result
+
+
+@pytest.mark.asyncio
+async def test_quota_fallback_includes_retry_after_for_single_and_batch(scripted):
+    error = QuotaExceededError("", details={"scope": "session", "retry_after": 27})
+    single_env = scripted(ScriptedService([], submit_error=error))
+    single_result = await call(single_env)
+    assert "27 秒" in single_result
+    assert "冷却期内请勿立即重复调用" in single_result
+
+    batch_service = ScriptedService([], submit_error=error)
+
+    async def fail_submit_batch(*args, **kwargs):
+        raise error
+
+    batch_service.submit_batch = fail_submit_batch
+    batch_env = scripted(batch_service)
+    batch_env.plugin.cfg.provider_candidates = batch_candidates()
+    batch_tool = GeminiImageBatchTool(plugin=batch_env.plugin)
+    batch_result = await batch_tool.call(
+        _context(new_event()),
+        tasks=[{"name": "a", "prompt": "a", "image_count": 1, "provider": "legacy"}],
+    )
+    assert "27 秒" in batch_result
+    assert "冷却期内请勿立即重复调用" in batch_result

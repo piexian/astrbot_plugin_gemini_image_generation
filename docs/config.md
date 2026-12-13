@@ -129,8 +129,10 @@ avatar / poster / wallpaper / card / mobile / figure / sticker
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
 | `max_attempts_per_key` | `3` | 每个密钥最大重试次数 |
-| `enable_smart_retry` | `true` | 按错误类型智能重试 |
+| `enable_smart_retry` | `true` | 按错误类型智能重试；上游返回 `429` / `503` 时会遵循响应头 `Retry-After` 与 Google `RetryInfo.retryDelay` 冷却时间 |
 | `total_timeout` | `120` | 单次调用总超时，单位秒 |
+
+上游返回 `429` 或携带 `Retry-After` 的 `503` 且无法切换到未限流密钥时，重试退避会取默认退避与上游冷却时间的较大值；若所需等待时间已超过剩余超时预算，则立即停止重试并在失败提示中写明等待秒数，提示模型与用户在冷却期内不要立即重复调用。批量任务失败与内置限流兜底提示也会同步带出等待秒数。
 
 ## service_settings
 

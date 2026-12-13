@@ -14,7 +14,10 @@ import os
 import re
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import replace
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +32,7 @@ from .api import (
 )
 from .api_headers import apply_api_key_to_headers, extract_api_key_from_headers
 from .api_types import APIError, ApiRequestConfig
-from .core.errors import redact_text, redact_url
+from .core.errors import normalize_retry_after, redact_text, redact_url
 from .generation_scheduler import scheduled_generation
 from .provider_capabilities import (
     apply_request_overrides,
@@ -42,6 +45,154 @@ from .provider_runtime import provider_operation
 from .provider_settings import candidate_is_keyless, candidate_with_overrides
 
 _DOWNLOAD_PROXY_DEFAULT = object()
+_DURATION_SECONDS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s\s*$", re.IGNORECASE)
+_DURATION_MILLIS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*ms\s*$", re.IGNORECASE)
+_DURATION_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
+
+
+def _header_value(headers: Any, name: str) -> str:
+    """按大小写不敏感的方式读取单个 HTTP 响应头。"""
+
+    if headers is None:
+        return ""
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        value = getter(name)
+        if value is not None:
+            return str(value)
+    wanted = name.lower()
+    items = getattr(headers, "items", None)
+    if not callable(items):
+        return ""
+    for key, value in items():
+        if str(key).lower() == wanted and value is not None:
+            return str(value)
+    return ""
+
+
+def parse_retry_after_header(
+    headers: Any, *, now: datetime | None = None
+) -> float | None:
+    """解析 HTTP Retry-After 响应头（支持秒数与 HTTP-date），无效或非正值返回 None。"""
+
+    raw = _header_value(headers, "Retry-After").strip()
+    if not raw:
+        return None
+    try:
+        numeric = float(raw)
+    except ValueError:
+        numeric = None
+    if numeric is not None:
+        return normalize_retry_after(numeric)
+    try:
+        parsed = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    current = now if now is not None else datetime.now(timezone.utc)
+    if current.tzinfo is None or current.utcoffset() is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return normalize_retry_after((parsed - current).total_seconds())
+
+
+def _parse_duration_seconds(raw: Any) -> float | None:
+    """解析 Google RPC Duration（如 '30s'、'500ms' 或 seconds/nanos 对象）。"""
+
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        return normalize_retry_after(raw)
+    if isinstance(raw, Mapping):
+        raw_seconds = raw.get("seconds", 0)
+        raw_nanos = raw.get("nanos", 0)
+        if isinstance(raw_seconds, bool) or isinstance(raw_nanos, bool):
+            return None
+        try:
+            total = float(raw_seconds or 0) + float(raw_nanos or 0) / 1_000_000_000.0
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return normalize_retry_after(total)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    match = _DURATION_MILLIS_RE.match(text)
+    if match:
+        return normalize_retry_after(float(match.group(1)) / 1000.0)
+    match = _DURATION_SECONDS_RE.match(text)
+    if match:
+        return normalize_retry_after(float(match.group(1)))
+    match = _DURATION_NUMBER_RE.match(text)
+    if match:
+        return normalize_retry_after(float(match.group(1)))
+    return None
+
+
+def parse_google_retry_delay(response_data: Any) -> float | None:
+    """从 Google RPC 错误体提取 RetryInfo.retryDelay（秒）。"""
+
+    payload = response_data
+    if isinstance(payload, list):
+        payload = next((item for item in payload if isinstance(item, Mapping)), None)
+    if not isinstance(payload, Mapping):
+        return None
+    error_obj = payload.get("error")
+    details = (
+        error_obj.get("details")
+        if isinstance(error_obj, Mapping)
+        else payload.get("details")
+    )
+    if not isinstance(details, list):
+        return None
+    for item in details:
+        if not isinstance(item, Mapping):
+            continue
+        type_url = str(item.get("@type") or "").strip()
+        type_name = type_url.rsplit("/", 1)[-1]
+        if type_name not in {"google.rpc.RetryInfo", "RetryInfo"}:
+            continue
+        raw_delay = item.get("retryDelay")
+        if raw_delay is None:
+            raw_delay = item.get("retry_delay")
+        seconds = _parse_duration_seconds(raw_delay)
+        if seconds is not None:
+            return seconds
+    return None
+
+
+def extract_retry_after(
+    headers: Any, response_data: Any = None, *, now: datetime | None = None
+) -> float | None:
+    """优先解析 Retry-After 响应头，缺失或无效时回退 Google RetryInfo.retryDelay。"""
+
+    retry_after = parse_retry_after_header(headers, now=now)
+    if retry_after is not None:
+        return retry_after
+    return parse_google_retry_delay(response_data)
+
+
+def _extract_error_message(
+    response_data: Any, status: int, *, default: str | None = None
+) -> str:
+    """从常见 JSON 错误体提取可读错误消息，兼容字典与数组包裹形态。"""
+
+    payload = response_data
+    if isinstance(payload, list):
+        payload = next((item for item in payload if isinstance(item, Mapping)), None)
+    if isinstance(payload, Mapping):
+        error_obj = payload.get("error")
+        if isinstance(error_obj, Mapping) and error_obj.get("message"):
+            return str(error_obj["message"])
+        if isinstance(error_obj, str) and error_obj.strip():
+            return error_obj.strip()
+        if payload.get("message"):
+            return str(payload["message"])
+    return default if default is not None else f"HTTP {status}"
+
 
 try:
     from .reference_image import (
@@ -918,6 +1069,7 @@ class GeminiAPIClient:
                 last_error.error_type,
                 last_error.error_code,
                 last_error.retryable,
+                retry_after=last_error.retry_after,
             ) from None
 
         reason_text = "；".join(skipped_reasons) if skipped_reasons else "没有候选配置"
@@ -1088,13 +1240,24 @@ class GeminiAPIClient:
         session = await self._get_session(request_proxy)
         loop = asyncio.get_running_loop()
         started_at = loop.time()
-        if config is not None:
-            config.request_deadline = (
-                started_at + max_total_time_int
-                if max_total_time_int is not None
-                else None
+        preset_deadline = (
+            config.request_deadline
+            if config is not None and config.request_deadline is not None
+            else None
+        )
+        if max_total_time_int is not None:
+            computed_deadline = started_at + max_total_time_int
+            effective_deadline = (
+                min(computed_deadline, preset_deadline)
+                if preset_deadline is not None
+                else computed_deadline
             )
+        else:
+            effective_deadline = preset_deadline
+        if config is not None:
+            config.request_deadline = effective_deadline
         last_error: APIError | None = None
+        rate_limited_keys: set[str] = set()
         key_scope = config.candidate_id if config and config.candidate_id else api_type
 
         async def rotate_key_if_possible(err: APIError) -> str | None:
@@ -1181,9 +1344,8 @@ class GeminiAPIClient:
             return False
 
         for attempt in range(effective_max_retries):
-            if max_total_time_int is not None:
-                elapsed = loop.time() - started_at
-                remaining = max_total_time_int - elapsed
+            if effective_deadline is not None:
+                remaining = effective_deadline - loop.time()
                 if remaining <= 0:
                     timeout_msg = "图像生成时间过长，已超时。"
                     raise APIError(timeout_msg, None, "timeout") from None
@@ -1323,10 +1485,43 @@ class GeminiAPIClient:
                     err.message,
                 )
 
-                await rotate_key_if_possible(err)
+                previous_key = extract_api_key_from_headers(headers) or (
+                    config.api_key if config is not None else None
+                )
+                retry_after = normalize_retry_after(getattr(err, "retry_after", None))
+                if previous_key and (err.status_code == 429 or retry_after is not None):
+                    rate_limited_keys.add(previous_key)
 
-                delay = min(2 ** (attempt + 2), 10)
-                logger.debug(f"等待 {delay} 秒后重试...")
+                rotated_key = await rotate_key_if_possible(err)
+                # 仅在确实切换到本次尚未触发限流的新 Key 时跳过上游冷却等待。
+                switched_to_fresh_key = (
+                    bool(rotated_key)
+                    and rotated_key != previous_key
+                    and rotated_key not in rate_limited_keys
+                )
+
+                default_delay = float(min(2 ** (attempt + 2), 10))
+                delay = (
+                    max(default_delay, retry_after)
+                    if retry_after is not None and not switched_to_fresh_key
+                    else default_delay
+                )
+                if effective_deadline is not None:
+                    remaining = effective_deadline - loop.time()
+                    if delay >= remaining:
+                        logger.warning(
+                            "重试等待 %.1fs 已超过剩余总预算 %.1fs，停止重试并保留原始错误: %s",
+                            delay,
+                            max(remaining, 0.0),
+                            err.message,
+                        )
+                        raise err from None
+                logger.debug(
+                    "等待 %.1f 秒后重试（retry_after=%s, switched_key=%s）...",
+                    delay,
+                    retry_after,
+                    switched_to_fresh_key,
+                )
                 await asyncio.sleep(delay)
 
         if last_error:
@@ -1418,6 +1613,11 @@ class GeminiAPIClient:
 
         async with session.post(url, **post_kwargs) as response:
             logger.debug(f"响应状态: {response.status}")
+            header_retry_after = (
+                parse_retry_after_header(response.headers)
+                if response.status != 200
+                else None
+            )
             spec = get_provider_spec(api_type)
             reader = (
                 load_callable(spec.response_reader_path)
@@ -1459,6 +1659,7 @@ class GeminiAPIClient:
                             raise APIError(
                                 f"API 返回了无效的 JSON/SSE 响应: {sse_error}",
                                 response.status,
+                                retry_after=header_retry_after,
                             ) from None
                     else:
                         logger.error("JSON 解析失败: %s", redact_text(str(e))[:240])
@@ -1466,13 +1667,24 @@ class GeminiAPIClient:
                             "响应内容前500字符: %s", redact_text(response_text)[:500]
                         )
                         raise APIError(
-                            f"API 返回了无效的 JSON 响应: {e}", response.status
+                            f"API 返回了无效的 JSON 响应: {e}",
+                            response.status,
+                            retry_after=header_retry_after,
                         ) from None
 
             self._record_token_usage(request_config, response_data, response.status)
 
             spec = get_provider_spec(api_type)
             provider = get_api_provider(api_type)
+            retry_after = (
+                header_retry_after
+                if header_retry_after is not None
+                else (
+                    parse_google_retry_delay(response_data)
+                    if response.status != 200
+                    else None
+                )
+            )
 
             async def parse_with_provider(
                 status: int,
@@ -1487,7 +1699,18 @@ class GeminiAPIClient:
                 }
                 if spec and spec.parse_errors_with_provider:
                     parse_kwargs["is_retry"] = payload.get("_is_retry", False)
-                return await provider.parse_response(**parse_kwargs)
+                try:
+                    return await provider.parse_response(**parse_kwargs)
+                except APIError as err:
+                    if err.retry_after is None:
+                        fallback_retry_after = (
+                            retry_after
+                            if retry_after is not None
+                            else extract_retry_after(response.headers, response_data)
+                        )
+                        if fallback_retry_after is not None:
+                            err.retry_after = fallback_retry_after
+                    raise
 
             if response.status == 200:
                 logger.debug("API 调用成功")
@@ -1495,15 +1718,18 @@ class GeminiAPIClient:
             elif response.status in [429, 402, 403]:
                 if spec and spec.parse_errors_with_provider:
                     return await parse_with_provider(response.status)
-                error_msg = response_data.get("error", {}).get(
-                    "message", f"HTTP {response.status}"
-                )
+                error_msg = _extract_error_message(response_data, response.status)
                 logger.warning(f"API 配额/权限问题: {error_msg}")
-                raise APIError(error_msg, response.status, "quota")
+                raise APIError(
+                    error_msg,
+                    response.status,
+                    "quota",
+                    retry_after=retry_after,
+                )
             elif response.status == 451:
                 # 内容安全审核拒绝
-                error_msg = response_data.get("error", {}).get(
-                    "message", "内容审核未通过"
+                error_msg = _extract_error_message(
+                    response_data, response.status, default="内容审核未通过"
                 )
                 logger.warning(f"内容安全拦截 (451): {error_msg}")
                 raise APIError(
@@ -1515,11 +1741,13 @@ class GeminiAPIClient:
             else:
                 if spec and spec.parse_errors_with_provider:
                     return await parse_with_provider(response.status)
-                error_msg = response_data.get("error", {}).get(
-                    "message", f"HTTP {response.status}"
-                )
+                error_msg = _extract_error_message(response_data, response.status)
                 logger.warning(f"API 错误: {error_msg}")
-                raise APIError(error_msg, response.status)
+                raise APIError(
+                    error_msg,
+                    response.status,
+                    retry_after=retry_after,
+                )
 
     def _record_token_usage(
         self,
