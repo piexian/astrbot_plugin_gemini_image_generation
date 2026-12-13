@@ -16,7 +16,13 @@ from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
 from ..generation_scheduler import emit_generation_count
-from .errors import AUTH_QUERY_KEYS, LegacyProviderError, redact_text, redact_url
+from .errors import (
+    AUTH_QUERY_KEYS,
+    LegacyProviderError,
+    normalize_retry_after,
+    redact_text,
+    redact_url,
+)
 from .remote_fetch import _remaining
 from .requests import GenerationRequest, ProviderAttempt
 from .results import GenerationResult
@@ -202,13 +208,14 @@ class LegacyClientAdapter:
             # 重试错误：Router 不再重复一轮，直接 fallback 到下一候选。
             legacy_error = self._api_error_to_legacy(error)
             logger.warning(
-                "[v2] legacy APIError 转换: candidate_id=%s api_type=%s model=%s code=%s status_code=%s error_type=%s error=%s",
+                "[v2] legacy APIError 转换: candidate_id=%s api_type=%s model=%s code=%s status_code=%s error_type=%s retry_after=%s error=%s",
                 self._candidate_id,
                 getattr(error, "api_type", None),
                 self._model,
                 legacy_error.code,
                 getattr(error, "status_code", None),
                 getattr(error, "error_type", None),
+                getattr(error, "retry_after", None),
                 redact_text(str(error))[:240],
             )
             raise legacy_error from error
@@ -320,6 +327,7 @@ class LegacyClientAdapter:
     def _api_error_to_legacy(error: APIError) -> LegacyProviderError:
         error_type = getattr(error, "error_type", None)
         status_code = getattr(error, "status_code", None)
+        retry_after = normalize_retry_after(getattr(error, "retry_after", None))
         if error_type in ("timeout", "cancelled"):
             code = "provider_timeout"
         elif error_type == "network":
@@ -330,11 +338,17 @@ class LegacyClientAdapter:
             code = f"provider_http_{status_code}"
         else:
             code = "legacy_provider_failed"
+        details: dict[str, Any] = {
+            "status_code": status_code,
+            "error_type": error_type,
+        }
+        if retry_after is not None:
+            details["retry_after"] = retry_after
         return LegacyProviderError(
             error.message,
             code=code,
             retryable=False,
-            details={"status_code": status_code, "error_type": error_type},
+            details=details,
         )
 
     async def _download_authenticated_url(

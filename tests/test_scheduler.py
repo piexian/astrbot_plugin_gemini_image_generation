@@ -1074,19 +1074,31 @@ class _RouteErrorProvider:
     """Router 路径：execute 抛 ProviderRouteError，cause 带具体 code。"""
 
     async def execute(self, request, *, deadline_at=None):
-        cause = LegacyProviderError("boom", code="provider_http_429", retryable=False)
+        cause = LegacyProviderError(
+            "boom",
+            code="provider_http_429",
+            retryable=False,
+            details={"retry_after": 32.5},
+        )
         raise ProviderRouteError("所有候选 provider 均失败", retryable=False) from cause
 
 
 @pytest.mark.asyncio
 async def test_observer_failed_error_code_taken_from_route_cause(tmp_path):
     observer = RecordingObserver()
-    scheduler, _ = make_scheduler(tmp_path, _RouteErrorProvider(), observers=[observer])
+    scheduler, store = make_scheduler(
+        tmp_path, _RouteErrorProvider(), observers=[observer]
+    )
     try:
         handle = await scheduler.submit(request())
         result = await scheduler.wait(handle.job_id)
         assert result.state is JobState.FAILED
         assert result.error_code == "provider_http_429"
+        assert result.retry_after == 32.5
+        snapshot = await scheduler.get_status(handle.job_id)
+        assert snapshot.retry_after == 32.5
+        stored = await store.get(handle.job_id)
+        assert stored is not None and stored.retry_after == 32.5
         assert observer.events[-1] == ("finished", handle.job_id, JobState.FAILED)
     finally:
         await scheduler.close()

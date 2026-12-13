@@ -31,6 +31,7 @@ from .errors import (
     RecoveryRequiredError,
     ServiceClosedError,
     StaleJobError,
+    normalize_retry_after,
     redact_text,
 )
 from .leases import Lease, LeaseKind, LeaseSet
@@ -56,6 +57,7 @@ class JobSnapshot:
     error_code: str | None
     error_message: str | None
     cancel_requested: bool
+    retry_after: float | None = None
 
     @classmethod
     def from_job(cls, job: Job) -> JobSnapshot:
@@ -67,6 +69,7 @@ class JobSnapshot:
             error_code=job.error_code,
             error_message=job.error_message,
             cancel_requested=job.cancel_requested,
+            retry_after=job.retry_after,
         )
 
 
@@ -77,6 +80,7 @@ class JobResult:
     result: GenerationResult | None
     error_code: str | None = None
     error_message: str | None = None
+    retry_after: float | None = None
 
     @property
     def artifacts(self) -> tuple[str, ...]:
@@ -105,6 +109,7 @@ class _ChildOutcome:
     requested_images: int
     artifacts: tuple[str, ...] = ()
     error_code: str | None = None
+    retry_after: float | None = None
 
 
 @dataclass(slots=True)
@@ -127,6 +132,20 @@ class _BatchPlan:
 async def _call(value: Any, *args: Any, **kwargs: Any) -> Any:
     result = value(*args, **kwargs)
     return await result if inspect.isawaitable(result) else result
+
+
+def _error_retry_after(error: BaseException | None) -> float | None:
+    """从异常属性或 details 字典中提取规范化的等待秒数。"""
+
+    if error is None:
+        return None
+    direct = normalize_retry_after(getattr(error, "retry_after", None))
+    if direct is not None:
+        return direct
+    details = getattr(error, "details", None)
+    if isinstance(details, Mapping):
+        return normalize_retry_after(details.get("retry_after"))
+    return None
 
 
 class _PreservedStoreWriteCancellation(Exception):
@@ -1049,8 +1068,9 @@ class JobScheduler:
                         )
                     )
                     message = str(error)
+                    retry_after = _error_retry_after(error)
                     # Router 聚合错误的原因链更具体（LegacyProviderError 的
-                    # code/message）；deadline_exceeded 保留聚合码。
+                    # code/message/details）；deadline_exceeded 保留聚合码。
                     if (
                         isinstance(error, ProviderRouteError)
                         and code != "deadline_exceeded"
@@ -1058,7 +1078,8 @@ class JobScheduler:
                     ):
                         code = getattr(error.__cause__, "code")
                         message = str(error.__cause__)
-                    job.set_error(str(code), message)
+                        retry_after = _error_retry_after(error.__cause__)
+                    job.set_error(str(code), message, retry_after=retry_after)
                     job.transition(JobState.FAILED)
                     await self.store.save(job)
                     logger.info(
@@ -1259,6 +1280,7 @@ class JobScheduler:
             job.set_error(
                 str(getattr(error, "code", None) or type(error).__name__),
                 str(error),
+                retry_after=_error_retry_after(error),
             )
             job.transition(JobState.FAILED)
             await self.store.save(job)
@@ -1312,6 +1334,7 @@ class JobScheduler:
             requested_images=child.request.image_count if child is not None else 0,
             artifacts=result.artifacts if result is not None else (),
             error_code=child.error_code if child is not None else None,
+            retry_after=child.retry_after if child is not None else None,
         )
         if child is None:
             return
@@ -1381,7 +1404,15 @@ class JobScheduler:
                 }
             )
         if not artifacts:
-            raise BatchAllFailedError("所有批量任务均生成失败")
+            retry_after_values = [
+                outcome.retry_after
+                for outcome in plan.outcomes.values()
+                if outcome.retry_after is not None
+            ]
+            details = (
+                {"retry_after": max(retry_after_values)} if retry_after_values else None
+            )
+            raise BatchAllFailedError("所有批量任务均生成失败", details=details)
         if len(artifacts) > MAX_ARTIFACTS:
             artifacts = artifacts[:MAX_ARTIFACTS]
             partial = True
@@ -1634,6 +1665,7 @@ class JobScheduler:
             result,
             job.error_code,
             job.error_message,
+            retry_after=job.retry_after,
         )
 
     async def cancel(

@@ -11,7 +11,7 @@ import asyncio
 import base64
 import os
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, NamedTuple
 
 import mcp.types
@@ -32,7 +32,7 @@ from .core.errors import (
     redact_text,
 )
 from .core.states import JobState
-from .generation_errors import api_failure_message
+from .generation_errors import api_failure_message, quota_fallback_message
 from .generation_tracker import requester_from_event
 from .image_generator import DEFAULT_MAX_REFERENCE_IMAGES
 from .internal_references import (
@@ -1050,7 +1050,7 @@ async def _run_single_v2(
     handle = submission.handle
     if handle is None:
         # 额度拒绝与其他提交失败都带提示；群名单静默拒绝没有提示，沿用旧路径文案。
-        return submission.message or "请求过于频繁，请稍后再试"
+        return submission.message or quota_fallback_message(submission.retry_after)
     job_id = handle.job_id
 
     logger.info(
@@ -1215,7 +1215,12 @@ async def _run_batch_v2(
     except asyncio.CancelledError:
         raise
     except QuotaExceededError as error:
-        return error.message or "请求过于频繁，请稍后再试"
+        retry_after = (
+            error.details.get("retry_after")
+            if isinstance(getattr(error, "details", None), Mapping)
+            else None
+        )
+        return error.message or quota_fallback_message(retry_after)
     except (QueueFullError, ServiceClosedError) as error:
         return api_failure_message(
             message=error.message,
@@ -1224,10 +1229,16 @@ async def _run_batch_v2(
             total_timeout=generator.total_timeout,
         )
     except CoreError as error:
+        retry_after = (
+            error.details.get("retry_after")
+            if isinstance(getattr(error, "details", None), Mapping)
+            else None
+        )
         return v2_failure_text(
             str(getattr(error, "code", "") or ""),
             getattr(error, "message", None) or str(error),
             total_timeout=generator.total_timeout,
+            retry_after=retry_after,
         )
     except Exception as exc:
         logger.error(

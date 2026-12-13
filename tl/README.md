@@ -51,7 +51,7 @@ main.py
 | 接口 | 类型 | 说明 |
 |------|------|------|
 | `ApiRequestConfig` | `dataclass` | Provider 请求配置，包含模型、提示词、API 类型、参考图、分辨率、比例、图片输入模式等字段 |
-| `APIError` | `Exception` | API 层统一异常，携带 `status_code`、`error_type`、`error_code`、`retryable` |
+| `APIError` | `Exception` | API 层统一异常，携带 `status_code`、`error_type`、`error_code`、`retryable`、`retry_after` |
 
 典型 `ApiRequestConfig` 字段：
 

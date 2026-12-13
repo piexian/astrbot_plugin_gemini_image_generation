@@ -13,6 +13,7 @@ from .errors import (
     MAX_METADATA_BYTES,
     StateTransitionError,
     bounded_json,
+    normalize_retry_after,
     redact_artifact_reference,
     redact_text,
 )
@@ -21,6 +22,7 @@ from .results import GenerationResult
 from .states import JobState, can_transition, coerce_state
 
 TMP_REFERENCES_METADATA_KEY = "has_tmp_references"
+RETRY_AFTER_METADATA_KEY = "retry_after"
 
 
 def utc_now() -> datetime:
@@ -280,6 +282,12 @@ class Job:
 
         return self.state in TERMINAL_STATES
 
+    @property
+    def retry_after(self) -> float | None:
+        """失败时上游或限流器要求的等待秒数（无或无效时为 None）。"""
+
+        return normalize_retry_after(self.metadata.get(RETRY_AFTER_METADATA_KEY))
+
     @classmethod
     def create(
         cls,
@@ -335,6 +343,7 @@ class Job:
         self.result = result
         self.error_code = None
         self.error_message = None
+        self.metadata.pop(RETRY_AFTER_METADATA_KEY, None)
         self.updated_at = now or utc_now()
 
     def set_error(
@@ -342,10 +351,16 @@ class Job:
         code: str,
         message: str,
         *,
+        retry_after: float | None = None,
         now: datetime | None = None,
     ) -> None:
         self.error_code = str(code)
         self.error_message = str(message)
+        normalized_retry_after = normalize_retry_after(retry_after)
+        if normalized_retry_after is None:
+            self.metadata.pop(RETRY_AFTER_METADATA_KEY, None)
+        else:
+            self.metadata[RETRY_AFTER_METADATA_KEY] = normalized_retry_after
         self.updated_at = now or utc_now()
 
     def _request_storage_dict(self) -> dict[str, Any]:

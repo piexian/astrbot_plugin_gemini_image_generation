@@ -148,7 +148,13 @@ def job_deadline_seconds(job: Any) -> int | None:
     return seconds if seconds > 0 else None
 
 
-def v2_failure_text(code: str, message: str, *, total_timeout: int) -> str:
+def v2_failure_text(
+    code: str,
+    message: str,
+    *,
+    total_timeout: int,
+    retry_after: float | None = None,
+) -> str:
     """按错误码生成与旧路径 APIError 分支同措辞的用户提示。"""
 
     code = str(code or "")
@@ -179,14 +185,21 @@ def v2_failure_text(code: str, message: str, *, total_timeout: int) -> str:
         status_code=status_code,
         error_type=error_type,
         total_timeout=total_timeout,
+        retry_after=retry_after,
     )
 
 
 def v2_failure_message(result: Any, *, total_timeout: int) -> str:
     """按 Job 终态错误码生成与旧路径 APIError 分支同措辞的用户提示。"""
 
+    retry_after = getattr(result, "retry_after", None)
+    if retry_after is None:
+        metadata = getattr(result, "metadata", None)
+        if isinstance(metadata, Mapping):
+            retry_after = metadata.get("retry_after")
     return v2_failure_text(
         str(getattr(result, "error_code", None) or ""),
         str(getattr(result, "error_message", None) or "未提供错误详情"),
         total_timeout=total_timeout,
+        retry_after=retry_after,
     )

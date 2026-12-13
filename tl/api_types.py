@@ -83,6 +83,7 @@ class APIError(Exception):
         error_type: str | None = None,
         error_code: str | None = None,
         retryable: bool | None = None,
+        retry_after: float | None = None,
     ):
         super().__init__(message)
         self.message = message
@@ -93,3 +94,4 @@ class APIError(Exception):
         )
         # 三态重试标志：None=使用通用逻辑判断，True/False=供应商显式指定
         self.retryable = retryable
+        self.retry_after = retry_after
