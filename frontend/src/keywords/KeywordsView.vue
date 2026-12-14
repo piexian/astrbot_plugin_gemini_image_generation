@@ -298,9 +298,9 @@ async function save() {
       .split(/[,，]/)
       .map((word) => word.trim())
       .filter(Boolean),
-    ref_ids: binding.ref_ids,
-    ref_files: binding.ref_files,
-    ref_addresses: binding.ref_addresses,
+    ref_ids: [...binding.ref_ids],
+    ref_files: [...binding.ref_files],
+    ref_addresses: [...binding.ref_addresses],
     prompt_append: binding.prompt_append.trim(),
     enabled: binding.enabled,
   }));
