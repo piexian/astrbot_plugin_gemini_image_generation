@@ -6,7 +6,7 @@ import asyncio
 import base64
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import mcp.types
 import pytest
@@ -145,6 +145,7 @@ async def make_env(tmp_path, monkeypatch):
         client=None,
         *,
         service_options=None,
+        reference_roots=(),
         **plugin_options,
     ):
         client = client or GatedClient()
@@ -152,7 +153,7 @@ async def make_env(tmp_path, monkeypatch):
             client,
             [{"provider": "legacy", "model": "auto"}],
             tmp_path / "store",
-            (REFERENCE_IMAGE_CACHE_DIR,),
+            (REFERENCE_IMAGE_CACHE_DIR, *reference_roots),
             **(service_options or {}),
         )
         plugin = make_plugin(tmp_path, service, client, **plugin_options)
@@ -1414,18 +1415,17 @@ async def test_batch_null_options_clear_defaults_without_mutating_inputs(make_en
     assert await stored_jobs(env) == []
 
 
-def _keyword_trigger_stub(mode="auto"):
+def _keyword_trigger_stub(ref_path, *, mode="auto", addresses=()):
     from tl.keyword_trigger import KeywordTriggerService
 
     def resolve(ref_id):
         if ref_id == "ref-aaaaaaaaaaaa":
-            return {
-                "path": "/data/references/ref-aaaaaaaaaaaa.png",
-                "label": "画风参考",
-            }
+            return {"path": str(ref_path), "label": "画风参考"}
         return None
 
-    trigger = KeywordTriggerService(resolve)
+    trigger = KeywordTriggerService(
+        resolve, resolve_address=lambda address: {"path": address}
+    )
     trigger.refresh(
         {
             "mode": mode,
@@ -1435,6 +1435,7 @@ def _keyword_trigger_stub(mode="auto"):
                     "name": "画风",
                     "words": ["水彩"],
                     "ref_ids": ["ref-aaaaaaaaaaaa"],
+                    "ref_addresses": list(addresses),
                     "prompt_append": "转为水彩风格",
                     "enabled": True,
                 }
@@ -1445,27 +1446,24 @@ def _keyword_trigger_stub(mode="auto"):
 
 
 @pytest.mark.asyncio
-async def test_keyword_auto_injection_in_tool_prepare(make_env):
+async def test_keyword_auto_preserves_remote_addresses(make_env, tmp_path):
     env = await make_env()
-    env.plugin.keyword_trigger = _keyword_trigger_stub()
+    image = tmp_path / "画风 1.png"
+    addresses = ["http://img.test/a.png", "https://img.test/b.png?size=2"]
+    env.plugin.keyword_trigger = _keyword_trigger_stub(image, addresses=addresses)
     request, error = await llm_tools._prepare_single_request(
         env.plugin, new_event(), {}, "画一张水彩风格的猫"
     )
     assert error is None
-    assert list(request.reference_images) == ["/data/references/ref-aaaaaaaaaaaa.png"]
-    assert request.prompt.endswith("转为水彩风格")
-    # 工具反馈只含纯文本：无 base64、无 data: URI
-    notice = request.config_value_notice or ""
-    assert "关键词注入" in notice
-    assert "画风" in notice
-    assert "base64" not in notice.lower()
-    assert "data:" not in notice.lower()
+    assert list(request.reference_images) == [image.as_uri(), *addresses]
 
 
 @pytest.mark.asyncio
-async def test_keyword_injection_gated_off_in_command_mode(make_env):
+async def test_keyword_injection_gated_off_in_command_mode(make_env, tmp_path):
     env = await make_env()
-    env.plugin.keyword_trigger = _keyword_trigger_stub(mode="command")
+    env.plugin.keyword_trigger = _keyword_trigger_stub(
+        tmp_path / "a.png", mode="command"
+    )
     request, error = await llm_tools._prepare_single_request(
         env.plugin, new_event(), {}, "画一张水彩风格的猫"
     )
@@ -1475,17 +1473,58 @@ async def test_keyword_injection_gated_off_in_command_mode(make_env):
 
 
 @pytest.mark.asyncio
-async def test_keyword_batch_items_carry_injected_refs(make_env):
-    env = await make_env()
-    env.plugin.keyword_trigger = _keyword_trigger_stub()
-    tasks = [{"name": "a", "prompt": "水彩猫", "image_count": 1}]
-    prepared, error = await llm_tools._prepare_batch_tasks(
-        env.plugin, new_event(), tasks
+@pytest.mark.parametrize("source", ["llm_tool", "llm_batch"])
+async def test_keyword_local_reference_reaches_provider(make_env, tmp_path, source):
+    with patch.dict(
+        "sys.modules",
+        {
+            "astrbot.api.message_components": SimpleNamespace(
+                At=object, Image=object, Reply=object
+            ),
+            "tl.tl_utils": SimpleNamespace(
+                AvatarManager=object,
+                encode_file_to_base64=Mock(),
+                is_valid_base64_image_str=lambda value: False,
+            ),
+        },
+    ):
+        from tl.image_handler import ImageHandler
+
+    library = tmp_path / "references"
+    library.mkdir()
+    image = library / "画风 1.png"
+    payload = png_bytes()
+    image.write_bytes(payload)
+    env = await make_env(reference_roots=[library])
+    env.plugin.keyword_trigger = _keyword_trigger_stub(image)
+    env.plugin.image_generator = ImageGenerator(
+        context=None,
+        api_client=env.client,
+        filter_valid_fn=ImageHandler().filter_valid_reference_images,
+        keyword_trigger=env.plugin.keyword_trigger,
     )
-    assert error is None
-    (item,) = prepared
-    assert item["reference_images"] == ["/data/references/ref-aaaaaaaaaaaa.png"]
-    assert item["prompt"].endswith("转为水彩风格")
+
+    if source == "llm_tool":
+        notice = texts(await call(env, prompt="水彩猫"))
+        assert "关键词注入" in notice and "画风" in notice
+        assert "base64" not in notice.lower() and "data:" not in notice.lower()
+    else:
+        await call_batch(
+            env, tasks=[{"name": "a", "prompt": "水彩猫", "image_count": 1}]
+        )
+
+    (job,) = [
+        job
+        for job in await stored_jobs(env)
+        if not job.request.metadata.get("batch_parent")
+    ]
+    assert job.request.source == source
+    assert len(job.request.reference_images) == 1
+    (config,) = env.client.configs
+    assert config.prompt.endswith("转为水彩风格")
+    (reference,) = config.reference_images
+    with open(reference, "rb") as handle:
+        assert handle.read() == payload
 
 
 @pytest.mark.asyncio
