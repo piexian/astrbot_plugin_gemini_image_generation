@@ -454,7 +454,7 @@ class ImageGenerator:
                 f"provider={getattr(request, 'provider', None) or requested_provider}, "
                 f"model={getattr(request, 'model', None) or requested_model}, "
                 f"candidate_id={getattr(request, 'candidate_id', None)}, "
-                f"refs={len(reference_images or []) + len(avatar_reference or [])}"
+                f"refs={len(request.reference_images)}"
             )
             return V2Submission(handle=handle)
         finally:

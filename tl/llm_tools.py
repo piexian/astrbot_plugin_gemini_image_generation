@@ -12,6 +12,7 @@ import base64
 import os
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import mcp.types
@@ -1406,14 +1407,18 @@ def _apply_template(
     return template, rendered, None
 
 
+def _normalize_keyword_reference(value: str) -> str:
+    """把关键词绑定的本地路径规范化为 file URI，保留远程地址和内嵌图片。"""
+    stripped = value.strip()
+    if stripped.lower().startswith(("http://", "https://", "file://", "data:")):
+        return stripped
+    return Path(stripped).resolve().as_uri()
+
+
 def _expand_tool_keywords(
     plugin: Any, raw_prompt: str, references: _ToolReferences
 ) -> tuple[_ToolReferences, str, str]:
-    """关键词 auto 注入：返回 (新 references, 追加提示词, 提示文本)。
-
-    匹配用模板渲染前的原始 prompt；注入的库文件路径接在消息图之后，
-    由 v2 的受信根目录放行，生成结果只附纯文本提示。
-    """
+    """按模板渲染前的原始提示词匹配关键词，追加绑定的参考图与提示词片段。"""
     trigger = getattr(plugin, "keyword_trigger", None)
     generator = getattr(plugin, "image_generator", None)
     if trigger is None or generator is None:
@@ -1444,7 +1449,10 @@ def _expand_tool_keywords(
     if fragments_dropped:
         notice_parts.append(f"{fragments_dropped} 条提示词片段超总量上限未拼接")
     notice = f"关键词注入：{'；'.join(notice_parts)}"
-    injected = trigger.expansion_paths(expansion)
+    injected = [
+        _normalize_keyword_reference(path)
+        for path in trigger.expansion_paths(expansion)
+    ]
     new_references = references._replace(images=[*references.images, *injected])
     return new_references, expansion.prompt_append, notice
 
