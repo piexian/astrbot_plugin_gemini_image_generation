@@ -121,6 +121,23 @@ describe("KeywordsView", () => {
     wrapper.unmount();
   });
 
+  it("新增绑定后保存请求可通过 postMessage 的结构化克隆", async () => {
+    bridge.get.mockResolvedValueOnce({ ...keywordsPayload, bindings: [] });
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.get(".keywords-bindings-head button").trigger("click");
+    await wrapper.get('input[placeholder="触发关键词，逗号分隔"]').setValue("水彩");
+    await wrapper.get(".keywords-save").trigger("click");
+    await flushPromises();
+
+    wrapper.unmount();
+    const body = structuredClone(bridge.post.mock.calls[0]?.[1]);
+    expect(body).toMatchObject({
+      bindings: [{ words: ["水彩"], ref_ids: [], ref_files: [], ref_addresses: [] }],
+    });
+  });
+
   it("空关键词绑定时保存被拦截", async () => {
     const wrapper = mountView();
     await flushPromises();
