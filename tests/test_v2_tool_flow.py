@@ -100,7 +100,7 @@ async def eventually(check, timeout=3.0):
 
 
 def make_plugin(tmp_path, service, client, *, allowed_dirs=(), candidates=()):
-    plugin = SimpleNamespace(
+    return SimpleNamespace(
         api_client=SimpleNamespace(proxy=None),
         cfg=SimpleNamespace(
             provider_candidates=list(candidates),
@@ -117,22 +117,14 @@ def make_plugin(tmp_path, service, client, *, allowed_dirs=(), candidates=()):
             filter_valid_fn=lambda images, source: images or [],
         ),
         background_task_manager=BackgroundTaskManager(tmp_path / "bg"),
-        _fetch_images_from_event=AsyncMock(return_value=([], [])),
+        image_handler=SimpleNamespace(
+            fetch_images_from_event=AsyncMock(return_value=([], []))
+        ),
         _ensure_v2_service=Mock(return_value=service),
         avatar_handler=SimpleNamespace(
             download_user_avatar=AsyncMock(return_value="avatar-b64")
         ),
     )
-    # references 经 image_handler 读取当前消息的图片；测试仍通过
-    # _fetch_images_from_event 的 return_value 控制它。
-    plugin.image_handler = SimpleNamespace(
-        fetch_images_from_event=lambda event, include_at_avatars=False: (
-            plugin._fetch_images_from_event(
-                event, include_at_avatars=include_at_avatars
-            )
-        )
-    )
-    return plugin
 
 
 @pytest_asyncio.fixture
@@ -770,7 +762,7 @@ async def test_oversized_local_reference_fails_before_any_job(make_env, tmp_path
 async def test_event_inline_reference_still_becomes_a_handle(make_env):
     env = await make_env()
     data_uri = "data:image/png;base64," + base64.b64encode(png_bytes()).decode()
-    env.plugin._fetch_images_from_event.return_value = ([data_uri], [])
+    env.plugin.image_handler.fetch_images_from_event.return_value = ([data_uri], [])
 
     await call(env, references=["current"])
 
@@ -831,7 +823,7 @@ async def test_explicit_size_overrides_reference_size_config(make_env):
     env = await make_env()
     env.plugin.cfg.preserve_reference_image_size = True
     data_uri = "data:image/png;base64," + base64.b64encode(png_bytes()).decode()
-    env.plugin._fetch_images_from_event.return_value = ([data_uri], [])
+    env.plugin.image_handler.fetch_images_from_event.return_value = ([data_uri], [])
 
     await call(env, references=["current"], resolution="1K")
 
@@ -845,7 +837,7 @@ async def test_batch_explicit_size_overrides_reference_size_config(make_env):
     env = await make_env()
     env.plugin.cfg.preserve_reference_image_size = True
     data_uri = "data:image/png;base64," + base64.b64encode(png_bytes()).decode()
-    env.plugin._fetch_images_from_event.return_value = ([data_uri], [])
+    env.plugin.image_handler.fetch_images_from_event.return_value = ([data_uri], [])
 
     prepared, error = await llm_tools._prepare_batch_tasks(
         env.plugin,
@@ -1063,7 +1055,10 @@ async def test_v2_explicit_dimension_beats_preserve_and_ignores_size(
 ):
     env = await make_env()
     env.plugin.cfg.preserve_reference_image_size = True
-    env.plugin._fetch_images_from_event.return_value = ([_png_data_uri()], [])
+    env.plugin.image_handler.fetch_images_from_event.return_value = (
+        [_png_data_uri()],
+        [],
+    )
 
     await call(env, references=["current"], size="1024x1024", **explicit)
 
@@ -1077,7 +1072,10 @@ async def test_v2_explicit_dimension_beats_preserve_and_ignores_size(
 async def test_v2_size_alone_does_not_override_reference_size(make_env):
     env = await make_env()
     env.plugin.cfg.preserve_reference_image_size = True
-    env.plugin._fetch_images_from_event.return_value = ([_png_data_uri()], [])
+    env.plugin.image_handler.fetch_images_from_event.return_value = (
+        [_png_data_uri()],
+        [],
+    )
 
     await call(env, references=["current"], size="9999x1")
 
@@ -1117,7 +1115,10 @@ async def test_v2_batch_ignores_size(make_env):
     client = BatchClient()
     env = await make_env(client, candidates=batch_candidates())
     env.plugin.cfg.preserve_reference_image_size = True
-    env.plugin._fetch_images_from_event.return_value = ([_png_data_uri()], [])
+    env.plugin.image_handler.fetch_images_from_event.return_value = (
+        [_png_data_uri()],
+        [],
+    )
 
     result = await call_batch(
         env,

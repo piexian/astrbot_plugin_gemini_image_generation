@@ -314,7 +314,9 @@ def _tool_plugin(tmp_path, *, allowed=True):
         cfg=config,
         rate_limiter=limiter,
         background_task_manager=manager,
-        _fetch_images_from_event=AsyncMock(return_value=([], [])),
+        image_handler=SimpleNamespace(
+            fetch_images_from_event=AsyncMock(return_value=([], []))
+        ),
         v2_dir=tmp_path / "v2",
         generation_tracker=SimpleNamespace(enabled=False),
     )

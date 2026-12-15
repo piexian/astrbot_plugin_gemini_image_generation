@@ -33,6 +33,8 @@ dependencies:
 
 完整签名见[类型存根](../contract/image-generation/__init__.pyi)。原来使用 `star_cls.get_service(1)` 的消费方需要改用 `require()`；所有公开方法都要 `await`。
 
+如果旧代码通过 `star_cls` 调用 `get_avatar_reference()`、`should_use_avatar()`、`should_use_avatar_for_prompt()` 或 `parse_mentions()`，请改为在调用方解析消息和选择头像，再通过 `submit()` 的 `reference_images` 参数传入图片地址或本地路径。
+
 ## 状态与提交参数
 
 `await service.get_status()` 返回 `instance_id`、`state`、`ready`、`accepting_tasks`、`reason`、`active_requests` 和 `queued_requests`。取得句柄后，即使没有配置供应商也能查询原因。`await service.wait_ready(timeout=10)` 等待本地配置就绪，超时抛出 `TimeoutError`。队列满时 `ready` 仍可为真，`accepting_tasks` 为假。
