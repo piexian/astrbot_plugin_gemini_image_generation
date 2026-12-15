@@ -41,6 +41,7 @@ from .tl import (
     resolve_split_source_to_path,
     split_image,
 )
+from .tl.api_types import ApiRequestConfig
 from .tl.background_notify import (
     ForegroundStopped,
     _event_stopped,
@@ -80,12 +81,8 @@ from .tl.provider_runtime import ProviderRuntime, provider_operation
 from .tl.provider_settings import candidate_is_keyless
 from .tl.reference_image import REFERENCE_IMAGE_CACHE_DIR
 from .tl.reference_library import ReferenceLibrary, ReferenceLibraryError
-from .tl.tl_api import APIClient, ApiRequestConfig, get_api_client
-from .tl.tl_utils import (
-    AvatarManager,
-    format_error_message,
-    set_image_cache_max_size_mb,
-)
+from .tl.tl_api import APIClient, get_api_client
+from .tl.tl_utils import format_error_message, set_image_cache_max_size_mb
 from .tl.tool_permission import ensure_admin_default_tool_permission
 from .tl.v2_admission import (
     CompositeAdmissionLimiter,
@@ -362,9 +359,6 @@ class GeminiImageGenerationPlugin(Star):
             archive_images_fn=self.web_studio_service.archive_images,
             keyword_trigger=self.keyword_trigger,
         )
-
-        # 兼容旧代码的 avatar_manager
-        self.avatar_manager = AvatarManager()
 
     def _update_modules_api_client(self):
         """更新各模块的 API 客户端和相关配置"""
@@ -2234,78 +2228,6 @@ class GeminiImageGenerationPlugin(Star):
             model_alias=request_stats.get("successful_model_alias"),
         ):
             yield res
-
-    # ===== 兼容性方法（供 LLM 工具等外部调用）=====
-
-    async def get_avatar_reference(self, event: AstrMessageEvent) -> list[str]:
-        """兼容旧 API：获取头像作为参考图像"""
-        return await self.avatar_handler.get_avatar_reference(event)
-
-    async def should_use_avatar(self, event: AstrMessageEvent) -> bool:
-        """兼容旧 API：判断是否应该使用头像作为参考"""
-        return await self.avatar_handler.should_use_avatar(event)
-
-    async def should_use_avatar_for_prompt(
-        self, event: AstrMessageEvent, prompt: str
-    ) -> bool:
-        """兼容旧 API：根据提示词判断是否应该使用头像作为参考"""
-        return await self.avatar_handler.should_use_avatar_for_prompt(event, prompt)
-
-    async def parse_mentions(self, event: AstrMessageEvent) -> list[int | str]:
-        """兼容旧 API：数字 QQ 保持 int，OpenID 保留字符串"""
-        return await self.avatar_handler.parse_mentions(event)
-
-    def _filter_valid_reference_images(
-        self, images: list[str] | None, source: str
-    ) -> list[str]:
-        """兼容旧 API：过滤有效参考图片"""
-        return self.image_handler.filter_valid_reference_images(images, source)
-
-    async def _fetch_images_from_event(
-        self, event: AstrMessageEvent, include_at_avatars: bool = False
-    ) -> tuple[list[str], list[str]]:
-        """兼容旧 API：从事件中获取图片"""
-        return await self.image_handler.fetch_images_from_event(
-            event, include_at_avatars
-        )
-
-    async def _dispatch_send_results(
-        self,
-        event: AstrMessageEvent,
-        image_urls: list[str] | None,
-        image_paths: list[str] | None,
-        text_content: str | None,
-        thought_signature: str | None = None,
-        scene: str = "默认",
-    ):
-        """兼容旧 API：发送结果"""
-        async for res in self.message_sender.dispatch_send_results(
-            event=event,
-            image_urls=image_urls,
-            image_paths=image_paths,
-            text_content=text_content,
-            thought_signature=thought_signature,
-            scene=scene,
-        ):
-            yield res
-
-    def _get_group_id_from_event(self, event: AstrMessageEvent) -> str | None:
-        """兼容旧 API：获取群ID"""
-        return self.rate_limiter.get_group_id_from_event(event)
-
-    async def _download_qq_image(
-        self, url: str, event: AstrMessageEvent | None = None
-    ) -> str | None:
-        """兼容旧 API：下载QQ图片"""
-        return await self.image_handler.download_qq_image(url, event)
-
-    async def _llm_detect_and_split(self, image_path: str) -> list[str]:
-        """兼容旧 API：LLM 识别并切割"""
-        return await self.vision_handler.llm_detect_and_split(image_path)
-
-    async def _detect_grid_rows_cols(self, image_path: str) -> tuple[int, int] | None:
-        """兼容旧 API：检测网格行列"""
-        return await self.vision_handler.detect_grid_rows_cols(image_path)
 
     # 兼容属性: 大部分 PluginConfig 字段通过 __getattr__ 转发到 self.cfg
     # 旧版本曾为 30+ 字段定义显式 property,实际全工作区无调用方;此处折叠以减少样板。

@@ -213,16 +213,11 @@ class ImageHandler:
     async def fetch_images_from_event(
         self, event: AstrMessageEvent, include_at_avatars: bool = False
     ) -> tuple[list[str], list[str]]:
-        """
-        综合提取事件中的图片：当前消息、引用消息及手动@用户头像
-
-        返回 (消息/引用图片, 头像图片)
-        """
+        """从当前消息和引用中提取图片，按需用头像补足剩余名额。"""
         message_images: list[str] = []
         avatar_images: list[str] = []
         seen_sources: set[str] = set()
         seen_users: set[str] = set()
-        conversion_cache: dict[str, str] = {}
         max_images = self.max_reference_images
 
         if not hasattr(event, "message_obj") or not event.message_obj:
@@ -263,143 +258,66 @@ class ImageHandler:
             return False
 
         async def convert_image_source(img_source: str, origin: str) -> str | None:
-            """
-            统一转换图片源为 base64（不再透传 URL）
-            """
-            if not img_source:
+            """组件转换失败时，按图片来源提取参考图。"""
+            source = img_source.strip()
+            if not source:
                 return None
-            if img_source in conversion_cache:
-                return conversion_cache[img_source]
+            if self.is_valid_base64_image_str(source):
+                return source.split(";base64,", 1)[-1]
 
-            source_str = str(img_source).strip()
-            if not source_str:
-                return None
-
-            parsed_host = ""
             try:
-                parsed_host = urllib.parse.urlparse(source_str).hostname or ""
-            except Exception:
-                parsed_host = ""
+                host = urllib.parse.urlparse(source).hostname
+            except ValueError:
+                host = None
 
-            force_b64 = True
-
-            def _extract_base64_only(val: str) -> str | None:
-                """提取纯 base64 数据，剥离 data URL 前缀"""
-                try:
-                    if ";base64," in val:
-                        _, _, b64_part = val.partition(";base64,")
-                        base64.b64decode(b64_part, validate=True)
-                        return b64_part
-                    base64.b64decode(val, validate=True)
-                    return val
-                except Exception:
-                    return None
-
-            # 直接返回已是 base64/data URL 的输入
-            if self.is_valid_base64_image_str(source_str):
-                b64 = _extract_base64_only(source_str) if force_b64 else source_str
-                if b64:
-                    conversion_cache[img_source] = b64
-                    return b64
-
-            async def to_data_url(candidate: str) -> str | None:
-                """统一转为 base64"""
-                try:
-                    if not self.api_client:
-                        logger.warning("API 客户端未初始化，无法转换图片为base64")
-                        return None
-                    (
-                        mime_type,
-                        base64_data,
-                    ) = await self.api_client._normalize_reference_image_input(
-                        candidate, image_input_mode="force_base64"
-                    )
-                    if base64_data:
-                        data_url = (
-                            base64_data
-                            if force_b64
-                            else (
-                                f"data:{mime_type};base64,{base64_data}"
-                                if mime_type
-                                else base64_data
-                            )
-                        )
-                        conversion_cache[img_source] = data_url
-                        return data_url
-                    logger.debug(
-                        f"跳过无法识别的图片源({origin}): {str(candidate)[:80]}..."
-                    )
-                except Exception as e:
-                    logger.warning(
-                        f"转换图片为base64失败({origin}): {repr(e)} | Source: {str(candidate)[:80]}"
-                    )
-                return None
-
-            # QQ 图床优先转 base64，避免直链失效（含 nt.qq.com）
-            if parsed_host and (
-                host_matches_domain(parsed_host, "qpic.cn")
-                or host_matches_domain(parsed_host, "nt.qq.com")
+            if host_matches_domain(host, "qpic.cn") or host_matches_domain(
+                host, "nt.qq.com"
             ):
-                qq_data = await self.download_qq_image(source_str, event=event)
+                qq_data = await self.download_qq_image(source, event=event)
                 if qq_data:
-                    if force_b64 and ";base64," in qq_data:
-                        qq_data = qq_data.split(";base64,", 1)[1]
-                    conversion_cache[img_source] = qq_data
-                    return qq_data
-                logger.warning(f"QQ图片直链处理失败，尝试通用流程: {source_str[:80]}")
-                fallback = await to_data_url(source_str)
-                if fallback:
-                    return fallback
-                # force_base64 模式直接放弃
+                    return qq_data.split(";base64,", 1)[-1]
+                logger.warning("QQ 图片直链处理失败，尝试通用流程")
+
+            if not self.api_client:
+                logger.warning("API 客户端未初始化，无法转换图片为 base64")
                 return None
+            try:
+                _, base64_data = await self.api_client._normalize_reference_image_input(
+                    source, image_input_mode="force_base64"
+                )
+            except Exception as e:
+                logger.warning(f"转换图片为 base64 失败({origin}): {e!r}")
+                return None
+            if not base64_data:
+                logger.debug(f"跳过无法识别的图片源({origin})")
+                return None
+            return base64_data
 
-            # 统一转 base64，所有参考图不再直接透传 URL
-            return await to_data_url(source_str)
-
-        async def handle_image_component(component, origin: str):
+        async def handle_image_component(component: Image, origin: str):
             if len(message_images) >= max_images:
                 return
 
-            force_b64 = True
-            img_source = None
-            if isinstance(component, Image):
-                if getattr(component, "url", None):
-                    img_source = component.url
-                elif getattr(component, "file", None):
-                    img_source = component.file
-            else:
-                if getattr(component, "url", None):
-                    img_source = component.url
-                elif getattr(component, "file", None):
-                    img_source = component.file
-
+            img_source = getattr(component, "url", None) or getattr(
+                component, "file", None
+            )
             if not img_source:
                 return
-
             if img_source in seen_sources:
                 self._log_debug(f"跳过重复图片源({origin}): {str(img_source)[:120]}")
                 return
-
             seen_sources.add(img_source)
 
-            # 优先使用组件自带的 base64 转换能力，避免依赖直链截断
+            # 优先使用组件自带的转换能力，避免依赖被截断的直链。
             if hasattr(component, "convert_to_base64"):
                 try:
                     raw_b64 = await component.convert_to_base64()
-                    if raw_b64:
-                        ref_val = (
-                            raw_b64
-                            if force_b64
-                            else f"data:image/jpeg;base64,{raw_b64}"
+                    if raw_b64 and self.is_valid_base64_image_str(raw_b64):
+                        message_images.append(raw_b64)
+                        self._log_debug(
+                            f"直接从消息组件转换图片 (当前: {len(message_images)}/{max_images})"
                         )
-                        check_val = raw_b64 if force_b64 else ref_val
-                        if self.is_valid_base64_image_str(check_val):
-                            conversion_cache[img_source] = ref_val
-                            message_images.append(ref_val)
-                            self._log_debug(
-                                f"✓ 直接从消息组件转换图片 (当前: {len(message_images)}/{max_images})"
-                            )
-                            return
+                        return
+                    if raw_b64:
                         self._log_debug(
                             f"组件转换结果未通过校验，尝试通用流程({origin})"
                         )
@@ -410,7 +328,7 @@ class ImageHandler:
             if ref_img:
                 message_images.append(ref_img)
                 self._log_debug(
-                    f"✓ 从{origin}提取图片 (当前: {len(message_images)}/{max_images})"
+                    f"从{origin}提取图片 (当前: {len(message_images)}/{max_images})"
                 )
 
         async def handle_at_component(component: At, origin: str):

@@ -419,10 +419,6 @@ def test_tool_base_properties_has_references():
 # ---------- GeminiImageGenerationTool.call 集成 ----------
 
 
-class _FakeAvatarManager:
-    pass
-
-
 class _FakeV2Service:
     """轻量 v2 投影：只记录提交请求与参考图，不经过调度器。"""
 
@@ -483,15 +479,11 @@ class _FakePlugin:
             preserve_reference_image_size=False,
         )
         self.api_client = object()
-        self.avatar_manager = _FakeAvatarManager()
         self.avatar_handler = SimpleNamespace(
             download_user_avatar=AsyncMock(return_value="avatar-ref")
         )
         self.generated_path = generated_path
-        self.event_refs = event_refs or []
         self.v2_service = _FakeV2Service(generated_path)
-        self.captured_reference_images: list[str] | None = None
-        self.captured_avatar_reference: list[str] | None = None
         self.background_task_manager = BackgroundTaskManager(
             generated_path.parent / "records"
         )
@@ -502,19 +494,11 @@ class _FakePlugin:
             filter_valid_fn=lambda images, source: images or [],
         )
         self.image_handler = SimpleNamespace(
-            fetch_images_from_event=lambda event, include_at_avatars=False: (
-                self._fetch_images_from_event(
-                    event, include_at_avatars=include_at_avatars
-                )
-            )
+            fetch_images_from_event=AsyncMock(return_value=(event_refs or [], []))
         )
 
     def _ensure_v2_service(self):
         return self.v2_service
-
-    async def _fetch_images_from_event(self, event, include_at_avatars=False):
-        self.captured_avatar_reference = []
-        return list(self.event_refs), []
 
 
 def _tool_context():
@@ -597,9 +581,10 @@ async def test_tool_call_validates_reference_resolution_before_quota(
     from tl.llm_tools import GeminiImageGenerationTool
 
     plugin = _FakePlugin(
-        allowed_dirs=[str(tmp_path)], generated_path=tmp_path / "unused.png"
+        allowed_dirs=[str(tmp_path)],
+        generated_path=tmp_path / "unused.png",
+        event_refs=event_refs,
     )
-    plugin.event_refs = list(event_refs)
     plugin.image_generator = SimpleNamespace(
         max_reference_images=max_images, get_request_stats=lambda: {}
     )
@@ -619,14 +604,15 @@ async def test_batch_reference_fields_remain_legacy_until_batch_split(tmp_path):
     from tl.llm_tools import _prepare_batch_tasks
 
     plugin = _FakePlugin(
-        allowed_dirs=[str(tmp_path)], generated_path=tmp_path / "unused.png"
+        allowed_dirs=[str(tmp_path)],
+        generated_path=tmp_path / "unused.png",
+        event_refs=["event-ref"],
     )
     plugin.cfg.batch_max_tasks = 1
     plugin.cfg.batch_max_images_per_task = 1
     plugin.image_generator = SimpleNamespace(
         max_reference_images=2, get_request_stats=lambda: {}
     )
-    plugin._fetch_images_from_event = AsyncMock(return_value=(["event-ref"], []))
 
     prepared, error = await _prepare_batch_tasks(
         plugin,

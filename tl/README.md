@@ -414,14 +414,10 @@ DashScope（阿里云百炼）provider，接入原生 multimodal-generation 同�
 | `is_valid_base64_image_str(value)` | 判断字符串是否为有效图片 base64 |
 | `filter_valid_reference_images(images, source)` | 过滤 URL/data URI/base64 形式的参考图 |
 | `download_qq_image(url, event=None)` | QQ/nt.qq/qpic 图片特殊下载逻辑 |
-| `fetch_images_from_event(event, include_at_avatars=False)` | 从当前消息、引用消息、合并转发、@ 头像中收集图片 |
+| `fetch_images_from_event(event, include_at_avatars=False)` | 收集当前消息和引用消息的图片，按需补充手动提及的用户或发送者的头像 |
 | `clean_text_content(text)` | 清理消息文本中的图片标记 |
 
-`fetch_images_from_event()` 返回：
-
-```python
-(message_images, avatar_images)
-```
+`fetch_images_from_event()` 返回 `(message_images, avatar_images)`。消息图片按来源去重，优先使用组件转换结果；转换失败时，QQ 图片先尝试专用下载，再走通用解析。消息图片优先占用参考图名额。
 
 ### `avatar_handler.py`
 
