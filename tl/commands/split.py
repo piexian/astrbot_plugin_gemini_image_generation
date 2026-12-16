@@ -20,23 +20,24 @@ if TYPE_CHECKING:
 
 
 def _grid_text(event: AstrMessageEvent, grid: str | int | None) -> str:
-    """优先从消息正文还原完整网格，宿主只传首个参数且可能转换为整数。"""
-    text = command_prompt(
-        event.message_str, str(grid) if grid is not None else "", "切图"
-    )
-    if text:
-        return text
-
+    """先从正文和原消息还原网格，最后才用宿主传入的首个参数。"""
     raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
     if isinstance(raw, dict):
-        return str(raw.get("message", "")) or str(raw)
-    return raw if isinstance(raw, str) else ""
+        raw = raw.get("message") or raw.get("raw_message")
+
+    text = command_prompt(event.message_str, "", "切图")
+    for value in (text, raw, grid):
+        if not isinstance(value, (str, int)):
+            continue
+        cleaned = re.sub(r"\[CQ:[^\]]+\]", " ", str(value)).replace("[图片]", " ")
+        args = cleaned.split("切图", 1)[-1].strip()
+        if args and not re.fullmatch(r"\d", args):
+            return args
+    return ""
 
 
 def _parse_manual_grid(text: str) -> tuple[int | None, int | None]:
     """按列、行顺序识别分隔符写法或两位紧凑写法。"""
-    text = text.split("切图", 1)[-1]
-    text = re.sub(r"\[CQ:[^\[\]]+\]", " ", text).replace("[图片]", " ").strip()
     match = (
         re.match(r"^(\d{1,2})\s*[xX*]\s*(\d{1,2})", text)
         or re.match(r"^(\d{1,2})\s+(\d{1,2})", text)

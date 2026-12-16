@@ -145,20 +145,24 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 return _invoke_command(ctx, PLUGIN, "split_image_command", text, images)
 
             # 宿主会把首个纯数字参数转成整数，需从完整命令还原列数和行数。
-            for text in (
-                "切图 3 2",
-                "切图 32",
-                "切图 3x2",
-                "切图 [CQ:image,file=a] 3x2",
+            for text, cols, rows in (
+                ("切图 3 2", 3, 2),
+                ("切图 32", 3, 2),
+                ("切图 3x2", 3, 2),
+                ("切图 [CQ:image,file=a[b.png] 4x3", 4, 3),
+                ("切图 4 2", 4, 2),
             ):
                 event, results = split(text)
+                if text == "切图 4 2":
+                    event.message_obj.raw_message = {"message": text}
+                    event.message_str = "切图"
                 event.message_obj.self_id = None
                 progress, _, forwarded = [result async for result in results]
-                assert "3x2" in progress.get_plain_text()
+                assert f"{cols}x{rows}" in progress.get_plain_text()
                 (node,) = forwarded.chain
                 assert isinstance(node, Node) and node.uin == "0"
                 slices = [item for item in node.content if isinstance(item, AstrImage)]
-                assert len(slices) == 6
+                assert len(slices) == cols * rows
                 assert all(Path(item.path).is_file() for item in slices)
 
             with monkeypatch.context() as patch:
