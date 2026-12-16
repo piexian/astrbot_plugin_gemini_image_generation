@@ -80,6 +80,7 @@ async def quick_sticker(plugin, event: AstrMessageEvent, prompt: str):
                 requested_provider=requested_provider,
                 requested_model=requested_model,
                 template_id=template.id,
+                prefetched_references=(images, avatars),
             )
         ) as results:
             async for result in results:

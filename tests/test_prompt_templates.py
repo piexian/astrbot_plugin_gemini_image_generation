@@ -671,6 +671,63 @@ async def test_sticker_reference_rule_and_corrupt_store(tmp_path):
     )
 
 
+@pytest.mark.asyncio
+async def test_sticker_full_image_reuses_filtered_references(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.avatar_handler.should_use_avatar = AsyncMock(return_value=True)
+    plugin.image_handler.fetch_images_from_event = AsyncMock(
+        return_value=(["message.png"], ["avatar.png"])
+    )
+    filtered = []
+
+    def filter_references(values, *, source):
+        filtered.append((source, list(values)))
+        return list(values)
+
+    plugin.image_handler.filter_valid_reference_images = filter_references
+    plugin.api_client = object()
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+
+    await _collect(plugin.quick_sticker(event, "一只猫"))
+
+    assert plugin.image_handler.fetch_images_from_event.await_count == 1
+    assert filtered == [
+        ("消息图片", ["message.png"]),
+        ("头像", ["avatar.png"]),
+    ]
+    assert list(plugin._test_v2_service.request.reference_images) == [
+        "message.png",
+        "avatar.png",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sticker_full_image_reuses_empty_reference_snapshot(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.avatar_handler.should_use_avatar = AsyncMock(return_value=True)
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    filtered = []
+
+    def filter_references(values, *, source):
+        filtered.append((source, list(values)))
+        return list(values)
+
+    plugin.image_handler.filter_valid_reference_images = filter_references
+    await plugin.prompt_templates.update("sticker", {"reference": "optional"})
+    plugin.api_client = object()
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+
+    await _collect(plugin.quick_sticker(event, "一只猫"))
+
+    assert plugin.image_handler.fetch_images_from_event.await_count == 1
+    assert filtered == [("消息图片", []), ("头像", [])]
+    assert not plugin._test_v2_service.request.reference_images
+
+
 async def _collect(generator):
     return [item async for item in generator]
 
