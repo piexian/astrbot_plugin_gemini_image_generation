@@ -19,6 +19,7 @@ from .core.errors import redact_text
 from .image_splitter import create_zip
 from .napcat_stream import upload_file_stream
 from .split_limits import run_split_worker
+from .text_utils import strip_inline_data_images
 from .thought_signature import log_thought_signature_debug
 from .tl_utils import encode_file_to_base64, file_uri_to_path
 from .tl_utils import is_valid_base64_image_str as util_is_valid_base64_image_str
@@ -467,6 +468,7 @@ class MessageSender:
             return text
 
         text = re.sub(r"!\[.*?\]\(.*?\)", "", text)
+        text = strip_inline_data_images(text)
         text = text.strip()
 
         return text

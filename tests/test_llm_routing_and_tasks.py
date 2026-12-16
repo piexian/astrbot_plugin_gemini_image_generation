@@ -129,3 +129,29 @@ async def test_batch_cancellation_marks_record_interrupted(tmp_path) -> None:
     assert result["current_item"] is None
     # 取消不是生成失败：不唤醒 Agent，也不报告失败。
     assert event.sent == []
+
+
+def test_message_sender_prepare_text_content_strips_inline_data_images(monkeypatch):
+    components = sys.modules.get("astrbot.api.message_components")
+    if components is None:
+        components = types.ModuleType("astrbot.api.message_components")
+        monkeypatch.setitem(sys.modules, "astrbot.api.message_components", components)
+    for name in ("Image", "Node", "Plain"):
+        if not hasattr(components, name):
+            monkeypatch.setattr(components, name, type(name, (), {}), raising=False)
+
+    tl_utils_stub = sys.modules.get("tl.tl_utils")
+    if tl_utils_stub is not None:
+        monkeypatch.setattr(
+            tl_utils_stub, "file_uri_to_path", lambda _: None, raising=False
+        )
+        monkeypatch.setattr(
+            tl_utils_stub, "is_valid_base64_image_str", lambda _: False, raising=False
+        )
+
+    from tl.message_sender import MessageSender
+
+    sender = object.__new__(MessageSender)
+    data_uri = "data:image/png;base64,iVBORw0KGgo="
+    assert sender.prepare_text_content(data_uri) == ""
+    assert sender.prepare_text_content(f"结果：{data_uri}完成") == "结果：完成"
