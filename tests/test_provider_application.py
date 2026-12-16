@@ -6,7 +6,7 @@ import importlib
 import sys
 import types
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -208,6 +208,62 @@ async def update_payload(service):
         ],
         "common": {"values": {}, "secret_actions": {}},
     }
+
+
+def test_load_from_config_keeps_keyless_studio_candidates(plugin_factory):
+    proxy = "http://proxy.invalid:8080"
+    vertex = entry(api_type="vertex", api_keys=[], service_account_files=["sa.json"])
+    plugin, _ = plugin_factory(
+        settings(entry(), vertex, provider_polling=["google"], proxy=proxy)
+    )
+    application = ProviderApplication(plugin)
+    previous = plugin.api_client
+    with patch.object(plugin.cfg, "provider_candidates", []):
+        application.load_from_config()
+        assert plugin.api_client is previous
+
+    client = GeminiAPIClient([])
+    with (
+        patch("tl.tl_api._api_client", client),
+        patch.object(
+            client, "invalidate_session", wraps=client.invalidate_session
+        ) as invalidate,
+        patch("tl.provider_application.logger.info") as info,
+    ):
+        application.load_from_config()
+
+    assert [item.id for item in client.provider_candidates] == ["google#1"]
+    assert [item.id for item in client.provider_candidates_all] == [
+        "google#1",
+        "vertex#1",
+    ]
+    invalidate.assert_called_once_with()
+    assert plugin.image_handler.api_client is client
+    info.assert_any_call("  - 代理已启用")
+    assert proxy not in str(info.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_only_hot_reload_resets_rotation_and_semaphores(plugin_factory):
+    initial = settings(entry(api_keys=["fake-key-A", "fake-key-B"]))
+    plugin, _ = plugin_factory(initial)
+    application = ProviderApplication(plugin)
+    client = plugin.api_client
+    client.current_key_index = 1
+    client._candidate_key_indices["google#1"] = 1
+    semaphore = asyncio.Semaphore(1)
+    client._candidate_semaphores["google#1"] = semaphore
+
+    with patch("tl.tl_api._api_client", client):
+        application.load_from_config()
+    assert client.current_key_index == 1
+    assert client._candidate_key_indices == {"google#1": 1}
+    assert client._candidate_semaphores["google#1"] is semaphore
+
+    application.apply(await application.prepare(initial))
+    assert client.current_key_index == 0
+    assert client._candidate_key_indices == {"google#1": 0}
+    assert client._candidate_semaphores == {}
 
 
 @pytest.mark.asyncio

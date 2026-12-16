@@ -73,16 +73,12 @@ class ProviderApplication:
         client.generation_scheduler = getattr(plugin, "generation_scheduler", None)
         client.api_keys = keys
 
-        all_candidates = cfg.provider_candidates_all
         if hot_reload:
             # 热更新只在空闲窗口执行，此时才能重置轮换进度和并发控制。
             client.current_key_index = 0
             client._candidate_key_indices = {}
             client._candidate_semaphores = {}
-        else:
-            # 首次加载仅把有 API Key 的条目加入工作台候选全集。
-            all_candidates = [item for item in all_candidates if item.api_keys]
-        client.set_provider_candidates(candidates, all_candidates)
+        client.set_provider_candidates(candidates, cfg.provider_candidates_all)
         client.set_key_manager(plugin.key_manager)
         client.proxy = (
             cfg.proxy
