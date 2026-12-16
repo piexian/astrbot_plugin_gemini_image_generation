@@ -104,7 +104,7 @@ v2.0.0 起，插件只使用 `供应商配置` 中配置的生图供应商。
 
 - `gemini_image_generation`：单次生图或改图。
 - `gemini_image_batch`：一次生成多项；每项用唯一 `name` 和 `tasks` 数组提交。
-- `gemini_image_lookup`：按 `kind` 查询模型、可用提示词模板、参考图库、可引用的生成记录和当前会话的后台任务。
+- `gemini_image_lookup`：按 `kind` 查询模型、可用提示词模板、参考图库、可引用的生成记录、本会话近期带图消息和后台任务。
 - `gemini_image_share`：用户明确要求把自己的生成图用到其他会话后，共享或取消共享该记录。
 
 模型可以用自然语言触发生图：
@@ -133,7 +133,7 @@ v2.0.0 起，插件只使用 `供应商配置` 中配置的生图供应商。
 
 - `prompt`：不用模板时必填；使用 `template` 时只写主体或附加要求。
 - `template`：模板 id。不存在或未对模型开放时，先用 `gemini_image_lookup`（`kind=templates`）查询。
-- `references`：要使用的图片。改图用 `["current"]`，发送者头像用 `["avatar:sender"]`，在上一张图上继续改用 `["gen:last"]`，参考图库条目用 `["ref:参考图ID"]`（先用 `gemini_image_lookup`（`kind=references`）查询）。写法见 [内部引用](references.md)。
+- `references`：要使用的图片。改当前消息图用 `["current"]`，发送者头像用 `["avatar:sender"]`，上一张生成图用 `["gen:last"]`，近期聊天图片用 `["msg:last"]` 或查询到的 `msg:消息ID`，参考图库条目用 `["ref:参考图ID"]`（先用 `gemini_image_lookup`（`kind=references`）查询）。写法见 [内部引用](references.md)。
 - `resolution`、`aspect_ratio`：可选。未传入时使用模板默认值、插件配置或供应商默认值；显式传入时以显式尺寸为准。
 - `model`：可选，写法与命令相同，可以是 `供应商/模型`、`供应商/`、模型名或别名。无法识别时先查询 `kind=models`，不会改用默认路由。
 - `options`：可选对象，只包含当前已配置模型声明过的 `quality`、`negative_prompt`、`watermark`。一个都没有时，这个参数不出现。

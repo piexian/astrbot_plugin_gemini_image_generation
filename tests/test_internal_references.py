@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
+import tl.context_images as context_images
 from tl.generation_tracker import (
     GenerationTracker,
     ReferenceImageUnavailableError,
@@ -222,6 +224,109 @@ async def test_current_reads_event_images_without_cache(tmp_path):
         await resolver.resolve(parse_references(["current"]), _event())
     assert "gen:last" not in disabled.value.message
     await tracker.close()
+
+
+@pytest.mark.asyncio
+async def test_message_references_use_context_store_and_session_scope(
+    monkeypatch,
+):
+    class _ContextImage:
+        def __init__(self, url):
+            self.url = url
+            self.file = None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "astrbot.api.message_components",
+        SimpleNamespace(Image=_ContextImage),
+    )
+    first_url = "https://example.test/first.png"
+    second_url = "https://example.test/second.png"
+    images = [_ContextImage(first_url), _ContextImage(second_url)]
+    message_obj = SimpleNamespace(
+        message_id="m1",
+        timestamp=1,
+        sender=SimpleNamespace(user_id="100", nickname="Alice"),
+        message=images,
+    )
+    event = SimpleNamespace(
+        unified_msg_origin="session:a",
+        message_obj=message_obj,
+        message_str="两张图片",
+        get_messages=lambda: list(images),
+        get_sender_id=lambda: "100",
+        get_self_id=lambda: "bot",
+    )
+    store = context_images.ContextImageStore()
+    store.record_event(event)
+    store.record_event(event)
+    assert len(store.list_recent("session:a")) == 1
+
+    calls = []
+
+    async def resolve_context_image(
+        event, *, image_data=None, message_id=None, index=1
+    ):
+        calls.append((image_data, message_id, index))
+        assert image_data is not None
+        return f"converted:{image_data['url']}"
+
+    resolver = ReferenceResolver(
+        image_handler=SimpleNamespace(resolve_context_image=resolve_context_image),
+        avatar_handler=None,
+        generation_tracker=SimpleNamespace(enabled=False),
+        settings=lambda: _settings(history_enabled=False),
+        context_image_store=store,
+    )
+    specs = parse_references(["msg:m1#2", "msg:last", "msg:last#2"])
+    assert [(spec.kind, spec.job_id, spec.index) for spec in specs] == [
+        ("message", "m1", 2),
+        ("message_last", None, 1),
+        ("message_last", None, 2),
+    ]
+
+    resolved = await resolver.resolve(specs, event)
+
+    assert resolved.message_images == [
+        f"converted:{second_url}",
+        f"converted:{first_url}",
+        f"converted:{second_url}",
+    ]
+    assert resolved.gallery_files == []
+    assert resolved.gallery_names == []
+    assert resolved.sources == [
+        {"token": "msg:m1#2", "kind": "message", "label": "聊天消息"},
+        {"token": "msg:last", "kind": "message", "label": "聊天消息"},
+        {"token": "msg:last#2", "kind": "message", "label": "聊天消息"},
+    ]
+    assert calls == [
+        ({"url": second_url}, "m1", 2),
+        ({"url": first_url}, "m1", 1),
+        ({"url": second_url}, "m1", 2),
+    ]
+
+    other_event = _event("session:b")
+    with pytest.raises(InternalReferenceError) as denied:
+        await resolver.resolve(parse_references(["msg:m1"]), other_event)
+    assert denied.value.code == "reference_access_denied"
+    with pytest.raises(
+        InternalReferenceError, match="本会话没有可引用的聊天图片"
+    ) as missing:
+        await resolver.resolve(parse_references(["msg:last"]), other_event)
+    assert missing.value.code == "reference_resolve_failed"
+    assert len(calls) == 3
+
+    later_image = _ContextImage("https://example.test/third.png")
+    later_message_obj = SimpleNamespace(**vars(message_obj))
+    later_message_obj.message_id = "m2"
+    later_message_obj.message = [later_image]
+    later_event = SimpleNamespace(**vars(event))
+    later_event.message_obj = later_message_obj
+    later_event.get_messages = lambda: [later_image]
+    store.record_event(later_event)
+
+    assert store.latest("session:a")["msg_id"] == "m2"
+    assert store.list_recent("session:a")[0]["msg_id"] == "m2"
 
 
 @pytest.mark.asyncio

@@ -45,6 +45,7 @@ from .tl.background_notify import (
 )
 from .tl.background_tasks import BackgroundTaskManager
 from .tl.commands import generation, quick, split, sticker
+from .tl.context_images import ContextImageStore
 from .tl.core.errors import (
     CoreError,
     QueueFullError,
@@ -103,6 +104,7 @@ class GeminiImageGenerationPlugin(Star):
 
     def __init__(self, context: Context, config: dict[str, Any]):
         super().__init__(context)
+        self.context_image_store = ContextImageStore()
         self.raw_config = config
         self.configuration_lock = asyncio.Lock()
         self.provider_runtime = ProviderRuntime(self._provider_jobs_busy)
@@ -652,6 +654,14 @@ class GeminiImageGenerationPlugin(Star):
         return service
 
     # ===== 事件处理 =====
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_context_image_message(self, event: AstrMessageEvent) -> None:
+        """被动记录当前消息中的图片元数据。"""
+        try:
+            self.context_image_store.record_event(event)
+        except Exception as e:
+            logger.debug(f"记录上下文图片元数据失败: {e}")
 
     @filter.on_astrbot_loaded()
     async def on_astrbot_loaded(self):
