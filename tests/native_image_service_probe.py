@@ -156,10 +156,14 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             framed = ImageOps.expand(sheet, border=12, fill="black")
             thick_frame = ImageOps.expand(sheet.crop((24, 24, 376, 376)), 24, "black")
 
+            def encode(image, fmt, **options):
+                buffer = BytesIO()
+                image.save(buffer, fmt, **options)
+                return buffer.getvalue()
+
             def split(text, image=sheet):
-                grid_png = BytesIO()
-                image.save(grid_png, "PNG")
-                images = [AstrImage.fromBytes(grid_png.getvalue())]
+                data = image if isinstance(image, bytes) else encode(image, "PNG")
+                images = [AstrImage.fromBytes(data)]
                 event, results = _invoke_command(
                     ctx, PLUGIN, "split_image_command", text, images
                 )
@@ -205,6 +209,13 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                     16,
                     top_left=(255, 210, 90) if image is artwork else white,
                 )
+
+            for fmt in ("JPEG", "PNG", "WEBP", "GIF"):
+                event, results = split("切图 2 2", encode(sheet, fmt))
+                progress, _ = [result async for result in results]
+                assert "2x2" in progress.get_plain_text()
+                event.send.assert_awaited_once()
+                assert len(event.send.await_args.args[0].chain) == 4
 
             # 宿主会把首个纯数字参数转成整数，需从完整命令还原列数和行数。
             for text, cols, rows, expected_groups in (
@@ -306,6 +317,38 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 warning, original = [result async for result in sent]
                 assert "保留原图" in warning.get_plain_text()
                 assert original.chain[0].path == str(source)
+
+                for fmt in ("GIF", "PNG", "WEBP"):
+                    animated = encode(
+                        sheet, fmt, save_all=True, append_images=[artwork]
+                    )
+                    event, results = split("切图", animated)
+                    (error,) = [result async for result in results]
+                    assert "不支持切分动图" in error.get_plain_text()
+                    source.write_bytes(animated)
+                    sent = sticker._split_and_send(plugin, event, str(source), 0.1)
+                    warning, original = [result async for result in sent]
+                    assert "保留原图" in warning.get_plain_text()
+                    assert Path(original.chain[0].path).read_bytes() == animated
+                    event.send.assert_not_awaited()
+
+                event, results = split("切图 2 2", encode(sheet, "BMP"))
+                (error,) = [result async for result in results]
+                assert "不支持 BMP 格式" in error.get_plain_text()
+                event.send.assert_not_awaited()
+
+                for data, reason in (
+                    (b"not an image", "未知图片格式"),
+                    (encode(sheet, "PNG")[:24], "未能识别图片内容"),
+                ):
+                    event, results = split("切图 吸附", data)
+                    (error,) = [result async for result in results]
+                    assert reason in error.get_plain_text()
+                    source.write_bytes(data)
+                    sent = sticker._split_and_send(plugin, event, str(source), 0.1)
+                    (warning,) = [result async for result in sent]
+                    assert reason in warning.get_plain_text()
+                    event.send.assert_not_awaited()
                 vision.assert_not_awaited()
 
                 event, results = split("切图 3 2", large)

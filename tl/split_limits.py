@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import struct
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
@@ -11,6 +12,7 @@ from astrbot.api import logger
 from PIL import Image
 
 from .core.errors import redact_text
+from .reference_image import detect_reference_image_mime
 
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
 MAX_AUTO_PIXELS = 2048 * 2048
@@ -18,10 +20,20 @@ MAX_AUTO_EDGE = 4096
 MAX_MANUAL_PIXELS = 4096 * 4096
 MAX_MANUAL_SLICES = 25
 MAX_AUTO_SLICES = 36
+_ANIMATED_IMAGE = "不支持切分动图，请发送静态图片。"
 
 
 class SplitLimitError(ValueError):
     """拒绝继续取图或切分，禁止改用其他算法重试。"""
+
+
+class InvalidSplitImage(SplitLimitError):
+    """源文件无法识别，不能作为图片回发。"""
+
+    def __init__(
+        self, message: str = "未能识别图片内容，文件可能已损坏或不完整，请重新发送。"
+    ):
+        super().__init__(message)
 
 
 _slot = asyncio.Lock()
@@ -79,19 +91,86 @@ def check_slice_count(count: int, *, manual: bool = False) -> None:
         raise SplitLimitError("自动切图最多 36 张，请调整网格大小。")
 
 
+def _source_format(data: bytes) -> str | None:
+    """按文件内容判定切图格式，不信任扩展名和消息声明的 MIME。"""
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "GIF"
+    if data.startswith(b"BM"):
+        return "BMP"
+    if data.startswith((b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")):
+        return "TIFF"
+    mime = detect_reference_image_mime(data)
+    return mime.removeprefix("image/").upper() if mime else None
+
+
+def _check_webp_header(data: bytes, *, manual: bool) -> None:
+    """在 Pillow 创建 WebP 解码器并分配画布前检查动画标记和尺寸。"""
+    chunk = data[12:16]
+    if chunk == b"VP8X" and len(data) >= 30:
+        if data[20] & 0x02:
+            raise SplitLimitError(_ANIMATED_IMAGE)
+        width = int.from_bytes(data[24:27], "little") + 1
+        height = int.from_bytes(data[27:30], "little") + 1
+    elif chunk == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+        bits = int.from_bytes(data[21:25], "little")
+        width = (bits & 0x3FFF) + 1
+        height = ((bits >> 14) & 0x3FFF) + 1
+    elif chunk == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+        width = int.from_bytes(data[26:28], "little") & 0x3FFF
+        height = int.from_bytes(data[28:30], "little") & 0x3FFF
+    else:
+        raise InvalidSplitImage()
+    check_dimensions(width, height, manual=manual)
+
+
 def check_header(data: bytes, *, manual: bool, partial: bool = False) -> None:
-    """只读文件头，远程前缀不完整时等收齐后再判定。"""
+    """先检查静态格式和尺寸，远程前缀不完整时等收齐后再判定。"""
     check_bytes(len(data))
-    try:
-        with Image.open(BytesIO(data)) as image:
-            width, height = image.size
-    except Image.DecompressionBombError as exc:
-        raise SplitLimitError("图片像素过多，请缩小图片后重试。") from exc
-    except (OSError, ValueError, SyntaxError) as exc:
+    if partial and len(data) < 30:
+        return
+    if not data:
+        raise InvalidSplitImage()
+    image_format = _source_format(data)
+    if not image_format:
+        raise InvalidSplitImage(
+            "未知图片格式，请发送 JPEG、PNG、WebP 或单帧 GIF 图片。"
+        )
+    if image_format not in {"JPEG", "PNG", "WEBP", "GIF"}:
+        raise SplitLimitError(f"切图不支持 {image_format} 格式，请转换为 JPEG 或 PNG。")
+    if image_format == "WEBP":
+        _check_webp_header(data, manual=manual)
         if partial:
             return
-        raise SplitLimitError("无法确定图片尺寸，已停止切图。") from exc
-    check_dimensions(width, height, manual=manual)
+
+    try:
+        with Image.open(BytesIO(data), formats=(image_format,)) as image:
+            check_dimensions(*image.size, manual=manual)
+            if getattr(image, "is_animated", False):
+                raise SplitLimitError(_ANIMATED_IMAGE)
+            if image.format != image_format:
+                raise InvalidSplitImage()
+            if not partial:
+                # Pillow 的 verify 不检查 JPEG 和 GIF 的结束标记。
+                if image_format == "JPEG" and b"\xff\xd9" not in data:
+                    raise InvalidSplitImage()
+                if image_format == "GIF" and b"\x00;" not in data:
+                    raise InvalidSplitImage()
+                image.verify()
+    except SplitLimitError:
+        raise
+    except Image.DecompressionBombError as exc:
+        raise SplitLimitError("图片像素过多，请缩小图片后重试。") from exc
+    except (
+        OSError,
+        ValueError,
+        SyntaxError,
+        EOFError,
+        IndexError,
+        struct.error,
+    ) as exc:
+        if partial:
+            return
+        raise InvalidSplitImage() from exc
 
 
 def read_split_image(path: str, *, manual: bool = False) -> bytes:

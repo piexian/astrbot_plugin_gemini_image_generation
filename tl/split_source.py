@@ -17,6 +17,7 @@ from .file_uri import file_uri_to_path
 from .reference_image import build_reference_image_headers, is_qq_image_host
 from .split_limits import (
     MAX_SOURCE_BYTES,
+    InvalidSplitImage,
     SplitLimitError,
     check_bytes,
     check_header,
@@ -44,12 +45,16 @@ def _resolve_local(source: str, manual: bool) -> str:
     if source.startswith("data:image/"):
         delimiter = source.find(";base64,")
         if delimiter == -1:
-            raise SplitLimitError("图片数据格式错误，已停止切图。")
+            raise InvalidSplitImage()
         offset = delimiter + len(";base64,")
     padding = 2 if source.endswith("==") else int(source.endswith("="))
     check_bytes((len(source) - offset) * 3 // 4 - padding)
     payload = source[offset:]
-    return _save_source(base64.b64decode(payload, validate=True), manual)
+    try:
+        data = base64.b64decode(payload, validate=True)
+    except ValueError as exc:
+        raise InvalidSplitImage() from exc
+    return _save_source(data, manual)
 
 
 async def _fetch_source(url: str, api_client, manual: bool) -> bytes:
