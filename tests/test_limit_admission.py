@@ -24,8 +24,7 @@ from tl.background_notify import (
     wait_foreground_job,
 )
 from tl.background_tasks import BackgroundTaskManager
-from tl.commands import generation, quick
-from tl.commands.routing import command_prompt, parse_generation_route
+from tl.commands import generation, quick, sticker
 from tl.core.errors import (
     CoreError,
     QueueFullError,
@@ -43,7 +42,6 @@ from tl.generation_tracker import (
 from tl.image_generator import ImageGenerator
 from tl.llm_tools import GeminiImageBatchTool, GeminiImageGenerationTool
 from tl.plugin_config import max_configured_reference_images
-from tl.prompt_templates import render_template
 from tl.provider_capabilities import select_candidates
 from tl.rate_limiter import RateLimiter
 from tl.reference_image import REFERENCE_IMAGE_CACHE_DIR
@@ -456,8 +454,7 @@ def _command_class():
         "aclosing": aclosing,
         "generation": generation,
         "quick": quick,
-        "command_prompt": command_prompt,
-        "render_template": render_template,
+        "sticker": sticker,
         "asyncio": asyncio,
         "time": time,
         "logger": logger,
@@ -468,7 +465,6 @@ def _command_class():
         "ServiceClosedError": ServiceClosedError,
         "format_error_message": format_error_message,
         "select_candidates": select_candidates,
-        "parse_generation_route": parse_generation_route,
         "max_configured_reference_images": max_configured_reference_images,
         "requester_from_event": lambda event: {},
         "JobState": JobState,
