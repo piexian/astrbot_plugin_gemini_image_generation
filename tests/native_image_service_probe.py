@@ -211,8 +211,15 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                     top_left=(255, 210, 90) if image is artwork else white,
                 )
 
-            for fmt in ("JPEG", "PNG", "WEBP", "GIF"):
-                data = encode(sheet, fmt)
+            for fmt, suffix in (
+                ("JPEG", b""),
+                ("JPEG", b"extra metadata"),
+                ("PNG", b""),
+                ("WEBP", b""),
+                ("GIF", b""),
+                ("GIF", b"\x00" * 8),
+            ):
+                data = encode(sheet, fmt) + suffix
                 event, results = split("切图 2 2", data)
                 progress, _ = [result async for result in results]
                 assert "2x2" in progress.get_plain_text()

@@ -125,6 +125,22 @@ def _check_webp_header(data: bytes, *, manual: bool) -> None:
     check_dimensions(width, height, manual=manual)
 
 
+def _check_gif_trailer(data: bytes, offset: int) -> None:
+    """从首帧压缩数据开始按子块长度查找 GIF 结束标记，忽略标记后的附加数据。"""
+    while offset < len(data):
+        size = data[offset]
+        offset += 1 + size
+        if size:
+            continue
+        if data.startswith(b";", offset):
+            return
+        if not data.startswith(b"!", offset):
+            break
+        # 图像和结束标记之间还可包含注释等扩展块。
+        offset += 2
+    raise InvalidSplitImage()
+
+
 def check_header(data: bytes, *, manual: bool, partial: bool = False) -> None:
     """先检查静态格式和尺寸，远程前缀不完整时等收齐后再判定。"""
     check_bytes(len(data))
@@ -151,12 +167,14 @@ def check_header(data: bytes, *, manual: bool, partial: bool = False) -> None:
                 raise SplitLimitError(_ANIMATED_IMAGE)
             if image.format != image_format:
                 raise InvalidSplitImage()
-            if not partial:
-                # Pillow 的 verify 不检查 JPEG 和 GIF 的结束标记。
-                if image_format == "JPEG" and not data.endswith(b"\xff\xd9"):
-                    raise InvalidSplitImage()
-                if image_format == "GIF" and not data.endswith(b"\x00;"):
-                    raise InvalidSplitImage()
+            if partial:
+                return
+            if image_format == "GIF":
+                _check_gif_trailer(data, image.tile[0][2])
+            elif image_format == "JPEG" and not data.endswith(b"\xff\xd9"):
+                # 附加数据可能跟在结束标记后，由解码器区分完整图像和截断的扫描流。
+                image.load()
+            else:
                 image.verify()
     except SplitLimitError:
         raise
