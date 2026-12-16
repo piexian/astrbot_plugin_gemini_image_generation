@@ -17,6 +17,7 @@ from .file_uri import file_uri_to_path
 from .reference_image import build_reference_image_headers, is_qq_image_host
 from .split_limits import (
     MAX_SOURCE_BYTES,
+    InvalidSplitImage,
     SplitLimitError,
     check_bytes,
     check_header,
@@ -44,12 +45,16 @@ def _resolve_local(source: str, manual: bool) -> str:
     if source.startswith("data:image/"):
         delimiter = source.find(";base64,")
         if delimiter == -1:
-            raise SplitLimitError("图片数据格式错误，已停止切图。")
+            raise InvalidSplitImage()
         offset = delimiter + len(";base64,")
     padding = 2 if source.endswith("==") else int(source.endswith("="))
     check_bytes((len(source) - offset) * 3 // 4 - padding)
     payload = source[offset:]
-    return _save_source(base64.b64decode(payload, validate=True), manual)
+    try:
+        data = base64.b64decode(payload, validate=True)
+    except ValueError as exc:
+        raise InvalidSplitImage() from exc
+    return _save_source(data, manual)
 
 
 async def _fetch_source(url: str, api_client, manual: bool) -> bytes:
@@ -60,13 +65,17 @@ async def _fetch_source(url: str, api_client, manual: bool) -> bytes:
     if not qq and api_client is not None:
         session = await api_client._get_session()
         proxy = api_client._http_proxy
+    headers = build_reference_image_headers(host, for_qq=qq)
+    headers["Accept"] = (
+        "image/png,image/jpeg,image/webp,image/gif,image/*;q=0.8,*/*;q=0.5"
+    )
     fetcher = RemoteFetchService(max_body_bytes=MAX_SOURCE_BYTES)
     try:
         return await fetcher.fetch(
             url,
             session=session,
             proxy=proxy,
-            headers=build_reference_image_headers(host, for_qq=qq),
+            headers=headers,
             deadline_at=datetime.now(timezone.utc) + timedelta(seconds=30),
             probe=partial(check_header, manual=manual, partial=True),
         )

@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import shutil
+import zlib
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path
@@ -156,10 +157,14 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             framed = ImageOps.expand(sheet, border=12, fill="black")
             thick_frame = ImageOps.expand(sheet.crop((24, 24, 376, 376)), 24, "black")
 
+            def encode(image, fmt, **options):
+                buffer = BytesIO()
+                image.save(buffer, fmt, **options)
+                return buffer.getvalue()
+
             def split(text, image=sheet):
-                grid_png = BytesIO()
-                image.save(grid_png, "PNG")
-                images = [AstrImage.fromBytes(grid_png.getvalue())]
+                data = image if isinstance(image, bytes) else encode(image, "PNG")
+                images = [AstrImage.fromBytes(data)]
                 event, results = _invoke_command(
                     ctx, PLUGIN, "split_image_command", text, images
                 )
@@ -205,6 +210,31 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                     16,
                     top_left=(255, 210, 90) if image is artwork else white,
                 )
+
+            for fmt, suffix in (
+                ("JPEG", b""),
+                ("JPEG", b"extra metadata"),
+                ("PNG", b""),
+                ("WEBP", b""),
+                ("GIF", b""),
+                ("GIF", b"\x00" * 8),
+            ):
+                data = encode(sheet, fmt) + suffix
+                event, results = split("切图 2 2", data)
+                progress, _ = [result async for result in results]
+                assert "2x2" in progress.get_plain_text()
+                event.send.assert_awaited_once()
+                tiles = event.send.await_args.args[0].chain
+                assert len(tiles) == 4
+                with Image.open(BytesIO(data)) as original:
+                    rgb = original.convert("RGB")
+                for index, tile in enumerate(tiles):
+                    x, y = index % 2 * 200, index // 2 * 200
+                    expected = rgb.getpixel((x + 50, y + 50))
+                    with Image.open(tile.path) as piece:
+                        assert piece.size == (200, 200)
+                        actual = piece.convert("RGB").getpixel((50, 50))
+                        assert actual == pytest.approx(expected, abs=2)
 
             # 宿主会把首个纯数字参数转成整数，需从完整命令还原列数和行数。
             for text, cols, rows, expected_groups in (
@@ -306,6 +336,62 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 warning, original = [result async for result in sent]
                 assert "保留原图" in warning.get_plain_text()
                 assert original.chain[0].path == str(source)
+
+                for fmt, reason in (
+                    ("GIF", "不支持切分动图"),
+                    ("PNG", "不支持切分动图"),
+                    ("WEBP", "不支持切分动图"),
+                    ("AVIF", "不支持 AVIF 格式"),
+                ):
+                    animated = encode(
+                        sheet, fmt, save_all=True, append_images=[artwork]
+                    )
+                    event, results = split("切图", animated)
+                    (error,) = [result async for result in results]
+                    assert reason in error.get_plain_text()
+                    source.write_bytes(animated)
+                    sent = sticker._split_and_send(plugin, event, str(source), 0.1)
+                    warning, original = [result async for result in sent]
+                    assert "保留原图" in warning.get_plain_text()
+                    assert Path(original.chain[0].path).read_bytes() == animated
+                    event.send.assert_not_awaited()
+
+                event, results = split("切图 2 2", encode(sheet, "BMP"))
+                (error,) = [result async for result in results]
+                assert "不支持 BMP 格式" in error.get_plain_text()
+                event.send.assert_not_awaited()
+
+                event, results = split("切图", encode(sheet, "AVIF"))
+                (error,) = [result async for result in results]
+                assert "不支持 AVIF 格式" in error.get_plain_text()
+                event.send.assert_not_awaited()
+
+                # 保留有效的 PNG 块校验和，只破坏像素数据的压缩流。
+                broken = bytearray(encode(sheet, "PNG"))
+                start = broken.index(b"IDAT")
+                end = start + 4 + int.from_bytes(broken[start - 4 : start], "big")
+                broken[start + 4] = 0
+                broken[end : end + 4] = zlib.crc32(broken[start:end]).to_bytes(4, "big")
+                for data, reason in (
+                    (b"not an image", "未知图片格式"),
+                    (encode(sheet, "PNG")[:24], "未能识别图片内容"),
+                    (bytes(broken), "未能识别图片内容"),
+                    (
+                        encode(sheet, "JPEG", comment=b"\xff\xd9")[:-2],
+                        "未能识别图片内容",
+                    ),
+                    (encode(sheet, "GIF", comment=b"\x00;")[:-2], "未能识别图片内容"),
+                ):
+                    for command in ("切图", "切图 吸附"):
+                        event, results = split(command, data)
+                        outputs = [result async for result in results]
+                        assert reason in outputs[-1].get_plain_text()
+                        event.send.assert_not_awaited()
+                    source.write_bytes(data)
+                    sent = sticker._split_and_send(plugin, event, str(source), 0.1)
+                    (warning,) = [result async for result in sent]
+                    assert reason in warning.get_plain_text()
+                    event.send.assert_not_awaited()
                 vision.assert_not_awaited()
 
                 event, results = split("切图 3 2", large)

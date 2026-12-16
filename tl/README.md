@@ -465,7 +465,7 @@ DashScope（阿里云百炼）provider，接入原生 multimodal-generation 同�
 
 `split_image()` 每次使用独立的切片目录。有效的外部裁剪框优先，其次按手动行列等分。自动切图先检查预裁剪是否会破坏原图的实线网格，再尝试显式网格、实线网格、密集表情图和视觉模型识别的行列，最后回退到自适应切分与智能网格。
 
-`split_limits.py` 统一限制源图字节数、尺寸、切片数和并发。超限抛出 `SplitLimitError`，不改用其他算法重试。具体限制见[切图指令](../docs/usage.md#切图指令)。
+`split_limits.py` 在视觉识别和切图前检查源图格式、动画标记和尺寸，并限制字节数、切片数和并发。`SplitLimitError` 阻止切换算法重试；子类 `InvalidSplitImage` 表示源文件无法识别，表情包不回发该文件。具体限制见[切图指令](../docs/usage.md#切图指令)。
 
 ### `sticker_cutter.py`
 

@@ -8,6 +8,7 @@ import numpy as np
 from astrbot.api import logger
 
 from .split_limits import (
+    InvalidSplitImage,
     SplitLimitError,
     check_dimensions,
     check_slice_count,
@@ -1243,9 +1244,12 @@ def _detect_dashed_grid_boxes(
 
 def _decode_source(image_path: str, *, manual: bool = False) -> np.ndarray:
     data = read_split_image(image_path, manual=manual)
-    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    try:
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    except cv2.error as exc:
+        raise InvalidSplitImage() from exc
     if image is None:
-        raise SplitLimitError("图片无法解码，请更换图片。")
+        raise InvalidSplitImage()
     check_dimensions(image.shape[1], image.shape[0], manual=manual)
     return image
 

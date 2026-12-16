@@ -14,7 +14,12 @@ from ..background_notify import ForegroundStopped, _event_stopped, cancel_unsett
 from ..core.errors import redact_text
 from ..format_error import format_error_message
 from ..prompt_templates import render_template
-from ..split_limits import SplitLimitError, run_split_worker, split_slot
+from ..split_limits import (
+    InvalidSplitImage,
+    SplitLimitError,
+    run_split_worker,
+    split_slot,
+)
 from ..split_source import resolve_split_source_to_path
 from .generation import no_reference_message
 from .quick import quick_dimensions, quick_template
@@ -187,6 +192,9 @@ async def _split_and_send(
         ):
             async for result in results:
                 yield result
+    except InvalidSplitImage as exc:
+        if not _event_stopped(event):
+            yield event.plain_result(str(exc))
     except SplitLimitError as exc:
         if not _event_stopped(event):
             yield event.plain_result(f"{exc} 已跳过切图，保留原图。")
