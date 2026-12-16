@@ -204,9 +204,18 @@ async def test_current_reads_event_images_without_cache(tmp_path):
     resolved = await resolver.resolve(parse_references(["current"]), _event())
     assert resolved.message_images == ["one", "two"]
     assert images.calls == [False]
-    with pytest.raises(InternalReferenceError, match="当前消息没有图片"):
+    with pytest.raises(InternalReferenceError, match="当前消息没有图片") as caught:
         images.images = []
         await resolver.resolve(parse_references(["current"]), _event())
+    assert all(
+        text in caught.value.message
+        for text in (
+            "当前消息没有图片",
+            "gen:last",
+            "gemini_image_lookup",
+            "重新发送图片",
+        )
+    )
     await tracker.close()
 
 

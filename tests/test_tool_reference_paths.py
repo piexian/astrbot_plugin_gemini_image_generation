@@ -409,11 +409,23 @@ def test_tool_base_properties_has_references():
             sys.modules["mcp"] = mcp_module
             sys.modules["mcp.types"] = mcp_module.types
 
-    from tl.llm_tools import _build_tool_base_properties
+    from tl.llm_tools import _build_tool_base_properties, _build_tool_description
 
     props = _build_tool_base_properties()
     assert "references" in props
     assert props["references"]["type"] == "array"
+    guidance = props["references"]["description"] + _build_tool_description(None)
+    assert all(
+        text in guidance
+        for text in (
+            "当前消息和被引用消息里的图片",
+            "不读取聊天历史",
+            "确实包含图片",
+            "不要传 current",
+            "gen:last",
+            "kind=history",
+        )
+    )
 
 
 # ---------- GeminiImageGenerationTool.call 集成 ----------

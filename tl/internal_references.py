@@ -140,7 +140,12 @@ class ReferenceResolver:
             _fail(
                 spec.token,
                 "reference_resolve_failed",
-                _item(spec.token, "当前消息没有图片"),
+                _item(
+                    spec.token,
+                    "当前消息没有图片；若要修改上一张生成图，可改用 gen:last，"
+                    "或用 gemini_image_lookup 的 history 查询 gen: 标识；"
+                    "否则请用户重新发送图片或引用带图消息",
+                ),
             )
         resolved.message_images.extend(images)
         resolved.sources.append(
