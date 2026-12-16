@@ -49,6 +49,7 @@ from .tl.background_notify import (
 )
 from .tl.background_tasks import BackgroundTaskManager
 from .tl.commands import generation, quick, sticker
+from .tl.commands.routing import command_prompt
 from .tl.core.errors import (
     CoreError,
     QueueFullError,
@@ -1076,7 +1077,10 @@ class GeminiImageGenerationPlugin(Star):
         manual_cols: int | None = None
         manual_rows: int | None = None
         use_sticker_cutter = False
-        grid_text = grid or ""
+        # 宿主只传首个参数，还会把纯数字转成整数，需从消息正文还原完整网格。
+        grid_text = command_prompt(
+            event.message_str, str(grid) if grid is not None else "", "切图"
+        )
 
         if not grid_text:
             try:
@@ -1095,7 +1099,7 @@ class GeminiImageGenerationPlugin(Star):
             cmd_pos = cleaned.find("切图")
             if cmd_pos != -1:
                 cleaned = cleaned[cmd_pos + len("切图") :]
-            cleaned = re.sub(r"\\[CQ:[^\\]]+\\]", " ", cleaned)
+            cleaned = re.sub(r"\[CQ:[^\]]+\]", " ", cleaned)
             cleaned = cleaned.replace("[图片]", " ")
             cleaned = re.sub(r"\s+", " ", cleaned).strip()
             m = re.match(r"^(\d{1,2})\s*[xX*]\s*(\d{1,2})", cleaned)

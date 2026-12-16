@@ -1,4 +1,4 @@
-"""在隔离的 AstrBot 4.30.4 上安装发布包并验证跨插件调用。"""
+"""在隔离的 AstrBot 4.30.4 上安装发布包并验证切图命令和跨插件调用。"""
 
 import asyncio
 import base64
@@ -19,7 +19,7 @@ CONSUMER = "image_service_consumer"
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / CONSUMER
 
 
-async def _command_result(ctx, text):
+def _invoke_command(ctx, plugin_name, name, text, components):
     from astrbot.api.event import AstrMessageEvent
     from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
     from astrbot.core.platform.message_type import MessageType
@@ -27,22 +27,26 @@ async def _command_result(ctx, text):
     from astrbot.core.star.filter.command import CommandFilter
     from astrbot.core.star.star_manager import star_handlers_registry
 
-    consumer = ctx.get_registered_star(CONSUMER)
-    handlers = star_handlers_registry.get_handlers_by_module_name(consumer.module_path)
-    handler = next(item for item in handlers if item.handler_name == "draw")
+    plugin = ctx.get_registered_star(plugin_name)
+    handlers = star_handlers_registry.get_handlers_by_module_name(plugin.module_path)
+    handler = next(item for item in handlers if item.handler_name == name)
     command = next(f for f in handler.event_filters if isinstance(f, CommandFilter))
     message = AstrBotMessage()
     message.type = MessageType.FRIEND_MESSAGE
     message.sender = MessageMember(user_id="tester", nickname="tester")
-    message.message = []
+    message.self_id = "bot"
+    message.message = components
     event = AstrMessageEvent(
         text, message, PlatformMetadata("probe", "probe", "probe"), "test"
     )
     event.is_at_or_wake_command = True
     assert command.filter(event, ctx.get_config())
-    return (
-        await anext(handler.handler(event, **event.get_extra("parsed_params")))
-    ).get_plain_text()
+    return handler.handler(event, **event.get_extra("parsed_params"))
+
+
+async def _command_result(ctx, text):
+    results = _invoke_command(ctx, CONSUMER, "draw", text, [])
+    return (await anext(results)).get_plain_text()
 
 
 async def _callback_record(service, task_id):
@@ -64,6 +68,8 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
     monkeypatch.setenv("ASTRBOT_DISABLE_METRICS", "1")
     monkeypatch.setenv("HOME", str(tmp_path))
 
+    from astrbot.api.message_components import Image as AstrImage
+    from astrbot.api.message_components import Node
     from astrbot.api.star import ServiceUnavailableError
     from astrbot.core import astrbot_config, db_helper
     from astrbot.core.config.default import VERSION
@@ -129,6 +135,25 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             assert (await service.capabilities())["candidates"][0][
                 "model"
             ] == "gpt-image-1"
+
+            # 宿主会把首个纯数字参数转成整数，需从完整命令还原列数和行数。
+            for text in (
+                "切图 3 2",
+                "切图 32",
+                "切图 3x2",
+                "切图 [CQ:image,file=a] 3x2",
+            ):
+                images = [AstrImage.fromBytes(png.getvalue())]
+                results = _invoke_command(
+                    ctx, PLUGIN, "split_image_command", text, images
+                )
+                progress, _, forwarded = [result async for result in results]
+                assert "3x2" in progress.get_plain_text()
+                (node,) = forwarded.chain
+                assert isinstance(node, Node)
+                slices = [item for item in node.content if isinstance(item, AstrImage)]
+                assert len(slices) == 6
+                assert all(Path(item.path).is_file() for item in slices)
 
             shutil.copytree(FIXTURE, Path(manager.plugin_store_path) / CONSUMER)
             assert await manager.load(specified_dir_name=CONSUMER) == (True, None)
