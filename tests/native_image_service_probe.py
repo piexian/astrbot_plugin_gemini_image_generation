@@ -211,6 +211,73 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                     top_left=(255, 210, 90) if image is artwork else white,
                 )
 
+            dashed = Image.new("RGB", (800, 800), "white")
+            for i, color in enumerate(colors):
+                x, y = 200 * (i % 4) + 100, 200 * (i // 4) + 100
+                dashed.paste(color, (x - 24, y - 24, x + 24, y + 24))
+            for edge in (200, 400, 600):
+                for start in range(0, 800, 40):
+                    stop = min(start + 20, 800)
+                    dashed.paste("black", (edge - 2, start, edge + 2, stop))
+                    dashed.paste("black", (start, edge - 2, stop, edge + 2))
+            dashed = ImageOps.expand(dashed, border=24, fill="black")
+            dashed_source = tmp_path / "dashed-grid.png"
+            dashed.save(dashed_source)
+            image_splitter = import_module("tl.image_splitter")
+            dashed_files = image_splitter.split_image(
+                str(dashed_source),
+                output_dir=str(tmp_path / "dashed-grid-output"),
+            )
+            assert len(dashed_files) == 16
+            for index, file_path in enumerate(dashed_files):
+                with Image.open(file_path) as tile:
+                    rgb = tile.convert("RGB")
+                    center = rgb.width // 2, rgb.height // 2
+                    assert rgb.getpixel(center) == colors[index]
+                    if index == 0:
+                        corners = (
+                            (0, 0),
+                            (rgb.width - 1, 0),
+                            (0, rgb.height - 1),
+                            (rgb.width - 1, rgb.height - 1),
+                        )
+                        assert all(rgb.getpixel(point) == white for point in corners)
+                        assert all(
+                            rgb.getpixel((x, 0)) == white for x in range(rgb.width)
+                        )
+                        assert all(
+                            rgb.getpixel((0, y)) == white for y in range(rgb.height)
+                        )
+
+            noise = Image.new("RGB", (960, 720), (16, 20, 28))
+            for index in range(320):
+                x = (index * 173 + index * index * 29 + 41) % 956
+                y = (index * 251 + index * index * 13 + 17) % 716
+                size = 2 + (index * 7) % 7
+                color = (
+                    72 + (index * 47) % 184,
+                    64 + (index * 67) % 192,
+                    80 + (index * 83) % 176,
+                )
+                noise.paste(
+                    color,
+                    (x, y, min(x + size, 960), min(y + size, 720)),
+                )
+            noise_counts = []
+            for name, image in (
+                ("plain", noise),
+                ("framed", ImageOps.expand(noise, border=24, fill="black")),
+            ):
+                noise_source = tmp_path / f"{name}-noise.png"
+                image.save(noise_source)
+                noise_files = image_splitter.split_image(
+                    str(noise_source),
+                    output_dir=str(tmp_path / f"{name}-noise-output"),
+                )
+                noise_counts.append(len(noise_files))
+            assert noise_counts[0] == noise_counts[1]
+            assert noise_counts[0] != 16
+
             for fmt, suffix in (
                 ("JPEG", b""),
                 ("JPEG", b"extra metadata"),
