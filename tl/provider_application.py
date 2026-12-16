@@ -1,4 +1,4 @@
-"""在生成空闲窗口准备、应用或回滚供应商运行时。"""
+"""装配供应商客户端，并在生成空闲时应用或回滚配置。"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from .core.errors import redact_text
 from .plugin_config import ConfigLoader
 from .provider_capabilities import candidate_capability
 from .provider_metadata import get_provider_spec, iter_provider_specs
-from .tl_api import get_api_client
+from .tl_api import GeminiAPIClient, get_api_client
 from .web_studio_service import StudioServiceError
 
 _PROVIDER_FIELDS = (
@@ -58,6 +58,65 @@ class PreparedProviderRuntime:
 class ProviderApplication:
     def __init__(self, plugin):
         self.plugin = plugin
+
+    def _configure_client(self, *, hot_reload: bool) -> GeminiAPIClient:
+        """将配置加载器校验过的候选、密钥和代理绑定到客户端。"""
+        plugin = self.plugin
+        cfg = plugin.cfg
+        candidates = cfg.provider_candidates
+        keys = [key for candidate in candidates for key in candidate.api_keys]
+        client = plugin.api_client if hot_reload else None
+        if client is None:
+            client = get_api_client(keys)
+        plugin.api_client = client
+        client.provider_runtime = plugin.provider_runtime
+        client.generation_scheduler = getattr(plugin, "generation_scheduler", None)
+        client.api_keys = keys
+
+        if hot_reload:
+            # 热更新只在空闲窗口执行，此时才能重置轮换进度和并发控制。
+            client.current_key_index = 0
+            client._candidate_key_indices = {}
+            client._candidate_semaphores = {}
+        client.set_provider_candidates(candidates, cfg.provider_candidates_all)
+        client.set_key_manager(plugin.key_manager)
+        client.proxy = (
+            cfg.proxy
+            or os.getenv("HTTPS_PROXY")
+            or os.getenv("https_proxy")
+            or os.getenv("HTTP_PROXY")
+            or os.getenv("http_proxy")
+        )
+        client._default_proxy = client.proxy
+        return client
+
+    def load_from_config(self, *, quiet: bool = False) -> None:
+        """启动或按需加载客户端，无可用候选时保留原状态。"""
+        if not quiet:
+            logger.debug("尝试读取插件 API 配置")
+        candidates = self.plugin.cfg.provider_candidates
+        if not candidates:
+            if not quiet:
+                for error in self.plugin.cfg.provider_config_errors:
+                    logger.error(f"供应商配置错误: {redact_text(str(error))[:240]}")
+                logger.error(
+                    "未找到任何可用供应商配置，请在 provider_settings.provider_overrides 中填写供应商名称、模型和 api_keys"
+                )
+            return
+
+        client = self._configure_client(hot_reload=False)
+        client.invalidate_session()
+        self.plugin._update_modules_api_client()
+        logger.info("✓ API 客户端已初始化")
+        logger.info(
+            "  - 候选供应商: %s",
+            ", ".join(
+                f"{candidate.id}({candidate.api_type})" for candidate in candidates
+            ),
+        )
+        logger.info(f"  - 密钥数量: {len(client.api_keys)}")
+        if client.proxy:
+            logger.info("  - 代理已启用")
 
     async def prepare(self, settings: dict[str, Any]) -> PreparedProviderRuntime:
         from .llm_tools import _build_tool_description, _build_tool_parameters
@@ -182,32 +241,7 @@ class ProviderApplication:
             setattr(plugin.cfg, name, value)
         plugin.key_manager = prepared.keys
         plugin.key_manager.config = plugin.cfg
-        keys = [
-            key
-            for candidate in plugin.cfg.provider_candidates
-            for key in candidate.api_keys
-        ]
-        client = plugin.api_client or get_api_client(keys)
-        plugin.api_client = client
-        client.provider_runtime = plugin.provider_runtime
-        client.generation_scheduler = getattr(plugin, "generation_scheduler", None)
-        client.api_keys = keys
-        client.current_key_index = 0
-        client._candidate_key_indices = {}
-        client._candidate_semaphores = {}
-        client.set_provider_candidates(
-            plugin.cfg.provider_candidates,
-            getattr(plugin.cfg, "provider_candidates_all", None),
-        )
-        client.set_key_manager(plugin.key_manager)
-        client.proxy = (
-            plugin.cfg.proxy
-            or os.getenv("HTTPS_PROXY")
-            or os.getenv("https_proxy")
-            or os.getenv("HTTP_PROXY")
-            or os.getenv("http_proxy")
-        )
-        client._default_proxy = client.proxy
+        client = self._configure_client(hot_reload=True)
         self._bind(prepared.tool)
         logger.debug(
             f"[供应商] 运行时已应用: 候选数={len(plugin.cfg.provider_candidates)}, "
