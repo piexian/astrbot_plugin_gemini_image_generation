@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import time
 from contextlib import aclosing
 from pathlib import Path
@@ -18,8 +17,6 @@ from typing import Any
 import yaml
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.api.message_components import Image as AstrImage
-from astrbot.api.message_components import Node, Plain
 from astrbot.api.star import Context, Star
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
@@ -37,8 +34,6 @@ from .tl import (
     get_template_path,
     render_local_pillow,
     render_text,
-    resolve_split_source_to_path,
-    split_image,
 )
 from .tl.api_types import ApiRequestConfig
 from .tl.background_notify import (
@@ -48,7 +43,7 @@ from .tl.background_notify import (
     wait_foreground_job,
 )
 from .tl.background_tasks import BackgroundTaskManager
-from .tl.commands import generation, quick, sticker
+from .tl.commands import generation, quick, split, sticker
 from .tl.core.errors import (
     CoreError,
     QueueFullError,
@@ -789,7 +784,8 @@ class GeminiImageGenerationPlugin(Star):
                 else:
                     # 自动匹配用模板渲染前的原始用户文本，不用渲染产物
                     expansion = keyword_trigger.expand_auto(
-                        keyword_match_text or enhanced_prompt, remaining
+                        prompt if keyword_match_text is None else keyword_match_text,
+                        remaining,
                     )
                 if expansion is not None:
                     all_ref_images.extend(keyword_trigger.expansion_paths(expansion))
@@ -1073,145 +1069,9 @@ class GeminiImageGenerationPlugin(Star):
         self, event: AstrMessageEvent, grid: str | None = None
     ):
         """对消息中的图片进行切割"""
-        manual_cols: int | None = None
-        manual_rows: int | None = None
-        use_sticker_cutter = False
-        grid_text = grid or ""
-
-        if not grid_text:
-            try:
-                raw_msg = getattr(
-                    getattr(event, "message_obj", None), "raw_message", ""
-                )
-                if isinstance(raw_msg, str):
-                    grid_text = raw_msg
-                elif isinstance(raw_msg, dict):
-                    grid_text = str(raw_msg.get("message", "")) or str(raw_msg)
-            except Exception:
-                grid_text = ""
-
-        def _parse_manual_grid(text: str) -> tuple[int | None, int | None]:
-            cleaned = text or ""
-            cmd_pos = cleaned.find("切图")
-            if cmd_pos != -1:
-                cleaned = cleaned[cmd_pos + len("切图") :]
-            cleaned = re.sub(r"\\[CQ:[^\\]]+\\]", " ", cleaned)
-            cleaned = cleaned.replace("[图片]", " ")
-            cleaned = re.sub(r"\s+", " ", cleaned).strip()
-            m = re.match(r"^(\d{1,2})\s*[xX*]\s*(\d{1,2})", cleaned)
-            if not m:
-                m = re.match(r"^(\d{1,2})\s+(\d{1,2})", cleaned)
-            if not m:
-                m = re.match(r"^(\d)(\d)$", cleaned)
-            if m:
-                c, r = int(m.group(1)), int(m.group(2))
-                if c > 0 and r > 0:
-                    return c, r
-            return None, None
-
-        if "吸附" in grid_text:
-            use_sticker_cutter = True
-            logger.info("检测到吸附关键词，优先使用自适应贴纸切分")
-
-        if grid_text:
-            try:
-                manual_cols, manual_rows = _parse_manual_grid(grid_text)
-            except Exception as e:
-                logger.debug(f"切图网格参数处理异常: {redact_text(str(e))[:240]}")
-
-        ref_images, _ = await self.image_handler.fetch_images_from_event(
-            event, include_at_avatars=False
-        )
-        if not ref_images:
-            yield event.plain_result("❌ 未找到可切割的图片。")
-            return
-
-        src = ref_images[0]
-        local_path = await resolve_split_source_to_path(
-            src,
-            image_input_mode="force_base64",
-            api_client=self.api_client,
-            download_qq_image_fn=self.image_handler.download_qq_image,
-            logger_obj=logger,
-        )
-
-        if not local_path:
-            logger.warning(
-                f"[切图] 源图解析为空: umo={getattr(event, 'unified_msg_origin', None)}"
-            )
-            yield event.plain_result("❌ 图片下载/解析失败，无法进行切割。")
-            return
-
-        # AI 识别网格
-        ai_rows: int | None = None
-        ai_cols: int | None = None
-        ai_detected = False
-        if (
-            not (manual_cols and manual_rows)
-            and not use_sticker_cutter
-            and self.cfg.vision_provider_id
-        ):
-            ai_res = await self.vision_handler.detect_grid_rows_cols(local_path)
-            if ai_res:
-                ai_rows, ai_cols = ai_res
-                ai_detected = True
-
-        if manual_cols and manual_rows:
-            yield event.plain_result(
-                f"✂️ 按 {manual_cols}x{manual_rows} 网格切割图片..."
-            )
-        elif ai_detected and ai_rows and ai_cols:
-            yield event.plain_result(
-                f"🤖 AI 识别到 {ai_cols}x{ai_rows} 网格，优先切割..."
-            )
-        elif use_sticker_cutter:
-            yield event.plain_result("✂️ 使用自适应贴纸切分算法切图...")
-        else:
-            yield event.plain_result("✂️ 正在使用自适应贴纸切分算法...")
-
-        split_files: list[str] = []
-        try:
-            split_start_time = time.perf_counter()
-            split_files = await asyncio.to_thread(
-                split_image,
-                local_path,
-                rows=6,
-                cols=4,
-                manual_rows=manual_rows,
-                manual_cols=manual_cols,
-                use_sticker_cutter=use_sticker_cutter,
-                ai_rows=ai_rows,
-                ai_cols=ai_cols,
-            )
-            split_duration = time.perf_counter() - split_start_time
-        except Exception as e:
-            logger.error(f"切割图片时发生异常: {redact_text(e)[:240]}")
-            split_files = []
-            split_duration = None
-
-        if not split_files:
-            yield event.plain_result("❌ 图片切割失败，未生成有效切片。")
-            return
-
-        if split_duration is not None:
-            yield event.plain_result(f"⏱️ 切割耗时 {split_duration:.1f}s")
-
-        node_content = [Plain("切片：")]
-        for file_path in split_files:
-            try:
-                node_content.append(AstrImage.fromFileSystem(file_path))
-            except Exception:
-                node_content.append(Plain(f"[切片发送失败]: {file_path}"))
-
-        sender_id = "0"
-        try:
-            if hasattr(event, "message_obj") and getattr(event, "message_obj", None):
-                sender_id = getattr(event.message_obj, "self_id", "0")
-        except Exception:
-            pass
-
-        node = Node(uin=sender_id, name="Gemini切图", content=node_content)
-        yield event.chain_result([node])
+        async with aclosing(split.split_image_command(self, event, grid)) as results:
+            async for result in results:
+                yield result
 
     @filter.command("生图帮助")
     async def show_help(self, event: AstrMessageEvent):

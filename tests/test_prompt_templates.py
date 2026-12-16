@@ -5,7 +5,10 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+from contextlib import aclosing
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -23,6 +26,8 @@ from tl.enhanced_prompts import (
     get_sticker_prompt,
     get_wallpaper_prompt,
 )
+from tl.image_generator import ImageGenerator
+from tl.keyword_trigger import KeywordTriggerService
 from tl.prompt_templates import (
     PromptTemplate,
     PromptTemplateStore,
@@ -553,6 +558,85 @@ async def test_quick_dimensions_follow_override_then_config_then_builtin(tmp_pat
     await plugin.prompt_templates.update("avatar", {"defaults": {"resolution": "4K"}})
     await _collect(plugin.quick_avatar(event, "一只猫"))
     assert request_size() == ("4K", "9:16")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("split", [False, True])
+async def test_sticker_matches_user_text_with_text_only_provider(tmp_path, split):
+    plugin = _command_plugin(tmp_path)
+    plugin.cfg.enable_sticker_split = split
+    candidate = plugin.cfg.provider_candidates[0]
+    plugin.cfg.provider_candidates = [replace(candidate, supports_image_edit=False)]
+    plugin.api_client = object()
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    plugin.keyword_trigger = KeywordTriggerService(lambda _: None)
+    binding = {"words": ["线稿"], "prompt_append": "误触"}
+    plugin.keyword_trigger.refresh({"mode": "auto", "bindings": [binding]})
+    plugin.image_generator = ImageGenerator(
+        context=None,
+        api_client=plugin.api_client,
+        keyword_trigger=plugin.keyword_trigger,
+    )
+    await plugin.prompt_templates.update(
+        "sticker", {"reference": "optional", "content": "线稿{{input}}"}
+    )
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+    for prompt in ("一只猫", ""):
+        async with aclosing(plugin.quick_sticker(event, prompt)) as results:
+            await anext(results)
+            assert "生成中" in await anext(results)
+            assert plugin._test_v2_service.request.prompt == f"线稿{prompt}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("split", [False, True])
+async def test_sticker_admission_accounts_for_keyword_reference_images(tmp_path, split):
+    plugin = _command_plugin(tmp_path)
+    plugin.cfg.enable_sticker_split = split
+    candidate = plugin.cfg.provider_candidates[0]
+    plugin.cfg.provider_candidates = [
+        replace(
+            candidate,
+            supports_image_edit=False,
+            settings={**candidate.settings, "max_reference_images": 6},
+        )
+    ]
+    plugin.api_client = object()
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    keyword_image = tmp_path / "keyword.png"
+    keyword_image.write_bytes(b"fixture")
+    plugin.keyword_trigger = KeywordTriggerService(
+        lambda _: {"path": str(keyword_image), "label": "参考"}
+    )
+    plugin.keyword_trigger.refresh(
+        {
+            "mode": "auto",
+            "bindings": [
+                {
+                    "words": ["线稿"],
+                    "ref_ids": ["ref-aaaaaaaaaaaa"],
+                    "prompt_append": "",
+                }
+            ],
+        }
+    )
+    plugin.image_generator = ImageGenerator(
+        context=None,
+        api_client=plugin.api_client,
+        keyword_trigger=plugin.keyword_trigger,
+    )
+    await plugin.prompt_templates.update(
+        "sticker", {"reference": "optional", "content": "线稿{{input}}"}
+    )
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+    outputs = await _collect(plugin.quick_sticker(event, "线稿猫"))
+    assert any("没有匹配本次请求能力的供应商或模型" in item for item in outputs)
+    assert not any("生成中" in item for item in outputs)
+    assert plugin._test_v2_service.request is None
 
 
 @pytest.mark.asyncio

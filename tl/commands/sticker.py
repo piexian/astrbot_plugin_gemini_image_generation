@@ -67,6 +67,7 @@ async def quick_sticker(plugin, event: AstrMessageEvent, prompt: str):
                 event,
                 full_prompt,
                 use_avatar,
+                keyword_match_text=prompt,
                 override_resolution=resolution,
                 override_aspect_ratio=aspect_ratio,
                 requested_provider=requested_provider,
@@ -82,11 +83,14 @@ async def quick_sticker(plugin, event: AstrMessageEvent, prompt: str):
     if v2_service is None:
         yield event.plain_result("❌ 生成服务尚未初始化")
         return
+    keyword_paths = plugin.image_generator.keyword_reference_paths(
+        prompt, len(images) + len(avatars)
+    )
     allowed, limit_message = await plugin._check_command_generation_limit(
         event,
         requested_provider=requested_provider,
         requested_model=requested_model,
-        has_reference_images=True,
+        has_reference_images=bool(images or avatars or keyword_paths),
     )
     if not allowed:
         if limit_message:
@@ -269,7 +273,7 @@ def _format_stats(
 
 
 async def _send_stickers(plugin, event: AstrMessageEvent, path: str, files: list[str]):
-    """按配置发送压缩包和原图，无法打包或发送时改用合并转发。"""
+    """先发压缩包再发原图，仅压缩包失败时改用合并转发。"""
     if plugin.cfg.enable_sticker_zip:
         from ..image_splitter import create_zip
 
@@ -285,14 +289,21 @@ async def _send_stickers(plugin, event: AstrMessageEvent, path: str, files: list
                     event, event.chain_result([archive])
                 ):
                     yield result
-                async for result in plugin.message_sender.safe_send(
-                    event, event.image_result(path)
-                ):
-                    yield result
-                return
             except Exception as exc:
                 logger.warning(f"发送ZIP失败: {redact_text(str(exc))[:240]}")
                 yield event.plain_result("⚠️ 压缩包发送失败，降级使用合并转发")
+            else:
+                if _event_stopped(event):
+                    return
+                try:
+                    async for result in plugin.message_sender.safe_send(
+                        event, event.image_result(path)
+                    ):
+                        yield result
+                except Exception as exc:
+                    logger.warning(f"发送原图失败: {redact_text(str(exc))[:240]}")
+                    yield event.plain_result("原图预览发送失败。")
+                return
 
     if not _event_stopped(event):
         yield _forward_stickers(event, path, files)

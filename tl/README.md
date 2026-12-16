@@ -462,11 +462,7 @@ DashScope（阿里云百炼）provider，接入原生 multimodal-generation 同�
 | `split_image(image_path, rows=6, cols=4, output_dir=None, bboxes=None, manual_rows=None, manual_cols=None, use_sticker_cutter=False, ai_rows=None, ai_cols=None)` | 切图主入口 |
 | `create_zip(files, output_filename=None)` | 打包切图文件 |
 
-`split_image()` 优先级：
-
-```text
-bboxes -> manual_rows/manual_cols -> ai_rows/ai_cols -> 自适应贴纸切分 -> SmartMemeSplitter -> StickerCutter fallback
-```
+`split_image()` 优先使用外部裁剪框。实线网格识别早于手动行列；没有手动行列时，还会尝试显式网格、密集表情图和视觉模型识别的行列。未得到切片时再尝试自适应切分与智能网格。
 
 ### `sticker_cutter.py`
 
@@ -507,6 +503,7 @@ _prepare_foreground()
 - `generation.py` 处理生图、改图和换风格；命令注册和配置租约保留在 `main.py`。
 - `quick.py` 处理快捷模板、手办风格和显式关键词。尺寸按字段优先使用工作台模板覆盖，其次为快捷模式配置和内置默认值。
 - `sticker.py` 处理表情包命令。整图复用快捷生成；自动切片模式单独提交任务，出图后切割并打包或合并转发。
+- `split.py` 处理 `/切图` 的网格参数、首张图片解析、视觉识别和切片合并转发。
 
 ### `enhanced_prompts.py`
 

@@ -165,6 +165,7 @@ def _two_phase_generator(handle=None, **submission):
     return SimpleNamespace(
         submit_v2=AsyncMock(return_value=V2Submission(handle=handle, **submission)),
         wait_v2=AsyncMock(return_value=(False, "wait failed")),
+        keyword_reference_paths=lambda *_: [],
         get_request_stats=lambda: {},
     )
 
