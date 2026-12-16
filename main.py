@@ -1053,12 +1053,7 @@ class GeminiImageGenerationPlugin(Star):
     @quick_mode_group.command("表情包")
     @provider_operation("command")
     async def quick_sticker(self, event: AstrMessageEvent, prompt: str = ""):
-        """表情包快速模式 - 4K分辨率，16:9比例，Q版LINE风格
-
-        功能受配置文件控制：
-        - enable_sticker_split: 是否自动切割图片
-        - enable_sticker_zip: 是否打包发送（如果发送失败则使用合并转发）
-        """
+        """生成表情包，开启自动切割时按切片数量和平台发送。"""
         async with aclosing(sticker.quick_sticker(self, event, prompt)) as results:
             async for result in results:
                 yield result

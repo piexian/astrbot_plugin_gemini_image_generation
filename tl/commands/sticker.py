@@ -195,7 +195,7 @@ async def _local_source(plugin, source: str) -> str | None:
 async def _split_and_send(
     plugin, event: AstrMessageEvent, source: str, api_duration: float
 ):
-    """切片失败时回发原图，成功时报告耗时并按配置发送。"""
+    """切片失败时回发原图，成功时报告耗时并发送切片。"""
     path = await _local_source(plugin, source)
     if not path:
         if _event_stopped(event):
@@ -228,9 +228,9 @@ async def _split_and_send(
 
     stats = plugin.image_generator.get_request_stats()
     yield event.plain_result(_format_stats(stats, api_duration, split_duration))
-    async with aclosing(_send_stickers(plugin, event, path, files)) as results:
-        async for result in results:
-            yield result
+    error = await plugin.message_sender.send_slices(event, files, preview_path=path)
+    if error:
+        yield event.plain_result(error)
 
 
 async def _split_stickers(plugin, path: str, grid: tuple[int, int] | None) -> list[str]:
@@ -270,66 +270,3 @@ def _format_stats(
         model_text = f"{alias}（{model}）" if alias else str(model)
         parts.append(f"模型 {model_text}")
     return " | ".join(parts)
-
-
-async def _send_stickers(plugin, event: AstrMessageEvent, path: str, files: list[str]):
-    """先发压缩包再发原图，仅压缩包失败时改用合并转发。"""
-    if plugin.cfg.enable_sticker_zip:
-        from ..image_splitter import create_zip
-
-        zip_path = await asyncio.to_thread(create_zip, files)
-        if _event_stopped(event):
-            return
-        if zip_path:
-            try:
-                from astrbot.api.message_components import File
-
-                archive = File(file=zip_path, name=Path(zip_path).name)
-                async for result in plugin.message_sender.safe_send(
-                    event, event.chain_result([archive])
-                ):
-                    yield result
-            except Exception as exc:
-                logger.warning(f"发送ZIP失败: {redact_text(str(exc))[:240]}")
-                yield event.plain_result("⚠️ 压缩包发送失败，降级使用合并转发")
-            else:
-                if _event_stopped(event):
-                    return
-                try:
-                    async for result in plugin.message_sender.safe_send(
-                        event, event.image_result(path)
-                    ):
-                        yield result
-                except Exception as exc:
-                    logger.warning(f"发送原图失败: {redact_text(str(exc))[:240]}")
-                    yield event.plain_result("原图预览发送失败。")
-                return
-
-    if not _event_stopped(event):
-        yield _forward_stickers(event, path, files)
-
-
-def _forward_stickers(event: AstrMessageEvent, path: str, files: list[str]):
-    """把原图预览与切片组装为一条合并转发消息。"""
-    from astrbot.api.message_components import Image, Node, Plain
-
-    content = [Plain("原图预览：")]
-    try:
-        content.append(Image.fromFileSystem(path))
-    except Exception as exc:
-        logger.warning(f"表情包原图预览构建失败: {redact_text(exc)[:240]}")
-    content.append(Plain("表情包切片："))
-    content.append(Plain('如果切图失败请尝试使用"切图 x x"手动指定行列'))
-    for file_path in files:
-        try:
-            content.append(Image.fromFileSystem(file_path))
-        except Exception:
-            content.append(Plain(f"[切片发送失败]: {file_path}"))
-
-    sender_id = "0"
-    try:
-        sender_id = getattr(getattr(event, "message_obj", None), "self_id", "0") or "0"
-    except Exception as exc:
-        logger.debug(f"读取表情包发送者 ID 失败: {redact_text(exc)[:240]}")
-    node = Node(uin=sender_id, name="Gemini表情包生成", content=content)
-    return event.chain_result([node])

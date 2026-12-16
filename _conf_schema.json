@@ -2347,14 +2347,8 @@
       "enable_sticker_split": {
         "description": "启用表情包切割",
         "type": "bool",
-        "hint": "自动将生成的一张包含多表情的图片切割成独立的表情图，并以合并转发形式发送",
+        "hint": "开启后自动切割表情包，OneBot 分组合并转发，其他平台超过 9 张时发送 ZIP。",
         "default": true
-      },
-      "enable_sticker_zip": {
-        "description": "启用表情包打包发送",
-        "type": "bool",
-        "hint": "在启用切割的同时，生成并发送表情包压缩文件(zip)。若发送失败将降级使用合并转发",
-        "default": false
       },
       "sticker_grid": {
         "description": "表情包提示词网格",

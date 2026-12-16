@@ -1,4 +1,4 @@
-"""处理切图命令的网格参数、源图和合并转发。"""
+"""处理切图命令的网格参数、源图和切片。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import time
 from typing import TYPE_CHECKING
 
 from astrbot.api import logger
-from astrbot.api.message_components import Image, Node, Plain
 
 from ..background_notify import _event_stopped
 from ..core.errors import redact_text
@@ -142,18 +141,6 @@ async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int |
         return
 
     yield event.plain_result(f"⏱️ 切割耗时 {time.perf_counter() - start:.1f}s")
-    yield _forward_slices(event, files)
-
-
-def _forward_slices(event: AstrMessageEvent, files: list[str]):
-    """按切片顺序构造合并转发消息，保留无法加载的切片位置。"""
-    content = [Plain("切片：")]
-    for path in files:
-        try:
-            content.append(Image.fromFileSystem(path))
-        except Exception:
-            content.append(Plain(f"[切片发送失败]: {path}"))
-
-    sender_id = getattr(getattr(event, "message_obj", None), "self_id", "0") or "0"
-    node = Node(uin=sender_id, name="Gemini切图", content=content)
-    return event.chain_result([node])
+    error = await plugin.message_sender.send_slices(event, files)
+    if error:
+        yield event.plain_result(error)

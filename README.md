@@ -81,6 +81,8 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 | `/切图` | 手动切图最多 25 张，不指定行列时自动识别。遵守群黑白名单 | `/切图` 或 `/切图 3 2` |
 | `/生图帮助` | 查看帮助 | `/生图帮助` |
 
+`/切图` 和 `/快速 表情包` 在 OneBot 上一次合并转发所有切片，每 9 张一个节点。其他平台直接发送最多 9 张切片，超过 9 张自动打包为 ZIP。
+
 所有快速模式均自带提示词，额外描述可省略，例如发送图片并输入 `/快速 头像`、`/快速 壁纸` 或 `/快速 手办化`。普通 `/生图`、`/改图` 仍需提供描述；`/换风格` 需指定风格，附加描述可选。
 
 更多参数、快速模式说明和 LLM 工具行为见 [使用指南](https://github.com/piexian/astrbot_plugin_gemini_image_generation/blob/master/docs/usage.md)。

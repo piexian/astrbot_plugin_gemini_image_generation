@@ -14,7 +14,9 @@ from astrbot.api import logger
 from astrbot.api.message_components import Image as AstrImage
 from astrbot.api.message_components import Node, Plain
 
+from .background_notify import _event_stopped
 from .core.errors import redact_text
+from .image_splitter import create_zip
 from .napcat_stream import upload_file_stream
 from .thought_signature import log_thought_signature_debug
 from .tl_utils import encode_file_to_base64, file_uri_to_path
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
 DEFAULT_MAX_INLINE_IMAGE_SIZE_BYTES = 2 * 1024 * 1024
 # 超大文件警告阈值（10MB）
 LARGE_FILE_WARNING_THRESHOLD_BYTES = 10 * 1024 * 1024
+MAX_INLINE_SLICES = 9
 AUTH_LIKE_QUERY_KEYS = {
     "key",
     "token",
@@ -130,6 +133,77 @@ class MessageSender:
         except AttributeError as e:
             logger.debug(f"判断平台类型失败: {redact_text(e)[:240]}")
             return False
+
+    async def send_slices(
+        self,
+        event: AstrMessageEvent,
+        files: list[str],
+        *,
+        preview_path: str | None = None,
+    ) -> str | None:
+        """按切片数和平台发送结果，失败时返回提示，不换通道重发。"""
+        if _event_stopped(event):
+            return None
+
+        onebot = self.is_aioqhttp_event(event)
+        if not onebot and len(files) > MAX_INLINE_SLICES:
+            return await self._send_slice_archive(event, files, preview_path)
+
+        try:
+            images = [AstrImage.fromFileSystem(path) for path in files]
+            if onebot:
+                sender = getattr(getattr(event, "message_obj", None), "self_id", "0")
+                name = "Gemini表情包" if preview_path else "Gemini切图"
+                groups = []
+                if preview_path:
+                    groups.append([AstrImage.fromFileSystem(preview_path)])
+                for start in range(0, len(images), MAX_INLINE_SLICES):
+                    groups.append(images[start : start + MAX_INLINE_SLICES])
+                nodes = [
+                    Node(uin=sender or "0", name=name, content=group)
+                    for group in groups
+                ]
+                payload = event.chain_result([Comp.Nodes(nodes)])
+            else:
+                payload = event.chain_result(images)
+            await event.send(payload)
+        except Exception as exc:
+            logger.warning(f"切片发送失败: {redact_text(exc)[:240]}")
+            if not _event_stopped(event):
+                return "切片发送失败，请检查平台权限或稍后重试。"
+        return None
+
+    @staticmethod
+    async def _send_slice_archive(
+        event: AstrMessageEvent, files: list[str], preview_path: str | None
+    ) -> str | None:
+        """独立发送压缩包和表情包预览，分别报告失败。"""
+        errors = []
+        action = "切片打包"
+        try:
+            archive = await asyncio.to_thread(create_zip, files)
+            if _event_stopped(event):
+                return None
+            if archive:
+                action = "压缩包发送"
+                title = "表情包" if preview_path else "切图"
+                file = Comp.File(file=archive, name=f"{title}_{len(files)}张.zip")
+                await event.send(event.chain_result([file]))
+            else:
+                errors.append("切片打包失败。")
+        except Exception as exc:
+            logger.warning(f"{action}失败: {redact_text(exc)[:240]}")
+            errors.append(f"{action}失败。")
+
+        if preview_path and not _event_stopped(event):
+            try:
+                await event.send(event.image_result(preview_path))
+            except Exception as exc:
+                logger.warning(f"原图预览发送失败: {redact_text(exc)[:240]}")
+                errors.append("原图预览发送失败。")
+        if errors and not _event_stopped(event):
+            return "".join(errors)
+        return None
 
     async def safe_send(self, event: AstrMessageEvent, payload):
         """包装发送，若平台发送失败则提示用户"""

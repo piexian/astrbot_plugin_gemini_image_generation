@@ -8,7 +8,8 @@ import shutil
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import pytest
 from aiohttp import web
@@ -70,7 +71,7 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
     monkeypatch.setenv("ASTRBOT_DISABLE_METRICS", "1")
     monkeypatch.setenv("HOME", str(tmp_path))
 
-    from astrbot.api.message_components import File, Node
+    from astrbot.api.message_components import File, Nodes
     from astrbot.api.message_components import Image as AstrImage
     from astrbot.api.star import ServiceUnavailableError
     from astrbot.core import astrbot_config, db_helper
@@ -149,7 +150,11 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
 
             def split(text):
                 images = [AstrImage.fromBytes(grid_png.getvalue())]
-                return _invoke_command(ctx, PLUGIN, "split_image_command", text, images)
+                event, results = _invoke_command(
+                    ctx, PLUGIN, "split_image_command", text, images
+                )
+                event.send = AsyncMock()
+                return event, results
 
             _, results = _invoke_command(
                 ctx, PLUGIN, "split_image_command", "切图 2 13", []
@@ -157,21 +162,33 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             (error,) = [result async for result in results]
             assert "最多 25 张" in error.get_plain_text()
 
-            # 同一张实线网格图在自动模式下应切出 16 张，手动模式按用户指定的行列切分。
-            _, results = split("切图")
-            _, _, automatic = [result async for result in results]
-            (auto_node,) = automatic.chain
-            assert sum(isinstance(item, AstrImage) for item in auto_node.content) == 16
+            def check_zip(chain, count):
+                (archive,) = chain
+                assert isinstance(archive, File) and archive.name.endswith(".zip")
+                with ZipFile(archive.file) as package:
+                    assert len(package.namelist()) == count
+                    assert package.testzip() is None
+
+            event, results = split("切图")
+            outputs = [result async for result in results]
+            assert len(outputs) == 2
+            event.send.assert_awaited_once()
+            check_zip(event.send.await_args.args[0].chain, 16)
 
             # 宿主会把首个纯数字参数转成整数，需从完整命令还原列数和行数。
-            for text, cols, rows in (
-                ("切图 3 2", 3, 2),
-                ("切图 32", 3, 2),
-                ("切图 3x2", 3, 2),
-                ("切图 [CQ:image,file=a[b.png] 4x3", 4, 3),
-                ("切图 4 2", 4, 2),
+            for text, cols, rows, expected_groups in (
+                ("切图 3 2", 3, 2, [6]),
+                ("切图 32", 3, 2, None),
+                ("切图 3x3", 3, 3, None),
+                ("切图 5 2", 5, 2, None),
+                ("切图 5 5", 5, 5, [9, 9, 7]),
+                ("切图 3x2", 3, 2, None),
+                ("切图 [CQ:image,file=a[b.png] 4x3", 4, 3, None),
+                ("切图 4 2", 4, 2, None),
             ):
                 event, results = split(text)
+                if expected_groups:
+                    event.platform_meta.name = "aiocqhttp"
                 if text == "切图 4 2":
                     event.message_obj.raw_message = {
                         "message": [{"type": "text", "data": {"text": text}}],
@@ -179,31 +196,65 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                     }
                     event.message_str = "切图"
                 event.message_obj.self_id = None
-                progress, _, forwarded = [result async for result in results]
+                progress, _ = [result async for result in results]
                 assert f"{cols}x{rows}" in progress.get_plain_text()
-                (node,) = forwarded.chain
-                assert isinstance(node, Node) and node.uin == "0"
-                slices = [item for item in node.content if isinstance(item, AstrImage)]
+                event.send.assert_awaited_once()
+                slices = event.send.await_args.args[0].chain
+                if expected_groups:
+                    (forward,) = slices
+                    assert isinstance(forward, Nodes)
+                    assert all(node.uin == "0" for node in forward.nodes)
+                    counts = [len(node.content) for node in forward.nodes]
+                    assert counts == expected_groups
+                    slices = [c for node in forward.nodes for c in node.content]
+                elif cols * rows > 9:
+                    check_zip(slices, cols * rows)
+                    continue
                 assert len(slices) == cols * rows
+                assert all(isinstance(item, AstrImage) for item in slices)
                 assert all(Path(item.path).is_file() for item in slices)
                 with Image.open(slices[0].path) as first:
                     assert first.size == (sheet.width // cols, sheet.height // rows)
 
             with monkeypatch.context() as patch:
-                patch.setattr(plugin.cfg, "enable_sticker_zip", True)
-                patch.setattr(event, "image_result", Mock(side_effect=OSError()))
+                event, results = split("切图 5 2")
+                event.send.side_effect = OSError()
+                _, _, error = [result async for result in results]
+                assert "压缩包发送失败" in error.get_plain_text()
+                event.send.assert_awaited_once()
+
+                source = tmp_path / "sheet.png"
+                sheet.save(source)
                 sticker = import_module(plugin.__module__).sticker
-                files = [item.path for item in slices]
-                sent = sticker._send_stickers(plugin, event, files[0], files)
-                archive, warning = [result async for result in sent]
-                assert isinstance(archive.chain[0], File)
-                assert "原图预览发送失败" in warning.get_plain_text()
+                for failures, message in (
+                    ([None, OSError()], "原图预览发送失败"),
+                    ([OSError(), None], "压缩包发送失败"),
+                ):
+                    event.send = AsyncMock(side_effect=failures)
+                    sent = sticker._split_and_send(plugin, event, str(source), 0.1)
+                    _, _, warning = [result async for result in sent]
+                    archive, preview = event.send.await_args_list
+                    check_zip(archive.args[0].chain, 16)
+                    (original,) = preview.args[0].chain
+                    assert original.path == str(source)
+                    assert message in warning.get_plain_text()
+
+                event.platform_meta.name = "aiocqhttp"
+                event.send = AsyncMock()
+                sent = sticker._split_and_send(plugin, event, str(source), 0.1)
+                outputs = [result async for result in sent]
+                assert len(outputs) == 2
+                event.send.assert_awaited_once()
+                (forward,) = event.send.await_args.args[0].chain
+                assert [len(node.content) for node in forward.nodes] == [1, 9, 7]
+                assert forward.nodes[0].content[0].path == str(source)
 
                 patch.setattr(plugin.cfg, "group_limit_mode", "blacklist")
                 patch.setattr(plugin.cfg, "group_limit_list", {"blocked"})
                 event, results = split("切图 3x2")
                 event.message_obj.group_id = "blocked"
                 assert [result async for result in results] == []
+                event.send.assert_not_awaited()
 
                 event, results = split("切图")
 
@@ -214,11 +265,13 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 patch.setattr(plugin.cfg, "vision_provider_id", "vision")
                 patch.setattr(plugin.vision_handler, "detect_grid_rows_cols", detect)
                 assert [result async for result in results] == []
+                event.send.assert_not_awaited()
 
                 event, results = split("切图 3x2")
                 await anext(results)
                 event.stop_event()
                 assert [result async for result in results] == []
+                event.send.assert_not_awaited()
 
             shutil.copytree(FIXTURE, Path(manager.plugin_store_path) / CONSUMER)
             assert await manager.load(specified_dir_name=CONSUMER) == (True, None)
