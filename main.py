@@ -1118,17 +1118,20 @@ class GeminiImageGenerationPlugin(Star):
         )
 
         if not self.cfg.enable_sticker_split:
-            async for result in self._quick_generate_image(
-                event,
-                full_prompt,
-                use_avatar,
-                override_resolution=sticker_resolution,
-                override_aspect_ratio=sticker_aspect_ratio,
-                requested_provider=requested_provider,
-                requested_model=requested_model,
-                template_id=template.id,
-            ):
-                yield result
+            async with aclosing(
+                self._quick_generate_image(
+                    event,
+                    full_prompt,
+                    use_avatar,
+                    override_resolution=sticker_resolution,
+                    override_aspect_ratio=sticker_aspect_ratio,
+                    requested_provider=requested_provider,
+                    requested_model=requested_model,
+                    template_id=template.id,
+                )
+            ) as results:
+                async for result in results:
+                    yield result
             return
 
         v2_service = self._ensure_v2_service()

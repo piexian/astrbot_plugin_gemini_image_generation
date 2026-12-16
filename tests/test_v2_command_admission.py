@@ -231,12 +231,6 @@ async def test_v2_abort_at_progress_prompt_cancels_the_submitted_job(
     else:
         with pytest.raises(asyncio.CancelledError):
             await generator.athrow(asyncio.CancelledError())
-    # 只有未切割的表情包仍依赖事件循环终结内层生成器。
-    if name == "quick_sticker" and not split:
-        for _ in range(100):
-            if ("cancel", "job-v2-1") in service.calls:
-                break
-            await asyncio.sleep(0.01)
 
     assert service.calls.count(("cancel", "job-v2-1")) == 1
     assert not [call for call in service.calls if call[0] == "wait"]
