@@ -65,13 +65,17 @@ async def _fetch_source(url: str, api_client, manual: bool) -> bytes:
     if not qq and api_client is not None:
         session = await api_client._get_session()
         proxy = api_client._http_proxy
+    headers = build_reference_image_headers(host, for_qq=qq)
+    headers["Accept"] = (
+        "image/png,image/jpeg,image/webp,image/gif,image/*;q=0.8,*/*;q=0.5"
+    )
     fetcher = RemoteFetchService(max_body_bytes=MAX_SOURCE_BYTES)
     try:
         return await fetcher.fetch(
             url,
             session=session,
             proxy=proxy,
-            headers=build_reference_image_headers(host, for_qq=qq),
+            headers=headers,
             deadline_at=datetime.now(timezone.utc) + timedelta(seconds=30),
             probe=partial(check_header, manual=manual, partial=True),
         )

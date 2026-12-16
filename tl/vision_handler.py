@@ -20,6 +20,7 @@ from .enhanced_prompts import (
 )
 from .image_splitter import split_image
 from .split_limits import (
+    InvalidSplitImage,
     SplitLimitError,
     check_slice_count,
     read_split_image,
@@ -37,6 +38,11 @@ if TYPE_CHECKING:
 def _vision_copy(path: str) -> tuple[Path | None, float]:
     """校验原图后按需生成视觉识别副本，返回坐标还原比例。"""
     with PILImage.open(BytesIO(read_split_image(path))) as image:
+        # 文件结构和校验和正确时，像素流仍可能损坏，小图也要在发送前解码。
+        try:
+            image.load()
+        except (OSError, ValueError, SyntaxError) as exc:
+            raise InvalidSplitImage() from exc
         scale = max(image.size) / 1200
         if scale <= 1:
             return None, 1.0

@@ -99,6 +99,8 @@ def _source_format(data: bytes) -> str | None:
         return "BMP"
     if data.startswith((b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")):
         return "TIFF"
+    if data[4:12] in (b"ftypavif", b"ftypavis"):
+        return "AVIF"
     mime = detect_reference_image_mime(data)
     return mime.removeprefix("image/").upper() if mime else None
 
@@ -151,9 +153,9 @@ def check_header(data: bytes, *, manual: bool, partial: bool = False) -> None:
                 raise InvalidSplitImage()
             if not partial:
                 # Pillow 的 verify 不检查 JPEG 和 GIF 的结束标记。
-                if image_format == "JPEG" and b"\xff\xd9" not in data:
+                if image_format == "JPEG" and not data.endswith(b"\xff\xd9"):
                     raise InvalidSplitImage()
-                if image_format == "GIF" and b"\x00;" not in data:
+                if image_format == "GIF" and not data.endswith(b"\x00;"):
                     raise InvalidSplitImage()
                 image.verify()
     except SplitLimitError:
