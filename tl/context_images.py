@@ -122,7 +122,7 @@ class ContextImageStore:
                 limit = 10
         query_text = str(query or "").casefold()
         records = []
-        for record in bucket:
+        for record in reversed(bucket):
             if query_text and not any(
                 query_text in str(record.get(key, "")).casefold()
                 for key in ("sender_name", "sender_id", "text")

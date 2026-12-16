@@ -316,6 +316,18 @@ async def test_message_references_use_context_store_and_session_scope(
     assert missing.value.code == "reference_resolve_failed"
     assert len(calls) == 3
 
+    later_image = _ContextImage("https://example.test/third.png")
+    later_message_obj = SimpleNamespace(**vars(message_obj))
+    later_message_obj.message_id = "m2"
+    later_message_obj.message = [later_image]
+    later_event = SimpleNamespace(**vars(event))
+    later_event.message_obj = later_message_obj
+    later_event.get_messages = lambda: [later_image]
+    store.record_event(later_event)
+
+    assert store.latest("session:a")["msg_id"] == "m2"
+    assert store.list_recent("session:a")[0]["msg_id"] == "m2"
+
 
 @pytest.mark.asyncio
 async def test_avatar_forms_exclude_auto_and_bot_mentions():

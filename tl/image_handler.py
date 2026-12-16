@@ -24,6 +24,14 @@ if TYPE_CHECKING:
     from .tl_api import APIClient
 
 
+def _is_existing_file(value: str) -> bool:
+    """判断路径是否指向现有文件。"""
+    try:
+        return Path(value).is_file()
+    except (OSError, ValueError):
+        return False
+
+
 class ImageHandler:
     """图片获取、过滤和转换处理器"""
 
@@ -394,9 +402,8 @@ class ImageHandler:
     async def fetch_image_payload(self, event: AstrMessageEvent, file) -> dict | None:
         """通过平台 get_image 恢复引用中的裸文件 ID。"""
         file_source = str(file)
-        if (
-            file_source.lower().startswith(("http://", "https://"))
-            or Path(file_source).is_file()
+        if file_source.lower().startswith(("http://", "https://")) or _is_existing_file(
+            file_source
         ):
             return None
 
@@ -470,7 +477,7 @@ class ImageHandler:
                     return converted
 
             local_file = image_payload.get("file")
-            if local_file and Path(str(local_file)).is_file():
+            if local_file and _is_existing_file(str(local_file)):
                 converted = await self._convert_image_source(
                     event, str(local_file), "上下文消息"
                 )
@@ -648,7 +655,7 @@ class ImageHandler:
                     return True
 
             local_file = image_payload.get("file")
-            if local_file and Path(str(local_file)).is_file():
+            if local_file and _is_existing_file(str(local_file)):
                 before_file = len(message_images)
                 await handle_image_component(Image(file=str(local_file)), "引用消息")
                 if len(message_images) > before_file:

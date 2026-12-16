@@ -1020,3 +1020,11 @@ async def test_message_reference_miss_uses_real_handler_and_session_guard(
         call("get_msg", message_id=900),
         call("get_msg", message_id=901),
     ]
+
+    file = "a" * 512
+    no_call_action_event = _FakeQuoteEvent([], bot=SimpleNamespace())
+    assert await handler.fetch_image_payload(no_call_action_event, file) is None
+    converted = await handler.resolve_context_image(
+        no_call_action_event, image_data={"file": file}
+    )
+    assert converted == f"converted:{file}"
