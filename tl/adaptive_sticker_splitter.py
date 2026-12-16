@@ -17,6 +17,8 @@ from scipy.ndimage import distance_transform_edt, maximum_filter
 from skimage import filters, graph
 from skimage.segmentation import slic, watershed
 
+from .split_limits import check_slice_count
+
 
 class AdaptiveStickerSplitter:
     """针对白底动漫表情包的自适应分割器。"""
@@ -99,32 +101,20 @@ class AdaptiveStickerSplitter:
 
         bg = (flood == 128).astype(np.uint8) * 255
         fg_detail = cv2.bitwise_not(bg)
-        n_cc, cc_labels, stats, _ = cv2.connectedComponentsWithStats(
-            (fg_detail > 0).astype(np.uint8),
-            8,
-        )
-        cleaned = np.zeros_like(fg_detail)
-        for cc_id in range(1, n_cc):
-            area = int(stats[cc_id, cv2.CC_STAT_AREA])
-            if area >= 2:
-                cleaned[cc_labels == cc_id] = 255
-        return cleaned
+        _, labels = cv2.connectedComponents(fg_detail)
+        areas = np.bincount(labels.ravel())
+        areas[0] = 0
+        return (areas[labels] >= 2).astype(np.uint8) * 255
 
     @staticmethod
     def _make_fg_struct(fg_raw: np.ndarray) -> np.ndarray:
-        n_cc, cc_labels = cv2.connectedComponents(fg_raw)
+        _, cc_labels = cv2.connectedComponents(fg_raw)
         h, w = fg_raw.shape
-
-        cc_areas: dict[int, int] = {}
-        for cc_id in range(1, n_cc):
-            area = int(np.count_nonzero(cc_labels == cc_id))
-            if area >= 10:
-                cc_areas[cc_id] = area
-
-        if not cc_areas:
+        areas = np.bincount(cc_labels.ravel())
+        areas[0] = 0
+        areas_sorted = sorted(areas[areas >= 10].tolist())
+        if not areas_sorted:
             return fg_raw.copy()
-
-        areas_sorted = sorted(cc_areas.values())
         if len(areas_sorted) >= 2:
             gaps = [
                 (areas_sorted[i + 1] / max(areas_sorted[i], 1), i)
@@ -141,10 +131,8 @@ class AdaptiveStickerSplitter:
             threshold = 0
 
         threshold = max(threshold, max(areas_sorted) * 0.02)
-        fg_struct = np.zeros_like(fg_raw)
-        for cc_id, area in cc_areas.items():
-            if area >= threshold:
-                fg_struct[cc_labels == cc_id] = 255
+        keep = (areas >= 10) & (areas >= threshold)
+        fg_struct = keep[cc_labels].astype(np.uint8) * 255
 
         kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         fg_struct = cv2.morphologyEx(fg_struct, cv2.MORPH_CLOSE, kern, iterations=1)
@@ -327,7 +315,8 @@ class AdaptiveStickerSplitter:
             kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
             opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kern, iterations=1)
             n_cc, labels = cv2.connectedComponents(opened)
-            sig_ccs = {j for j in range(1, n_cc) if int((labels == j).sum()) > 50}
+            sizes = np.bincount(labels.ravel())
+            sig_ccs = {j for j in range(1, n_cc) if sizes[j] > 50}
             if len(sig_ccs) < 2:
                 continue
 
@@ -356,6 +345,7 @@ class AdaptiveStickerSplitter:
         h, w = cc_mask.shape[:2]
         dist = cv2.distanceTransform(cc_mask, cv2.DIST_L2, 5)
         dt_max = float(dist.max())
+        check_slice_count(len(peaks))
         seeds = self._recursive_open(cc_mask, peaks)
 
         needs_split: dict[int, list[tuple[int, int]]] = {}
@@ -1074,11 +1064,13 @@ class AdaptiveStickerSplitter:
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         gray_norm = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
 
-        cc_info: dict[int, int] = {}
-        for cc_id in range(1, n_cc):
-            area = int(np.count_nonzero(cc_labels == cc_id))
-            if area >= h * w * 0.003:
-                cc_info[cc_id] = area
+        areas = np.bincount(cc_labels.ravel())
+        cc_info = {
+            cc_id: int(areas[cc_id])
+            for cc_id in range(1, n_cc)
+            if areas[cc_id] >= h * w * 0.003
+        }
+        check_slice_count(len(cc_info))
         if not cc_info:
             return np.zeros((h, w), dtype=np.int32)
 
@@ -1091,18 +1083,21 @@ class AdaptiveStickerSplitter:
             peaks = self._auto_peaks(dist, cc_mask.astype(np.uint8) * 255)
 
             if len(peaks) <= 1:
+                check_slice_count(next_li)
                 out_label[cc_mask] = next_li
                 next_li += 1
                 continue
 
             rag_labels = self._rag_split_cc(rgb, gray_norm, cc_mask, len(peaks))
             if rag_labels is not None:
+                check_slice_count(next_li - 1 + int(rag_labels.max()))
                 for ri in range(1, int(rag_labels.max()) + 1):
                     out_label[rag_labels == ri] = next_li
                     next_li += 1
                 continue
 
             fluid_labels = self._fluid_split(cc_mask.astype(np.uint8) * 255, peaks)
+            check_slice_count(next_li - 1 + int(fluid_labels.max()))
             for ri in range(1, int(fluid_labels.max()) + 1):
                 out_label[fluid_labels == ri] = next_li
                 next_li += 1

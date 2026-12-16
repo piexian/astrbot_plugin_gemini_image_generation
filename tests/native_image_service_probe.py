@@ -8,13 +8,14 @@ import shutil
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from PIL import Image
+from PIL import Image, ImageOps
 
 PLUGIN = "astrbot_plugin_gemini_image_generation"
 PROVIDER = f"piexian/{PLUGIN}"
@@ -142,13 +143,22 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             plugin = ctx.get_registered_star(PLUGIN).star_cls
 
             sheet = Image.new("RGB", (400, 400), "white")
-            for edge in (100, 200, 300):
-                sheet.paste("black", (edge - 4, 0, edge + 4, 400))
-                sheet.paste("black", (0, edge - 4, 400, edge + 4))
-            grid_png = BytesIO()
-            sheet.save(grid_png, "PNG")
+            colors = [(50 + 8 * i, 180, 160) for i in range(16)]
+            for i, color in enumerate(colors):
+                x, y = 100 * (i % 4) + 50, 100 * (i // 4) + 50
+                sheet.paste(color, (x - 16, y - 16, x + 16, y + 16))
+            artwork = sheet.copy()
+            artwork.paste((255, 210, 90), (0, 0, 400, 24))
+            for grid in (sheet, artwork):
+                for edge in (100, 200, 300):
+                    grid.paste("black", (edge - 4, 0, edge + 4, 400))
+                    grid.paste("black", (0, edge - 4, 400, edge + 4))
+            framed = ImageOps.expand(sheet, border=12, fill="black")
+            thick_frame = ImageOps.expand(sheet.crop((24, 24, 376, 376)), 24, "black")
 
-            def split(text):
+            def split(text, image=sheet):
+                grid_png = BytesIO()
+                image.save(grid_png, "PNG")
                 images = [AstrImage.fromBytes(grid_png.getvalue())]
                 event, results = _invoke_command(
                     ctx, PLUGIN, "split_image_command", text, images
@@ -162,18 +172,39 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             (error,) = [result async for result in results]
             assert "最多 25 张" in error.get_plain_text()
 
-            def check_zip(chain, count):
+            def check_zip(chain, count, *, top_left=None):
                 (archive,) = chain
                 assert isinstance(archive, File) and archive.name.endswith(".zip")
                 with ZipFile(archive.file) as package:
                     assert len(package.namelist()) == count
                     assert package.testzip() is None
+                    if top_left is not None:
+                        for i, name in enumerate(package.namelist()):
+                            with Image.open(BytesIO(package.read(name))) as tile:
+                                center = tile.width // 2, tile.height // 2
+                                assert tile.getpixel(center) == colors[i]
+                                if i == 0:
+                                    assert tile.getpixel((0, 0)) == top_left
+                                corner = tile.width - 1, tile.height - 1
+                                assert tile.getpixel(corner) == white
 
-            event, results = split("切图")
-            outputs = [result async for result in results]
-            assert len(outputs) == 2
-            event.send.assert_awaited_once()
-            check_zip(event.send.await_args.args[0].chain, 16)
+            white = (255, 255, 255)
+            for image in (
+                sheet,
+                framed,
+                thick_frame,
+                ImageOps.expand(sheet, 48, "black"),
+                artwork,
+            ):
+                event, results = split("切图", image)
+                outputs = [result async for result in results]
+                assert len(outputs) == 2
+                event.send.assert_awaited_once()
+                check_zip(
+                    event.send.await_args.args[0].chain,
+                    16,
+                    top_left=(255, 210, 90) if image is artwork else white,
+                )
 
             # 宿主会把首个纯数字参数转成整数，需从完整命令还原列数和行数。
             for text, cols, rows, expected_groups in (
@@ -224,7 +255,7 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 event.send.assert_awaited_once()
 
                 source = tmp_path / "sheet.png"
-                sheet.save(source)
+                framed.save(source)
                 sticker = import_module(plugin.__module__).sticker
                 for failures, message in (
                     ([None, OSError()], "原图预览发送失败"),
@@ -234,7 +265,7 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                     sent = sticker._split_and_send(plugin, event, str(source), 0.1)
                     _, _, warning = [result async for result in sent]
                     archive, preview = event.send.await_args_list
-                    check_zip(archive.args[0].chain, 16)
+                    check_zip(archive.args[0].chain, 16, top_left=white)
                     (original,) = preview.args[0].chain
                     assert original.path == str(source)
                     assert message in warning.get_plain_text()
@@ -249,6 +280,46 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 assert [len(node.content) for node in forward.nodes] == [1, 9, 7]
                 assert forward.nodes[0].content[0].path == str(source)
 
+                crowded = Image.new("RGB", (700, 700), "white")
+                for edge in range(100, 700, 100):
+                    crowded.paste("black", (edge - 4, 0, edge + 4, 700))
+                    crowded.paste("black", (0, edge - 4, 700, edge + 4))
+                event, results = split("切图", crowded)
+                _, error = [result async for result in results]
+                assert "最多 36 张" in error.get_plain_text()
+                event.send.assert_not_awaited()
+
+                large = Image.new("RGB", (2049, 2048), "white")
+                large.save(source)
+                patch.setattr(plugin.cfg, "vision_provider_id", "vision")
+                patch.setattr(plugin.vision_handler, "vision_provider_id", "vision")
+                vision = AsyncMock(
+                    return_value=SimpleNamespace(output_text='{"rows": 7, "cols": 6}')
+                )
+                patch.setattr(ctx, "llm_generate", vision)
+                for command in ("切图", "切图 吸附"):
+                    event, results = split(command, large)
+                    (error,) = [result async for result in results]
+                    assert "图片过大" in error.get_plain_text()
+                    event.send.assert_not_awaited()
+                sent = sticker._split_and_send(plugin, event, str(source), 0.1)
+                warning, original = [result async for result in sent]
+                assert "保留原图" in warning.get_plain_text()
+                assert original.chain[0].path == str(source)
+                vision.assert_not_awaited()
+
+                event, results = split("切图 3 2", large)
+                await anext(results)
+                _, busy = split("切图")
+                (warning,) = [result async for result in busy]
+                assert "正在处理其他切图任务" in warning.get_plain_text()
+                await results.aclose()
+                event.send.assert_not_awaited()
+                event, results = split("切图")
+                (error,) = [result async for result in results]
+                assert "最多 36 张" in error.get_plain_text()
+                event.send.assert_not_awaited()
+
                 patch.setattr(plugin.cfg, "group_limit_mode", "blacklist")
                 patch.setattr(plugin.cfg, "group_limit_list", {"blocked"})
                 event, results = split("切图 3x2")
@@ -262,7 +333,6 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                     event.stop_event()
                     return 2, 3
 
-                patch.setattr(plugin.cfg, "vision_provider_id", "vision")
                 patch.setattr(plugin.vision_handler, "detect_grid_rows_cols", detect)
                 assert [result async for result in results] == []
                 event.send.assert_not_awaited()

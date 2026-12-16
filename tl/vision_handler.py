@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import tempfile
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -19,12 +19,32 @@ from .enhanced_prompts import (
     get_vision_crop_system_prompt,
 )
 from .image_splitter import split_image
+from .split_limits import (
+    SplitLimitError,
+    check_slice_count,
+    read_split_image,
+    run_split_worker,
+)
+from .split_source import resolve_split_source_to_path
 
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
     from astrbot.api.star import Context
 
     from .tl_api import APIClient
+
+
+def _vision_copy(path: str) -> tuple[Path | None, float]:
+    """校验原图后按需生成视觉识别副本，返回坐标还原比例。"""
+    with PILImage.open(BytesIO(read_split_image(path))) as image:
+        scale = max(image.size) / 1200
+        if scale <= 1:
+            return None, 1.0
+        size = (max(1, int(image.width / scale)), max(1, int(image.height / scale)))
+        with image.resize(size) as resized:
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+                resized.save(tmp, format="PNG")
+                return Path(tmp.name), scale
 
 
 class VisionHandler:
@@ -135,43 +155,12 @@ class VisionHandler:
 
         tmp_path: Path | None = None
         try:
-            # 读取图片尺寸用于提示
-            with PILImage.open(image_path) as img:
-                width, height = img.size
+            tmp_path, scale_ratio = await run_split_worker(_vision_copy, image_path)
             prompt = get_sticker_bbox_prompt(
                 rows=self.sticker_bbox_rows,
                 cols=self.sticker_bbox_cols,
             )
-
-            # 若图过大，先生成压缩副本以提升识别成功率
-            image_urls: list[str] = []
-            vision_input_path = image_path
-            scale_ratio = 1.0  # 缩放比例，用于将坐标还原到原始尺寸
-            try:
-                max_side = max(width, height)
-                if max_side > 1200:
-                    scale_ratio = max_side / 1200  # 还原时需要乘以这个比例
-                    new_w = int(width / scale_ratio)
-                    new_h = int(height / scale_ratio)
-                    with PILImage.open(image_path) as img_to_resize:
-                        resized_img = img_to_resize.resize((new_w, new_h))
-                        tmp_file = tempfile.NamedTemporaryFile(
-                            prefix=f"vision_crop_{Path(image_path).stem}_",
-                            suffix=".png",
-                            delete=False,
-                        )
-                        tmp_path = Path(tmp_file.name)
-                        tmp_file.close()
-                        resized_img.save(tmp_path, format="PNG")
-                    vision_input_path = str(tmp_path)
-                    logger.debug(
-                        f"[LLM_CROP] 生成压缩副本用于识别: {vision_input_path} ({new_w}x{new_h}), scale_ratio={scale_ratio:.2f}"
-                    )
-            except Exception as e:
-                logger.debug(f"[LLM_CROP] 压缩副本生成失败，使用原图: {e}")
-                scale_ratio = 1.0
-
-            image_urls = [vision_input_path] if vision_input_path else []
+            image_urls = [str(tmp_path or image_path)]
             logger.debug(
                 f"[LLM_CROP] 调用视觉模型裁剪: provider={self.vision_provider_id}"
             )
@@ -200,6 +189,7 @@ class VisionHandler:
                 return []
 
             # 过滤有效框并按缩放比例还原到原始尺寸
+            check_slice_count(len(bboxes))
             clean_boxes = []
             for box in bboxes:
                 try:
@@ -229,13 +219,15 @@ class VisionHandler:
                 )
 
             # 调用裁剪工具
-            return await asyncio.to_thread(
+            return await run_split_worker(
                 split_image,
                 image_path,
                 rows=6,
                 cols=4,
                 bboxes=clean_boxes,
             )
+        except SplitLimitError:
+            raise
         except Exception as e:
             logger.debug(f"视觉识别裁剪失败: {e}")
             return []
@@ -251,49 +243,18 @@ class VisionHandler:
         if not self.vision_provider_id:
             return None
 
-        # 视觉识别前确保拿到可读取的本地文件路径（URL 需要先下载）
-        local_path = image_path
-        if isinstance(image_path, str) and image_path.startswith(
-            ("http://", "https://")
-        ):
-            try:
-                if self.api_client and hasattr(self.api_client, "_get_session"):
-                    session = await self.api_client._get_session()
-                    _, downloaded = await self.api_client._download_image(
-                        image_path, session, use_cache=False
-                    )
-                    if downloaded and Path(downloaded).exists():
-                        local_path = downloaded
-            except Exception as e:
-                logger.debug(f"[GRID_DETECT] 下载图片失败，回退使用原始URL: {e}")
-
         tmp_path: Path | None = None
         try:
-            with PILImage.open(local_path) as img:
-                width, height = img.size
-                max_side = max(width, height)
-                vision_input_path = local_path
-                if max_side > 1200:
-                    ratio = 1200 / max_side
-                    new_w = int(width * ratio)
-                    new_h = int(height * ratio)
-                    img = img.resize((new_w, new_h))
-                    tmp_file = tempfile.NamedTemporaryFile(
-                        prefix=f"grid_detect_{Path(local_path).stem}_",
-                        suffix=".png",
-                        delete=False,
-                    )
-                    tmp_path = Path(tmp_file.name)
-                    tmp_file.close()
-                    img.save(tmp_path, format="PNG")
-                    vision_input_path = str(tmp_path)
-        except Exception as e:
-            logger.debug(f"[GRID_DETECT] 读取/压缩图片失败，使用原图: {e}")
-            vision_input_path = local_path
-
-        prompt = get_grid_detect_prompt()
-
-        try:
+            local_path = image_path
+            if image_path.startswith(("http://", "https://")):
+                local_path = await resolve_split_source_to_path(
+                    image_path, api_client=self.api_client
+                )
+                if not local_path:
+                    return None
+            tmp_path, _ = await run_split_worker(_vision_copy, local_path)
+            vision_input_path = str(tmp_path or local_path)
+            prompt = get_grid_detect_prompt()
             resp = await self.context.llm_generate(
                 chat_provider_id=self.vision_provider_id,
                 prompt=prompt,
@@ -319,9 +280,13 @@ class VisionHandler:
                 if num_match:
                     cols = int(num_match.group(1))
                     rows = int(num_match.group(2))
+            if rows > 0 and cols > 0:
+                check_slice_count(rows * cols)
             if rows > 0 and cols > 0 and rows <= 20 and cols <= 20:
                 logger.debug(f"[GRID_DETECT] AI 行列: {cols} x {rows}")
                 return rows, cols
+        except SplitLimitError:
+            raise
         except Exception as e:
             logger.debug(f"[GRID_DETECT] 视觉识别失败: {e}")
 

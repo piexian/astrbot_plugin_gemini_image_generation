@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
 
@@ -86,6 +87,7 @@ class RemoteFetchService:
         proxy: str | None = None,
         headers: Mapping[str, str] | None = None,
         probe: Callable[[bytes], None] | None = None,
+        session: aiohttp.ClientSession | None = None,
     ) -> bytes:
         """抓取 URL 字节；deadline_at 截断总时长，proxy 与 probe 由调用方传入。"""
 
@@ -93,9 +95,14 @@ class RemoteFetchService:
         request_headers = dict(headers or {})
         remaining = _remaining(deadline_at, None)
         deadline_mono = time.monotonic() + remaining if remaining is not None else None
-        async with aiohttp.ClientSession(
-            connector=aiohttp.TCPConnector(), trust_env=False
-        ) as session:
+        connection = (
+            nullcontext(session)
+            if session is not None
+            else aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(), trust_env=False
+            )
+        )
+        async with connection as client:
             for hop in range(self.max_redirects + 1):
                 remaining = _remaining(deadline_at, deadline_mono)
                 if remaining is not None and remaining <= 0:
@@ -122,7 +129,7 @@ class RemoteFetchService:
                     sock_connect=self.connect_timeout,
                 )
                 try:
-                    async with session.get(
+                    async with client.get(
                         current,
                         timeout=timeout,
                         proxy=proxy,

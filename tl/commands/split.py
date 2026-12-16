@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 import time
+from contextlib import aclosing
+from functools import partial
 from typing import TYPE_CHECKING
 
 from astrbot.api import logger
@@ -12,12 +13,28 @@ from astrbot.api import logger
 from ..background_notify import _event_stopped
 from ..core.errors import redact_text
 from ..image_splitter import resolve_split_source_to_path, split_image
+from ..split_limits import (
+    SplitLimitError,
+    check_slice_count,
+    run_split_worker,
+    split_slot,
+)
 from .routing import command_prompt
 
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
 
-MAX_MANUAL_SLICES = 25
+
+def _first_image_source(event: AstrMessageEvent) -> str | None:
+    """只取第一张图片的来源，避免宿主提前下载并编码整条消息。"""
+    from astrbot.api.message_components import Image, Reply
+
+    for component in event.get_messages():
+        items = component.chain if isinstance(component, Reply) else [component]
+        for item in items or ():
+            if isinstance(item, Image) and (item.url or item.file):
+                return item.url or item.file
+    return None
 
 
 def _grid_text(event: AstrMessageEvent, grid: str | int | None) -> str:
@@ -70,29 +87,42 @@ async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int |
     except ValueError:
         yield event.plain_result("网格数字过长，请重新指定列数和行数。")
         return
-    if manual_cols and manual_rows and manual_cols * manual_rows > MAX_MANUAL_SLICES:
-        yield event.plain_result(
-            f"手动切图最多 {MAX_MANUAL_SLICES} 张，请调整网格大小。"
-        )
-        return
+    try:
+        if manual_cols and manual_rows:
+            check_slice_count(manual_cols * manual_rows, manual=True)
+        async with (
+            split_slot(),
+            aclosing(_split(plugin, event, text, manual_cols, manual_rows)) as results,
+        ):
+            async for result in results:
+                yield result
+    except SplitLimitError as exc:
+        if not _event_stopped(event):
+            yield event.plain_result(str(exc))
+
+
+async def _split(plugin, event, text, manual_cols, manual_rows):
+    """持有切图名额期间解析第一张图片并按指定模式切分。"""
 
     use_sticker_cutter = "吸附" in text
     if use_sticker_cutter:
         logger.info("检测到吸附关键词，优先使用自适应贴纸切分")
 
-    images, _ = await plugin.image_handler.fetch_images_from_event(
-        event, include_at_avatars=False
-    )
-    if not images:
+    source = _first_image_source(event)
+    if not source:
         yield event.plain_result("❌ 未找到可切割的图片。")
         return
 
     path = await resolve_split_source_to_path(
-        images[0],
-        image_input_mode="force_base64",
+        source,
+        manual=bool(manual_rows and manual_cols),
         api_client=plugin.api_client,
-        download_qq_image_fn=plugin.image_handler.download_qq_image,
+        download_qq_image_fn=partial(
+            plugin.image_handler.download_qq_image, event=event, adapter_only=True
+        ),
     )
+    if _event_stopped(event):
+        return
     if not path:
         logger.warning(
             f"[切图] 源图解析为空: umo={getattr(event, 'unified_msg_origin', None)}"
@@ -117,10 +147,12 @@ async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int |
     else:
         message = "✂️ 正在使用自适应贴纸切分算法..."
     yield event.plain_result(message)
+    if _event_stopped(event):
+        return
 
     start = time.perf_counter()
     try:
-        files = await asyncio.to_thread(
+        files = await run_split_worker(
             split_image,
             path,
             rows=6,
@@ -131,6 +163,8 @@ async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int |
             ai_rows=ai_rows,
             ai_cols=ai_cols,
         )
+    except SplitLimitError:
+        raise
     except Exception as exc:
         logger.error(f"切割图片时发生异常: {redact_text(exc)[:240]}")
         files = []

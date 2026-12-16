@@ -14,6 +14,8 @@ from ..background_notify import ForegroundStopped, _event_stopped, cancel_unsett
 from ..core.errors import redact_text
 from ..format_error import format_error_message
 from ..prompt_templates import render_template
+from ..split_limits import SplitLimitError, run_split_worker, split_slot
+from ..split_source import resolve_split_source_to_path
 from .generation import no_reference_message
 from .quick import quick_dimensions, quick_template
 from .routing import command_prompt, parse_generation_route
@@ -174,29 +176,29 @@ async def quick_sticker(plugin, event: AstrMessageEvent, prompt: str):
         yield event.plain_result(format_error_message(e))
 
 
-async def _local_source(plugin, source: str) -> str | None:
-    """远程源图下载失败时返回空值，供命令回发原链接。"""
-    if not source.startswith(("http://", "https://")):
-        return source
-    try:
-        client = plugin.api_client
-        if not client or not hasattr(client, "_get_session"):
-            return source
-        session = await client._get_session()
-        _, downloaded = await client._download_image(source, session, use_cache=False)
-        if downloaded and Path(downloaded).exists():
-            return downloaded
-        raise RuntimeError("下载结果为空")
-    except Exception as exc:
-        logger.warning(f"表情源图下载失败: {redact_text(str(exc))[:240]}")
-        return None
-
-
 async def _split_and_send(
     plugin, event: AstrMessageEvent, source: str, api_duration: float
 ):
+    """超限时保留生成结果，跳过切片并回发整图。"""
+    try:
+        async with (
+            split_slot(),
+            aclosing(_process_sheet(plugin, event, source, api_duration)) as results,
+        ):
+            async for result in results:
+                yield result
+    except SplitLimitError as exc:
+        if not _event_stopped(event):
+            yield event.plain_result(f"{exc} 已跳过切图，保留原图。")
+            if not _event_stopped(event):
+                yield event.image_result(source)
+
+
+async def _process_sheet(
+    plugin, event: AstrMessageEvent, source: str, api_duration: float
+):
     """切片失败时回发原图，成功时报告耗时并发送切片。"""
-    path = await _local_source(plugin, source)
+    path = await resolve_split_source_to_path(source, api_client=plugin.api_client)
     if not path:
         if _event_stopped(event):
             return
@@ -213,6 +215,8 @@ async def _split_and_send(
     if _event_stopped(event):
         return
     yield event.plain_result("✂️ 正在切割图片...")
+    if _event_stopped(event):
+        return
     start = time.perf_counter()
     files = await _split_stickers(plugin, path, grid)
     split_duration = time.perf_counter() - start
@@ -243,7 +247,7 @@ async def _split_stickers(plugin, path: str, grid: tuple[int, int] | None) -> li
             if files:
                 return files
         rows, cols = grid or (None, None)
-        return await asyncio.to_thread(
+        return await run_split_worker(
             split_image,
             path,
             rows=6,
@@ -252,6 +256,8 @@ async def _split_stickers(plugin, path: str, grid: tuple[int, int] | None) -> li
             ai_rows=rows,
             ai_cols=cols,
         )
+    except SplitLimitError:
+        raise
     except Exception as exc:
         logger.error(f"切割图片时发生异常: {redact_text(exc)[:240]}")
         return []

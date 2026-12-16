@@ -459,11 +459,13 @@ DashScope（阿里云百炼）provider，接入原生 multimodal-generation 同�
 | `SmartMemeSplitter` | 当前智能表情包网格检测器 |
 | `AIMemeSplitter` | 根据指定行列进行视觉辅助切分 |
 | `ai_split_with_rows_cols(image_path, rows, cols, output_dir, file_prefix, base_image)` | 使用行列数执行切分 |
-| `resolve_split_source_to_path(source, image_input_mode="force_base64", api_client=None, download_qq_image_fn=None, logger_obj=logger)` | 将切图输入源解析为本地路径 |
+| `resolve_split_source_to_path(source, *, manual=False, ...)` | 限量解析切图源并在解码前检查文件头 |
 | `split_image(image_path, rows=6, cols=4, output_dir=None, bboxes=None, manual_rows=None, manual_cols=None, use_sticker_cutter=False, ai_rows=None, ai_cols=None)` | 切图主入口 |
 | `create_zip(files, output_filename=None)` | 打包切图文件 |
 
-`split_image()` 每次使用独立的切片目录。有效的外部裁剪框优先，其次按手动行列等分，不为手动切片扩边。两者都没有生成裁剪框时，才依次尝试显式网格、实线网格、密集表情图和视觉模型识别的行列，最后回退到自适应切分与智能网格。
+`split_image()` 每次使用独立的切片目录。有效的外部裁剪框优先，其次按手动行列等分。自动切图先检查预裁剪是否会破坏原图的实线网格，再尝试显式网格、实线网格、密集表情图和视觉模型识别的行列，最后回退到自适应切分与智能网格。
+
+`split_limits.py` 统一限制源图字节数、尺寸、切片数和并发。超限抛出 `SplitLimitError`，不改用其他算法重试。具体限制见[切图指令](../docs/usage.md#切图指令)。
 
 ### `sticker_cutter.py`
 
@@ -601,7 +603,7 @@ _prepare_foreground()
 注意事项：
 
 - `normalize_reference_image_input()` 是 API provider 处理参考图时的核心工具，通过 `GeminiAPIClient._normalize_reference_image_input()` 复用。
-- `resolve_image_source_to_path()` 是 `/切图` 将 URL/base64/data URI 转成本地文件的核心工具。
+- `/切图` 和表情包使用 `split_source.py` 限量获取源图，URL 下载复用 `RemoteFetchService` 的流式计数和文件头探测。
 - `AvatarManager` 负责头像获取，通常通过 `AvatarHandler` 或 `ImageHandler` 间接使用。
 - `upload_file_stream()` 只作为发送失败后的兜底路径使用，常规图片发送仍由 `MessageSender.dispatch_send_results()` 构造。
 

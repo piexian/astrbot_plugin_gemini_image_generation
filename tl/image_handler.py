@@ -101,7 +101,11 @@ class ImageHandler:
         return valid
 
     async def download_qq_image(
-        self, url: str, event: AstrMessageEvent | None = None
+        self,
+        url: str,
+        event: AstrMessageEvent | None = None,
+        *,
+        adapter_only: bool = False,
     ) -> str | None:
         """对QQ图床/nt.qq.com做特殊处理，优先通过适配器取二进制，失败再走HTTP"""
         try:
@@ -129,6 +133,8 @@ class ImageHandler:
                         if resp.get("url"):
                             return resp["url"]
                         if resp.get("file") and Path(resp["file"]).exists():
+                            if adapter_only:
+                                return resp["file"]
                             mime_guess = f"image/{Path(resp['file']).suffix.lstrip('.') or 'png'}"
                             data = encode_file_to_base64(resp["file"])
                             return f"data:{mime_guess};base64,{data}"
@@ -150,13 +156,16 @@ class ImageHandler:
                             if resp.get("url"):
                                 return resp["url"]
                             if resp.get("file") and Path(resp["file"]).exists():
+                                if adapter_only:
+                                    return resp["file"]
                                 mime_guess = f"image/{Path(resp['file']).suffix.lstrip('.') or 'png'}"
                                 data = encode_file_to_base64(resp["file"])
                                 return f"data:{mime_guess};base64,{data}"
 
             except Exception as e:
                 logger.debug(f"适配器获取 nt.qq/qpic 图片失败，回退HTTP: {e}")
-
+            if adapter_only:
+                return None
             headers = {
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
