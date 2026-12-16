@@ -1582,8 +1582,13 @@ def split_image(
             if boxes:
                 logger.debug(f"使用外部提供的裁剪框，共 {len(boxes)} 个")
 
+        if not boxes and manual_rows and manual_cols:
+            boxes = generate_manual_boxes(manual_rows, manual_cols)
+            if boxes:
+                logger.debug(f"使用手动网格裁剪: {manual_cols} x {manual_rows}")
+
         precomputed_grid_boxes: list[tuple[int, int, int, int]] = []
-        if not boxes and not (manual_rows and manual_cols):
+        if not boxes:
             grid_splitter = SmartMemeSplitter()
             precomputed_grid_boxes = grid_splitter.detect_grid(img, debug=True)
             if looks_like_explicit_grid_sheet(
@@ -1604,12 +1609,6 @@ def split_image(
                 logger.debug(
                     f"检测到黑色实线规则表情包，优先使用显式网格切分，共 {len(boxes)} 个裁剪框"
                 )
-
-        # 手动切割优先级：外部裁剪框 > 手动指定 > AI > 智能切分
-        if not boxes and manual_rows and manual_cols:
-            boxes = generate_manual_boxes(manual_rows, manual_cols)
-            if boxes:
-                logger.debug(f"使用手动网格裁剪: {manual_cols} x {manual_rows}")
 
         if not boxes and looks_like_dense_sticker_sheet(img):
             dashed_grid = _detect_dashed_grid_boxes(img, target_rows=4, target_cols=4)

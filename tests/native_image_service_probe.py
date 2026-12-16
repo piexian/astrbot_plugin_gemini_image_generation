@@ -140,9 +140,22 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
 
             plugin = ctx.get_registered_star(PLUGIN).star_cls
 
+            sheet = Image.new("RGB", (400, 400), "white")
+            for edge in (100, 200, 300):
+                sheet.paste("black", (edge - 4, 0, edge + 4, 400))
+                sheet.paste("black", (0, edge - 4, 400, edge + 4))
+            grid_png = BytesIO()
+            sheet.save(grid_png, "PNG")
+
             def split(text):
-                images = [AstrImage.fromBytes(png.getvalue())]
+                images = [AstrImage.fromBytes(grid_png.getvalue())]
                 return _invoke_command(ctx, PLUGIN, "split_image_command", text, images)
+
+            # 同一张实线网格图在自动模式下应切出 16 张，手动模式按用户指定的行列切分。
+            _, results = split("切图")
+            _, _, automatic = [result async for result in results]
+            (auto_node,) = automatic.chain
+            assert sum(isinstance(item, AstrImage) for item in auto_node.content) == 16
 
             # 宿主会把首个纯数字参数转成整数，需从完整命令还原列数和行数。
             for text, cols, rows in (
