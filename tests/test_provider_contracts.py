@@ -233,3 +233,68 @@ async def test_google_non_list_candidates_raises_invalid_response(monkeypatch):
     assert any(
         "candidates 不是列表" in str(args[0]) for args in logged_warnings if args
     )
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_strips_inline_data_images_after_image_parse(monkeypatch):
+    data_uri = "data:image/png;base64,iVBORw0KGgo="
+    image_path = "/tmp/openai_compat_data_uri.png"
+
+    saved_payloads: list[str] = []
+
+    async def save_data_uri(value: str, _fmt: str):
+        saved_payloads.append(value)
+        return image_path
+
+    monkeypatch.setattr("tl.api.openai_compat.save_base64_image", save_data_uri)
+
+    async def parse_data_uri(value: str):
+        assert value == data_uri
+        return None, image_path
+
+    async def extract_from_content(text: str):
+        return [], []
+
+    client = SimpleNamespace(
+        _collect_fallback_texts=lambda response_data: [],
+        _request_http_proxy=lambda request_config: None,
+        _request_has_proxy=lambda request_config: False,
+        _find_image_urls_in_text=lambda text: [data_uri] if data_uri in text else [],
+        _parse_data_uri=parse_data_uri,
+        _extract_from_content=extract_from_content,
+    )
+    provider = get_api_provider("openai_compat")
+
+    async def parse(content: str):
+        return await provider.parse_response(
+            client=client,
+            response_data={"choices": [{"message": {"content": content}}]},
+            session=None,
+        )
+
+    _, image_paths, text_content, _ = await parse(data_uri)
+    assert image_paths == [image_path]
+    assert text_content is None
+
+    _, image_paths, text_content, _ = await parse(f"结果：{data_uri}完成")
+    assert image_paths == [image_path]
+    assert text_content == "结果：完成"
+    assert "data:image" not in text_content
+
+    unpadded_data_uri = "data:image/png;base64,QUJD"
+    _, image_paths, text_content, _ = await parse(f"{unpadded_data_uri} Done")
+    assert image_paths == [image_path]
+    assert text_content == "Done"
+    assert saved_payloads == ["QUJD"]
+
+    folded_data_uri = "data:image/png;base64,iVBOR\r\nw0KGgo="
+    _, image_paths, text_content, _ = await parse(
+        f"{folded_data_uri}\nHere is your image"
+    )
+    assert image_paths == [image_path]
+    assert text_content == "Here is your image"
+    assert saved_payloads == ["QUJD", "iVBORw0KGgo="]
+
+    with pytest.raises(APIError) as excinfo:
+        await parse("仅文字")
+    assert excinfo.value.error_type == "no_image_retry"

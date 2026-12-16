@@ -15,6 +15,7 @@ import aiohttp
 from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
+from ..text_utils import IMAGE_DATA_URI_RE, strip_inline_data_images
 from ..tl_utils import save_base64_image
 from .base import ProviderRequest
 from .provider_limits import MAX_REFERENCE_IMAGES_OPENAI_COMPAT
@@ -544,15 +545,11 @@ class OpenAICompatProvider:
                     if cleaned_url not in image_urls:
                         image_urls.append(cleaned_url)
 
-                loose_matches = re.finditer(
-                    r"data:image/([a-zA-Z0-9.+-]+);base64,([-A-Za-z0-9+/=_\\s]+)",
-                    text_content,
-                    flags=re.IGNORECASE,
-                )
+                loose_matches = IMAGE_DATA_URI_RE.finditer(text_content)
                 for m in loose_matches:
                     fmt = m.group(1)
                     b64_raw = m.group(2)
-                    b64_clean = re.sub(r"\\s+", "", b64_raw)
+                    b64_clean = re.sub(r"\s+", "", b64_raw)
                     image_path = await save_base64_image(b64_clean, fmt.lower())
                     if image_path:
                         image_urls.append(image_path)
@@ -603,6 +600,8 @@ class OpenAICompatProvider:
             logger.debug(
                 f"🖼️ OpenAI 收集到 {len(image_paths) or len(image_urls)} 张图片"
             )
+            if text_content:
+                text_content = strip_inline_data_images(text_content) or None
             return image_urls, image_paths, text_content, thought_signature
 
         if text_content:
