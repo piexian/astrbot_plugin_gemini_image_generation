@@ -137,10 +137,21 @@ class ReferenceResolver:
             )
         images = [str(item) for item in images or [] if item]
         if not images:
+            settings = self._current_settings()
+            if settings.history_enabled and getattr(
+                self.generation_tracker, "enabled", True
+            ):
+                message = (
+                    "当前消息没有图片；若要修改上一张生成图，可改用 gen:last，"
+                    "或用 gemini_image_lookup 的 history 查询 gen: 标识；"
+                    "否则请用户重新发送图片或引用带图消息"
+                )
+            else:
+                message = "当前消息没有图片；请用户重新发送图片或引用带图消息"
             _fail(
                 spec.token,
                 "reference_resolve_failed",
-                _item(spec.token, "当前消息没有图片"),
+                _item(spec.token, message),
             )
         resolved.message_images.extend(images)
         resolved.sources.append(

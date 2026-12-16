@@ -165,7 +165,7 @@ def _build_tool_base_properties() -> dict[str, Any]:
             "items": {"type": "string"},
             "description": (
                 "可选。要作为参考图的图片，每项是下列写法之一："
-                "current（当前消息和被引用消息里的图片）、"
+                "current（仅当前消息和被引用消息里的图片，不读取聊天历史中的图片）、"
                 "avatar:sender（发送者头像）、"
                 "avatar:mentioned（消息里 @ 到的用户头像）、"
                 "avatar:用户ID（任意指定用户的头像）、"
@@ -221,11 +221,13 @@ def _build_tool_description(plugin: Any) -> str:
         "当当前对话需要图像生成、绘画、改图、换风格或手办化时调用此函数。"
         "有现成的提示词模板时，先用 gemini_image_lookup 查询，kind 设为 templates，"
         "再用 template 直接套用，prompt 只写主体或附加要求。"
-        "基于已有图片生成时传 references：对话中出现“改成”“变成”“基于”“修改”“改图”等词，"
-        '传 ["current"]；提到“根据我”“我的头像”传 ["avatar:sender"]；@了某人传 '
+        "基于已有图片生成时传 references："
+        '仅当当前消息或被引用消息确实包含图片时才传 ["current"]；'
+        "两者都没有图片时不要传 current；"
+        '提到“根据我”“我的头像”传 ["avatar:sender"]；@了某人传 '
         '["avatar:mentioned"]；知道目标用户 ID 时传 ["avatar:用户ID"]，无需重复 @；'
-        '要在上一张生成图的基础上继续修改传 ["gen:last"]，'
-        "也可以用 gemini_image_lookup 的 history 取得 gen: 标识。"
+        '要在上一张生成图的基础上继续修改传 ["gen:last"]；'
+        "更早的生成图先用 gemini_image_lookup（kind=history）查询 gen: 标识。"
         "模型和参数取值用 gemini_image_lookup 查询，kind 设为 models，不要猜测。"
         "此工具由宿主在后台执行，完成后结果会重新唤醒你；需要发图时调用 send_message_to_user。"
         "deliver 设为 return 时不发给用户，只返回图片路径，用于需要自己处理图片的场景。"
@@ -1540,9 +1542,17 @@ async def _prepare_single_request(
         and template.reference == "required"
         and not (references.images or references.avatars)
     ):
+        history_enabled = bool(
+            getattr(getattr(plugin, "generation_tracker", None), "enabled", False)
+        )
+        previous_generation_hint = (
+            '修改上一张生成图时传 ["gen:last"]，' if history_enabled else ""
+        )
         return None, (
             f"❌ 模板「{template.name}」需要参考图，未启动生成；"
-            '请在 references 里提供，例如 ["current"]'
+            '请在 references 里按图片来源选择：当前消息或被引用消息含图时传 ["current"]，'
+            f"{previous_generation_hint}"
+            '或使用头像 ["avatar:sender"] / ["avatar:mentioned"] / ["avatar:用户ID"]'
         )
 
     raw_resolution = kwargs.get("resolution") or None
