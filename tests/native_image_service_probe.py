@@ -154,7 +154,10 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             ):
                 event, results = split(text)
                 if text == "切图 4 2":
-                    event.message_obj.raw_message = {"message": text}
+                    event.message_obj.raw_message = {
+                        "message": [{"type": "text", "data": {"text": text}}],
+                        "raw_message": f"/{text}",
+                    }
                     event.message_str = "切图"
                 event.message_obj.self_id = None
                 progress, _, forwarded = [result async for result in results]

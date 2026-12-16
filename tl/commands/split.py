@@ -23,7 +23,15 @@ def _grid_text(event: AstrMessageEvent, grid: str | int | None) -> str:
     """先从正文和原消息还原网格，最后才用宿主传入的首个参数。"""
     raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
     if isinstance(raw, dict):
-        raw = raw.get("message") or raw.get("raw_message")
+        raw = raw.get("raw_message") or raw.get("message")
+    if isinstance(raw, list):
+        raw = " ".join(
+            str(part["data"].get("text") or "")
+            for part in raw
+            if isinstance(part, dict)
+            and isinstance(part.get("data"), dict)
+            and part.get("type") == "text"
+        )
 
     text = command_prompt(event.message_str, "", "切图")
     for value in (text, raw, grid):
