@@ -14,6 +14,8 @@ import cv2
 import numpy as np
 from astrbot.api import logger
 
+from .split_limits import SplitLimitError, check_slice_count
+
 # (x1, y1, x2, y2)
 Box = tuple[int, int, int, int]
 
@@ -440,6 +442,8 @@ class StickerCutter:
                     f"使用自适应黑描边分割，共 {len(adaptive_crops)} 个裁剪结果"
                 )
                 return adaptive_crops, adaptive_debug
+        except SplitLimitError:
+            raise
         except Exception as e:
             logger.debug(f"自适应黑描边分割失败，回退主体吸附算法: {e}")
 
@@ -449,6 +453,7 @@ class StickerCutter:
         mains, attaches = self._classify_regions(regions)
         merged_boxes = self._attach_regions(mains, attaches)
         final_boxes = self._suppress_overlapping(merged_boxes)
+        check_slice_count(len(final_boxes))
         final_boxes = sorted(final_boxes, key=lambda b: (b[1] // 50, b[0]))
 
         crops: list[np.ndarray] = []

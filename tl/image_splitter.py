@@ -7,11 +7,14 @@ import cv2
 import numpy as np
 from astrbot.api import logger
 
-from .tl_utils import (
-    get_temp_dir,
-    is_valid_base64_image_str,
-    resolve_image_source_to_path,
+from .split_limits import (
+    SplitLimitError,
+    check_dimensions,
+    check_slice_count,
+    read_split_image,
 )
+from .split_source import resolve_split_source_to_path as resolve_split_source_to_path
+from .tl_utils import get_temp_dir
 
 
 class LegacySmartMemeSplitter:
@@ -754,9 +757,10 @@ class AIMemeSplitter:
         base_image: np.ndarray | None = None,
     ) -> list[str]:
         """根据指定行列切分图像"""
-        img_original = base_image if base_image is not None else cv2.imread(image_path)
-        if img_original is None:
-            raise ValueError(f"无法读取图像: {image_path}")
+        check_slice_count(rows * cols)
+        img_original = (
+            base_image if base_image is not None else _decode_source(image_path)
+        )
 
         if debug:
             self.process_steps["1_original"] = img_original.copy()
@@ -801,6 +805,7 @@ class AIMemeSplitter:
             logger.debug("未检测到有效的表情包区域")
             return []
 
+        check_slice_count(len(boxes))
         Path(output_dir).mkdir(parents=True, exist_ok=True)
         saved_files: list[str] = []
         for idx, (x, y, w_box, h_box) in enumerate(boxes, 1):
@@ -837,6 +842,8 @@ def ai_split_with_rows_cols(
             base_image=base_image,
         )
         return files or []
+    except SplitLimitError:
+        raise
     except Exception as e:
         logger.debug(f"AI 行列切分失败: {e}")
         return []
@@ -931,6 +938,40 @@ def _collect_projection_bands(
     return bands
 
 
+def _inner_bands(
+    bands: list[tuple[int, int, int, float]], length: int
+) -> tuple[list[tuple[int, int, int, float]], int, int]:
+    """剔除贴边峰带，只有贯穿边缘的黑线才作为裁剪边界。"""
+    margin = max(4, round(length * 0.02))
+    start, stop = 0, length
+    inner = []
+    for band in bands:
+        first, last, _, score = band
+        if first <= margin:
+            if first == 0 and score >= 250:
+                start = last + 1
+        elif last >= length - margin:
+            if last == length - 1 and score >= 250:
+                stop = first
+        else:
+            inner.append(band)
+    return inner, start, stop
+
+
+def _regular_spacing(lines: list[int], length: int, allowed_cv: float) -> bool:
+    """外加黑框按框内间距判断，画在格内的黑框按原图间距判断。"""
+    spans = np.diff(lines)
+    if np.min(spans) < length * 0.08:
+        return False
+    if np.std(spans) <= np.mean(spans) * allowed_cv:
+        return True
+    if lines[0] == 0 and lines[-1] == length:
+        return False
+    spans[0] += lines[0]
+    spans[-1] += length - lines[-1]
+    return bool(np.std(spans) <= np.mean(spans) * allowed_cv)
+
+
 def _detect_solid_grid_boxes(
     source_img: np.ndarray,
     *,
@@ -1003,39 +1044,24 @@ def _detect_solid_grid_boxes(
         v_thresh,
     )
 
-    edge_margin_y = max(4, int(round(h * 0.02)))
-    edge_margin_x = max(4, int(round(w * 0.02)))
-    # 粗外框的投影峰值可能远离边缘，按整条线带的位置排除外框。
-    hbands = [
-        band
-        for band in hbands
-        if band[0] > edge_margin_y and band[1] < h - edge_margin_y
-    ]
-    vbands = [
-        band
-        for band in vbands
-        if band[0] > edge_margin_x and band[1] < w - edge_margin_x
-    ]
-    hbands = sorted(hbands, key=lambda item: item[2])
-    vbands = sorted(vbands, key=lambda item: item[2])
+    hbands, top, bottom = _inner_bands(hbands, h)
+    vbands, left, right = _inner_bands(vbands, w)
 
     row_count = len(hbands) + 1
     col_count = len(vbands) + 1
     if row_count < min_rows or col_count < min_cols:
         return None
-    if row_count > max_rows or col_count > max_cols:
+
+    row_lines = [top, *[band[2] for band in hbands], bottom]
+    col_lines = [left, *[band[2] for band in vbands], right]
+    allowed_cv = 0.1 + 0.08 / max(1, min(row_count, col_count) - 1)
+    if not _regular_spacing(row_lines, h, allowed_cv):
+        return None
+    if not _regular_spacing(col_lines, w, allowed_cv):
         return None
 
-    row_lines = [0, *[band[2] for band in hbands], h]
-    col_lines = [0, *[band[2] for band in vbands], w]
-    row_heights = np.diff(np.array(row_lines, dtype=np.float32))
-    col_widths = np.diff(np.array(col_lines, dtype=np.float32))
-    if np.min(row_heights) < h * 0.08 or np.min(col_widths) < w * 0.08:
-        return None
-    row_cv = float(np.std(row_heights) / (np.mean(row_heights) + 1e-6))
-    col_cv = float(np.std(col_widths) / (np.mean(col_widths) + 1e-6))
-    allowed_cv = 0.1 + 0.08 / max(1, min(row_count, col_count) - 1)
-    if row_cv > allowed_cv or col_cv > allowed_cv:
+    check_slice_count(row_count * col_count)
+    if row_count > max_rows or col_count > max_cols:
         return None
 
     median_h_band = float(
@@ -1048,20 +1074,20 @@ def _detect_solid_grid_boxes(
     band_pad_x = max(1, int(round(median_v_band * 0.35)))
 
     row_spans: list[tuple[int, int]] = []
-    prev_end = 0
+    prev_end = top
     for band_start, band_end, _, _ in hbands:
         safe_start = max(prev_end, band_start - band_pad_y)
         row_spans.append((prev_end, safe_start))
         prev_end = min(h, band_end + 1 + band_pad_y)
-    row_spans.append((prev_end, h))
+    row_spans.append((prev_end, bottom))
 
     col_spans: list[tuple[int, int]] = []
-    prev_end = 0
+    prev_end = left
     for band_start, band_end, _, _ in vbands:
         safe_start = max(prev_end, band_start - band_pad_x)
         col_spans.append((prev_end, safe_start))
         prev_end = min(w, band_end + 1 + band_pad_x)
-    col_spans.append((prev_end, w))
+    col_spans.append((prev_end, right))
 
     if any((y2 - y1) <= h * 0.06 for y1, y2 in row_spans):
         return None
@@ -1215,32 +1241,13 @@ def _detect_dashed_grid_boxes(
     )
 
 
-async def resolve_split_source_to_path(
-    source: str,
-    *,
-    image_input_mode: str = "force_base64",
-    api_client=None,
-    download_qq_image_fn=None,
-    logger_obj=logger,
-) -> str | None:
-    """
-    将切图指令收到的图片源统一解析为本地文件路径，内部复用 tl_utils 逻辑。
-
-    Args:
-        source: 图片源（URL/文件/base64/data URL）
-        image_input_mode: 图片输入模式，统一转为 base64
-        api_client: 用于 normalize 的 API 客户端
-        download_qq_image_fn: 处理 qpic 等直链的下载函数
-        logger_obj: 日志对象
-    """
-    return await resolve_image_source_to_path(
-        source,
-        image_input_mode=image_input_mode,
-        api_client=api_client,
-        download_qq_image_fn=download_qq_image_fn,
-        is_valid_checker=is_valid_base64_image_str,
-        logger_obj=logger_obj,
-    )
+def _decode_source(image_path: str, *, manual: bool = False) -> np.ndarray:
+    data = read_split_image(image_path, manual=manual)
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+    if image is None:
+        raise SplitLimitError("图片无法解码，请更换图片。")
+    check_dimensions(image.shape[1], image.shape[0], manual=manual)
+    return image
 
 
 def split_image(
@@ -1271,7 +1278,15 @@ def split_image(
     Returns:
         List[str]: 切分后的图片文件路径列表，按顺序排列
     """
+    manual = (manual_rows or 0) > 0 and (manual_cols or 0) > 0 and not bboxes
+    if manual_rows and manual_cols:
+        check_slice_count(manual_rows * manual_cols, manual=True)
+    if bboxes:
+        check_slice_count(len(bboxes))
+    if ai_rows and ai_cols and not manual and not bboxes:
+        check_slice_count(ai_rows * ai_cols)
     try:
+        img = _decode_source(image_path, manual=manual)
         # 如果未指定输出目录，则使用 AstrBot 共享临时目录（由 AstrBot 统一清理）
         if not output_dir:
             output_dir_path = get_temp_dir() / "split_output"
@@ -1283,11 +1298,6 @@ def split_image(
         final_output_dir = output_dir_path / uuid4().hex
         final_output_dir.mkdir(parents=True)
         output_files = []
-
-        img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
-        if img is None:
-            logger.error(f"无法读取图像: {image_path}")
-            return []
 
         def trim_viewer_chrome(source_img: np.ndarray) -> np.ndarray:
             """裁掉截图中明显的看图器边框/留白，避免退化成机械等分。"""
@@ -1314,7 +1324,7 @@ def split_image(
             if y0 >= int(h * 0.18) or (h - y1) >= int(h * 0.18):
                 return source_img
 
-            trimmed = source_img[y0:y1].copy()
+            trimmed = source_img[y0:y1]
             x0 = 0
             x1 = trimmed.shape[1]
 
@@ -1332,7 +1342,7 @@ def split_image(
                     and left_blank <= int(trimmed_gray.shape[1] * 0.08)
                     and right_blank <= int(trimmed_gray.shape[1] * 0.08)
                 ):
-                    trimmed = trimmed[:, x0:x1].copy()
+                    trimmed = trimmed[:, x0:x1]
                 else:
                     x0 = 0
                     x1 = trimmed_gray.shape[1]
@@ -1342,9 +1352,6 @@ def split_image(
                 f"新尺寸={trimmed.shape[1]}x{trimmed.shape[0]}"
             )
             return trimmed
-
-        original_img = img
-        img = trim_viewer_chrome(original_img)
 
         sticker_crops: list[np.ndarray] | None = None
         sticker_debug: np.ndarray | None = None
@@ -1503,6 +1510,15 @@ def split_image(
                 manual_grid = True
                 logger.debug(f"使用手动网格裁剪: {manual_cols} x {manual_rows}")
 
+        # 预裁剪可能把首尾格里的深色图案当成工具栏，先检查完整网格。
+        trimmed = img if boxes else trim_viewer_chrome(img)
+        if trimmed is not img:
+            solid_grid = _detect_solid_grid_boxes(img)
+            if solid_grid is not None:
+                boxes, grid_row_lines, grid_col_lines, grid_debug = solid_grid
+            else:
+                img = trimmed
+
         precomputed_grid_boxes: list[tuple[int, int, int, int]] = []
         if not boxes:
             grid_splitter = SmartMemeSplitter()
@@ -1520,11 +1536,6 @@ def split_image(
 
         if not boxes:
             solid_grid = _detect_solid_grid_boxes(img)
-            # 截图预裁剪可能把粗黑框当成上下工具栏，破坏首尾两行的等距关系。
-            if solid_grid is None and img is not original_img:
-                solid_grid = _detect_solid_grid_boxes(original_img)
-                if solid_grid is not None:
-                    img = original_img
             if solid_grid is not None:
                 boxes, grid_row_lines, grid_col_lines, grid_debug = solid_grid
                 logger.debug(
@@ -1569,6 +1580,8 @@ def split_image(
                     logger.debug(
                         f"使用自适应贴纸分割，共 {len(sticker_crops)} 个裁剪结果"
                     )
+            except SplitLimitError:
+                raise
             except Exception as e:
                 logger.debug(f"自适应贴纸分割失败: {e}")
                 sticker_crops = None
@@ -1578,24 +1591,14 @@ def split_image(
         if not boxes:
             run_sticker_cutter(debug=True)
 
-        # 如果没有外部裁剪框或手动网格，则使用 SmartMemeSplitter 进行智能切分
         if not boxes and not sticker_crops:
-            if precomputed_grid_boxes:
-                boxes = precomputed_grid_boxes
-            else:
-                splitter = SmartMemeSplitter()
-                boxes = splitter.detect_grid(img, debug=True)
-
-        # 网格切分仍失败时，再次尝试黑描边自适应切分
-        if not boxes and not sticker_crops:
-            logger.debug("网格切分未检测到有效区域，再次尝试自适应贴纸分割")
-            run_sticker_cutter(debug=True)
+            boxes = precomputed_grid_boxes
 
         if not boxes and not sticker_crops:
             logger.warning("智能切分未检测到网格")
             return []
 
-        # 直接保存自适应切分结果，并保留调试图
+        check_slice_count(len(sticker_crops or boxes), manual=manual_grid)
         if sticker_crops:
             try:
                 global_bg_color = estimate_global_background_color(img)
@@ -1650,6 +1653,8 @@ def split_image(
 
         return output_files
 
+    except SplitLimitError:
+        raise
     except Exception as e:
         logger.error(f"Error splitting image: {e}")
         return []

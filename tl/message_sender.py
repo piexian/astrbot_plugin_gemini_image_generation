@@ -18,6 +18,7 @@ from .background_notify import _event_stopped
 from .core.errors import redact_text
 from .image_splitter import create_zip
 from .napcat_stream import upload_file_stream
+from .split_limits import run_split_worker
 from .thought_signature import log_thought_signature_debug
 from .tl_utils import encode_file_to_base64, file_uri_to_path
 from .tl_utils import is_valid_base64_image_str as util_is_valid_base64_image_str
@@ -181,7 +182,7 @@ class MessageSender:
         errors = []
         action = "切片打包"
         try:
-            archive = await asyncio.to_thread(create_zip, files)
+            archive = await run_split_worker(create_zip, files)
             if _event_stopped(event):
                 return None
             if archive:
