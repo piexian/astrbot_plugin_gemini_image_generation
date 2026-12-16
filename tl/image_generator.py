@@ -230,6 +230,10 @@ class ImageGenerator:
             return [], ""
         return trigger.expansion_paths(expansion), expansion.prompt_append
 
+    def keyword_reference_paths(self, prompt: str, current_refs: int) -> list[str]:
+        """返回自动关键词将注入的参考图，供提交前的能力检查复用。"""
+        return self._expand_keyword_refs(prompt, current_refs)[0]
+
     def _prepare_reference_inputs(
         self, reference_images: list[str] | None, avatar_reference: list[str] | None
     ) -> tuple[list[str], int]:

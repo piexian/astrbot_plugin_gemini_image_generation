@@ -83,11 +83,14 @@ async def quick_sticker(plugin, event: AstrMessageEvent, prompt: str):
     if v2_service is None:
         yield event.plain_result("❌ 生成服务尚未初始化")
         return
+    keyword_paths = plugin.image_generator.keyword_reference_paths(
+        prompt, len(images) + len(avatars)
+    )
     allowed, limit_message = await plugin._check_command_generation_limit(
         event,
         requested_provider=requested_provider,
         requested_model=requested_model,
-        has_reference_images=bool(images or avatars),
+        has_reference_images=bool(images or avatars or keyword_paths),
     )
     if not allowed:
         if limit_message:
