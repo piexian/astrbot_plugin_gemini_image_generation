@@ -223,8 +223,8 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             dashed = ImageOps.expand(dashed, border=24, fill="black")
             dashed_source = tmp_path / "dashed-grid.png"
             dashed.save(dashed_source)
-            image_splitter = import_module("tl.image_splitter")
-            dashed_files = image_splitter.split_image(
+            split_image = import_module(plugin.__module__).split.split_image
+            dashed_files = split_image(
                 str(dashed_source),
                 output_dir=str(tmp_path / "dashed-grid-output"),
             )
@@ -270,7 +270,7 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             ):
                 noise_source = tmp_path / f"{name}-noise.png"
                 image.save(noise_source)
-                noise_files = image_splitter.split_image(
+                noise_files = split_image(
                     str(noise_source),
                     output_dir=str(tmp_path / f"{name}-noise-output"),
                 )
