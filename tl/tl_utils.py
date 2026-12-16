@@ -7,7 +7,6 @@ import asyncio
 import base64
 import hashlib
 import os
-import time
 import urllib.parse
 from collections import OrderedDict
 from datetime import datetime
@@ -55,7 +54,7 @@ def _decode_base64_to_temp_file(
         raw_bytes = base64.b64decode(data)
         # 使用 AstrBot 共享临时目录，由 AstrBot 统一清理
         temp_dir = get_temp_dir()
-        tmp_path = temp_dir / f"cut_{int(time.time() * 1000)}_{os.getpid()}.png"
+        tmp_path = temp_dir / f"cut_{uuid4().hex}.png"
         tmp_path.write_bytes(raw_bytes)
 
         if verify_image and cv2.imread(str(tmp_path)) is None:

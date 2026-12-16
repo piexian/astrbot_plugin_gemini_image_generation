@@ -151,6 +151,12 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 images = [AstrImage.fromBytes(grid_png.getvalue())]
                 return _invoke_command(ctx, PLUGIN, "split_image_command", text, images)
 
+            _, results = _invoke_command(
+                ctx, PLUGIN, "split_image_command", "切图 2 13", []
+            )
+            (error,) = [result async for result in results]
+            assert "最多 25 张" in error.get_plain_text()
+
             # 同一张实线网格图在自动模式下应切出 16 张，手动模式按用户指定的行列切分。
             _, results = split("切图")
             _, _, automatic = [result async for result in results]
@@ -180,6 +186,8 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 slices = [item for item in node.content if isinstance(item, AstrImage)]
                 assert len(slices) == cols * rows
                 assert all(Path(item.path).is_file() for item in slices)
+                with Image.open(slices[0].path) as first:
+                    assert first.size == (sheet.width // cols, sheet.height // rows)
 
             with monkeypatch.context() as patch:
                 patch.setattr(plugin.cfg, "enable_sticker_zip", True)

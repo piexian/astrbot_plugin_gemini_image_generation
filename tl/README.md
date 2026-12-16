@@ -462,7 +462,7 @@ DashScope（阿里云百炼）provider，接入原生 multimodal-generation 同�
 | `split_image(image_path, rows=6, cols=4, output_dir=None, bboxes=None, manual_rows=None, manual_cols=None, use_sticker_cutter=False, ai_rows=None, ai_cols=None)` | 切图主入口 |
 | `create_zip(files, output_filename=None)` | 打包切图文件 |
 
-`split_image()` 优先使用有效的外部裁剪框，其次按手动指定的行列等分。两者都没有生成裁剪框时，才依次尝试显式网格、实线网格、密集表情图和视觉模型识别的行列，最后回退到自适应切分与智能网格。
+`split_image()` 每次使用独立的切片目录。有效的外部裁剪框优先，其次按手动行列等分，不为手动切片扩边。两者都没有生成裁剪框时，才依次尝试显式网格、实线网格、密集表情图和视觉模型识别的行列，最后回退到自适应切分与智能网格。
 
 ### `sticker_cutter.py`
 

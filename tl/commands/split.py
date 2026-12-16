@@ -18,6 +18,8 @@ from .routing import command_prompt
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
 
+MAX_MANUAL_SLICES = 25
+
 
 def _grid_text(event: AstrMessageEvent, grid: str | int | None) -> str:
     """先从正文和原消息还原网格，最后才用宿主传入的首个参数。"""
@@ -47,8 +49,8 @@ def _grid_text(event: AstrMessageEvent, grid: str | int | None) -> str:
 def _parse_manual_grid(text: str) -> tuple[int | None, int | None]:
     """按列、行顺序识别分隔符写法或两位紧凑写法。"""
     match = (
-        re.match(r"^(\d{1,2})\s*[xX*]\s*(\d{1,2})", text)
-        or re.match(r"^(\d{1,2})\s+(\d{1,2})", text)
+        re.match(r"^(\d+)\s*[xX*]\s*(\d+)", text)
+        or re.match(r"^(\d+)\s+(\d+)", text)
         or re.fullmatch(r"(\d)(\d)", text)
     )
     if match:
@@ -64,7 +66,17 @@ async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int |
         return
 
     text = _grid_text(event, grid)
-    manual_cols, manual_rows = _parse_manual_grid(text)
+    try:
+        manual_cols, manual_rows = _parse_manual_grid(text)
+    except ValueError:
+        yield event.plain_result("网格数字过长，请重新指定列数和行数。")
+        return
+    if manual_cols and manual_rows and manual_cols * manual_rows > MAX_MANUAL_SLICES:
+        yield event.plain_result(
+            f"手动切图最多 {MAX_MANUAL_SLICES} 张，请调整网格大小。"
+        )
+        return
+
     use_sticker_cutter = "吸附" in text
     if use_sticker_cutter:
         logger.info("检测到吸附关键词，优先使用自适应贴纸切分")
