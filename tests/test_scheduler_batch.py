@@ -137,7 +137,7 @@ def parent(children, *, cost=1):
 
 
 def make_scheduler(tmp_path, provider, **kwargs):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     return JobScheduler(store, provider=provider, **kwargs), store
 
 

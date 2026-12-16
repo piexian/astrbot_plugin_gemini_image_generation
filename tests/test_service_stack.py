@@ -145,24 +145,11 @@ async def test_stack_close_is_idempotent(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_stack_import_legacy_disabled_by_default(tmp_path):
+async def test_stack_recovery_ignores_background_task_json(tmp_path):
     data_dir = tmp_path / "store"
     data_dir.mkdir()
     (data_dir / "background_tasks.json").write_text(
-        json.dumps(
-            {
-                "tasks": {
-                    "legacy-1": {
-                        "task_id": "legacy-1",
-                        "status": "succeeded",
-                        "message": "legacy",
-                        "total_items": 1,
-                        "items": [],
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
+        json.dumps({"tasks": {"legacy-1": {"status": "running"}}}), encoding="utf-8"
     )
     service = build_generation_stack(
         _FakeClient(),
@@ -170,18 +157,11 @@ async def test_stack_import_legacy_disabled_by_default(tmp_path):
         data_dir,
         (),
     )
-    await service.close()
-    connection = sqlite3.connect(data_dir / "jobs.sqlite3")
     try:
-        jobs = connection.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-        imports = connection.execute(
-            "SELECT COUNT(*) FROM legacy_imports WHERE source = ?",
-            ("background_tasks.json",),
-        ).fetchone()[0]
+        assert await service.get_status("legacy-1") is None
+        assert await service.recover() == []
     finally:
-        connection.close()
-    assert jobs == 0
-    assert imports == 0
+        await service.close()
 
 
 class _RecordingReferenceService:

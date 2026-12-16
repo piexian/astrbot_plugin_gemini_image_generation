@@ -99,7 +99,7 @@ ruff format --check . --line-length 88 --exclude plans,docs,templates
 `tl/core/` 是入口无关的调度核心：
 
 - `models.py`、`requests.py`、`states.py`：Job、请求、结果与状态机。
-- `job_store.py`、`job_schema.py`：SQLite 持久化、迁移与恢复。
+- `job_store.py`：SQLite 任务持久化、表结构升级与崩溃恢复。直接调用 `SQLiteJobStore` 或 `build_generation_stack()` 时，请移除 `import_legacy` 参数。
 - `scheduler.py`、`service.py`：提交、父子 Job、deadline、取消、投递与关闭。
 - `router.py`、`dispatch.py`、`legacy_adapter.py`：Provider contract、旧客户端适配与补足张数。
 - `reference_service.py`、`remote_fetch.py`、`path_policy.py`：参考图、临时句柄、下载与路径/网络安全。

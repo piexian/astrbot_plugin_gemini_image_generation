@@ -10,7 +10,9 @@ v2 把入口收敛为同一条链路：入口只转换 `GenerationRequest` 和�
 
 ## 现状
 
-命令、LLM 工具（单图与批量）、WebUI 创作台和公开 SDK 已全部由 v2 执行，旧调度核心与 `scheduler_v2` / `scheduler_v2_sessions` 灰度配置已移除。`tl_api` 仍是供应商客户端的统一入口；`GenerationTracker` 与 `BackgroundTaskManager` 继续承载 `generation_history.json`、`background_tasks.json` 的旧数据格式与损坏恢复，不再各自调度生成。
+命令、LLM 工具（单图与批量）、WebUI 创作台和公开 SDK 已全部由 v2 执行，旧调度核心与 `scheduler_v2` / `scheduler_v2_sessions` 灰度配置已移除。`tl_api` 仍是供应商客户端的统一入口。
+
+`JobStore` 在 `v2/jobs.sqlite3` 中保存调度状态。`GenerationTracker` 和 `BackgroundTaskManager` 分别管理插件数据目录下的 `generation_history.json` 和 `background_tasks.json`，这两个文件不导入任务库。
 
 - 目标架构、状态机、Provider contract、资源与安全边界：[scheduler-v2.md](scheduler-v2.md)
 - 升级后的行为差异、数据兼容与维护操作：[migration.md](migration.md)

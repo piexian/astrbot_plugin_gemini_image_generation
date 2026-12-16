@@ -98,7 +98,7 @@ def request(*, timeout: float = 2.0, references: tuple[str, ...] = ()):
 
 
 def make_scheduler(tmp_path, provider=None, **kwargs):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     scheduler = JobScheduler(store, provider=provider or FakeProvider(), **kwargs)
     return scheduler, store
 
@@ -293,7 +293,7 @@ async def test_lease_write_timeout_reports_deadline_exceeded(tmp_path):
             await asyncio.sleep(0.5)
             return await super().add_lease(lease)
 
-    store = SlowLeaseStore(tmp_path, import_legacy=False)
+    store = SlowLeaseStore(tmp_path)
     scheduler = JobScheduler(store, provider=FakeProvider())
     try:
         handle = await scheduler.submit(request(timeout=0.05))
@@ -332,7 +332,7 @@ async def test_all_resource_leases_are_released(tmp_path):
 
 @pytest.mark.asyncio
 async def test_restart_recovery_status_is_observable(tmp_path):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job(
         job_id="restart-job",
         request=request(),
@@ -340,7 +340,7 @@ async def test_restart_recovery_status_is_observable(tmp_path):
     )
     await store.create(job)
     await store.close()
-    restored_store = SQLiteJobStore(tmp_path, import_legacy=False)
+    restored_store = SQLiteJobStore(tmp_path)
     scheduler = JobScheduler(restored_store, provider=FakeProvider())
     try:
         snapshot = await scheduler.get_status(job.job_id)
@@ -387,7 +387,7 @@ async def test_heartbeat_keeps_long_provider_owner_live(tmp_path):
         handle = await scheduler.submit(request(timeout=2.0))
         await provider.started.wait()
         await asyncio.sleep(0.3)
-        second = SQLiteJobStore(tmp_path, import_legacy=False, stale_owner_timeout=0.2)
+        second = SQLiteJobStore(tmp_path, stale_owner_timeout=0.2)
         snapshot = await second.get(handle.job_id)
         assert snapshot is not None
         assert snapshot.state is JobState.RUNNING
@@ -565,7 +565,7 @@ async def test_legacy_adapter_end_to_end_with_reference_service(tmp_path):
         client, provider="gemini", model="gemini-x", candidate_id="cand-1"
     )
     router = ProviderRouter([ProviderCandidate(adapter, "cand-1")])
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     harness = _ReferenceStoreHarness(service)
     scheduler = JobScheduler(store, provider=router, reference_store=harness)
     try:
@@ -769,7 +769,7 @@ async def test_wait_waits_for_registration_after_terminal_commit(tmp_path):
     """终态已提交而登记未发生时，wait() 等任务收尾再读运行时结果。"""
     gate = asyncio.Event()
     artifacts = ("/tmp/runtime/race.png",)
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     scheduler = JobScheduler(store, provider=StaticArtifactsProvider(artifacts))
     scheduler.store = _GatedSaveStore(store, gate)
     try:
@@ -1920,7 +1920,7 @@ async def test_committed_release_write_keeps_lease_released(tmp_path, monkeypatc
 async def test_deadline_preserves_committed_lease_write_outcome(tmp_path):
     class SlowAddLeaseStore(SQLiteJobStore):
         def __init__(self, path):
-            super().__init__(path, import_legacy=False)
+            super().__init__(path)
             self._delay_next_add_lease = False
 
         async def add_lease(self, lease):

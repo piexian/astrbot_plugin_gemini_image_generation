@@ -20,8 +20,8 @@ v2 已全量覆盖命令、LLM 工具单图/批量、WebUI 创作台和公开 SD
 
 - v2 任务库位于插件数据目录的 `v2/`，主要文件为 `jobs.sqlite3`，使用 SQLite WAL。
 - 生成历史继续使用旧格式与 `partial_success` 等兼容状态；v2 Job ID 比旧记录更长，调用方应将其视为不透明字符串。
-- 临时参考图句柄是进程内资源，崩溃后不保证可恢复；恢复出的无运行属主任务按 interrupted/orphaned 处理，不自动重放。
-- 旧 `background_tasks.json` 和 `generation_history.json` 的兼容导入与损坏恢复逻辑保留。
+- 临时参考图句柄只在当前进程有效。重启后，调度器会[恢复任务状态](scheduler-v2.md#持久化与恢复)，不会自动重新生成图片。
+- 插件仍在数据目录下读写 `generation_history.json` 和 `background_tasks.json`。任务库不再导入 `v2/` 下的同名文件，已经写入 SQLite 的记录会保留。升级时无需移动或删除这些文件。
 
 ## 数据维护
 
