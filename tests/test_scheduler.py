@@ -242,10 +242,10 @@ async def test_cancel_after_deadline_is_reported_as_timeout(tmp_path):
     provider = _BlockingExecuteProvider()
     scheduler, _ = make_scheduler(tmp_path, provider)
     try:
-        handle = await scheduler.submit(request(timeout=0.05))
-        await provider.started.wait()
+        handle = await scheduler.submit(request(timeout=0.5))
+        await asyncio.wait_for(provider.started.wait(), timeout=2.0)
         # 截止时间已过但路由器宽限期仍在运行时，内部取消必须按超时收尾。
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(0.6)
         scheduler._tasks[handle.job_id].cancel()
         result = await scheduler.wait(handle.job_id)
         assert result.state is JobState.FAILED
@@ -260,9 +260,9 @@ async def test_user_cancel_after_deadline_stays_cancelled(tmp_path):
     provider = _BlockingExecuteProvider()
     scheduler, _ = make_scheduler(tmp_path, provider)
     try:
-        handle = await scheduler.submit(request(timeout=0.05))
-        await provider.started.wait()
-        await asyncio.sleep(0.1)
+        handle = await scheduler.submit(request(timeout=0.5))
+        await asyncio.wait_for(provider.started.wait(), timeout=2.0)
+        await asyncio.sleep(0.6)
         snapshot = await scheduler.cancel(handle.job_id)
         assert snapshot.state is JobState.CANCELLED
         result = await scheduler.wait(handle.job_id)
@@ -277,9 +277,9 @@ async def test_shutdown_after_deadline_reports_interrupted(tmp_path):
     observer = RecordingObserver()
     provider = _BlockingExecuteProvider()
     scheduler, _ = make_scheduler(tmp_path, provider, observers=[observer])
-    await scheduler.submit(request(timeout=0.05))
-    await provider.started.wait()
-    await asyncio.sleep(0.1)
+    await scheduler.submit(request(timeout=0.5))
+    await asyncio.wait_for(provider.started.wait(), timeout=2.0)
+    await asyncio.sleep(0.6)
     # 关闭导致的取消即便已经过了截止时间，也算中断，不能误报成超时失败。
     await scheduler.close()
     provider.block.set()
