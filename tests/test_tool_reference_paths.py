@@ -10,7 +10,7 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -667,7 +667,15 @@ class _FakeQuoteAt:
 
 
 class _FakeQuoteEvent:
-    def __init__(self, message, *, bot=None, platform="aiocqhttp", group_id="100"):
+    def __init__(
+        self,
+        message,
+        *,
+        bot=None,
+        platform="aiocqhttp",
+        group_id="100",
+        unified_msg_origin="session:a",
+    ):
         self.message_obj = SimpleNamespace(
             message=message,
             self_id="bot-1",
@@ -676,6 +684,7 @@ class _FakeQuoteEvent:
         )
         self.bot = bot
         self.platform = platform
+        self.unified_msg_origin = unified_msg_origin
 
     def get_messages(self):
         return self.message_obj.message
@@ -732,19 +741,22 @@ async def test_aiocqhttp_group_reply_get_msg_fallback(monkeypatch):
     api = _FakeQuoteAPI(fail_sources={failed_url})
     handler = _quote_image_handler(monkeypatch, api)
     call_action = AsyncMock(
-        return_value={
-            "data": {
-                "message_type": "group",
-                "group_id": "100",
-                "message": [
-                    {"type": "image", "data": {"url": current_url}},
-                    {
-                        "type": "image",
-                        "data": {"url": failed_url, "file": "fallback.png"},
-                    },
-                ],
-            }
-        }
+        side_effect=[
+            {
+                "data": {
+                    "message_type": "group",
+                    "group_id": "100",
+                    "message": [
+                        {"type": "image", "data": {"url": current_url}},
+                        {
+                            "type": "image",
+                            "data": {"url": failed_url, "file": "fallback.png"},
+                        },
+                    ],
+                }
+            },
+            {},
+        ]
     )
     bot = SimpleNamespace(api=SimpleNamespace(call_action=call_action))
     event = _FakeQuoteEvent(
@@ -760,7 +772,10 @@ async def test_aiocqhttp_group_reply_get_msg_fallback(monkeypatch):
         failed_url,
         "fallback.png",
     ]
-    call_action.assert_awaited_once_with("get_msg", message_id=42)
+    assert call_action.await_args_list == [
+        call("get_msg", message_id=42),
+        call("get_image", file="fallback.png"),
+    ]
 
     chain_url = "https://example.test/chain.png"
     chain_call_action = AsyncMock()
@@ -773,6 +788,37 @@ async def test_aiocqhttp_group_reply_get_msg_fallback(monkeypatch):
 
     assert chain_images == [f"converted:{chain_url}"]
     chain_call_action.assert_not_awaited()
+
+    recovered_url = "https://example.test/recovered.png"
+    bare_file = "napcat-image-id"
+
+    async def recover_file(action, **kwargs):
+        if action == "get_msg":
+            return {
+                "data": {
+                    "message_type": "group",
+                    "group_id": "100",
+                    "message": [{"type": "image", "data": {"file": bare_file}}],
+                }
+            }
+        if action == "get_image":
+            return {"url": recovered_url}
+        raise AssertionError(f"unexpected action: {action}")
+
+    file_call_action = AsyncMock(side_effect=recover_file)
+    file_event = _FakeQuoteEvent(
+        [_FakeQuoteReply(id="43")],
+        bot=SimpleNamespace(api=SimpleNamespace(call_action=file_call_action)),
+    )
+
+    file_images, _ = await handler.fetch_images_from_event(file_event)
+
+    assert file_images == [f"converted:{recovered_url}"]
+    assert file_call_action.await_args_list == [
+        call("get_msg", message_id=43),
+        call("get_image", file=bare_file),
+    ]
+    assert bare_file not in [source for source, _ in api.calls]
 
 
 @pytest.mark.asyncio
@@ -798,6 +844,18 @@ async def test_aiocqhttp_private_reply_cq_image_and_platform_guard(monkeypatch):
     assert images == [f"converted:{unescaped_url}"]
     assert api.calls == [(unescaped_url, "force_base64")]
     call_action.assert_awaited_once_with("get_msg", message_id="abc")
+
+    negative_call_action = AsyncMock(return_value=response)
+    negative_event = _FakeQuoteEvent(
+        [_FakeQuoteReply(id="-12345")],
+        bot=SimpleNamespace(call_action=negative_call_action),
+        group_id=None,
+    )
+
+    negative_images, _ = await handler.fetch_images_from_event(negative_event)
+
+    assert negative_images == [f"converted:{unescaped_url}"]
+    negative_call_action.assert_awaited_once_with("get_msg", message_id=-12345)
 
     webchat_call_action = AsyncMock(return_value=response)
     webchat_event = _FakeQuoteEvent(
@@ -858,6 +916,30 @@ async def test_reply_get_msg_safety_and_cancellation(monkeypatch):
         event = _FakeQuoteEvent([_FakeQuoteReply(id="1")], bot=bot)
         assert await handler.fetch_images_from_event(event) == ([], [])
 
+    private_call_action = AsyncMock(
+        return_value={
+            "data": {
+                "message_type": "private",
+                "user_id": "other-user",
+                "sender": {"user_id": "other-user"},
+                "message": [
+                    {
+                        "type": "image",
+                        "data": {"url": "https://example.test/private.png"},
+                    }
+                ],
+            }
+        }
+    )
+    private_event = _FakeQuoteEvent(
+        [_FakeQuoteReply(id="1")],
+        bot=SimpleNamespace(api=SimpleNamespace(call_action=private_call_action)),
+        group_id=None,
+    )
+
+    assert await handler.fetch_images_from_event(private_event) == ([], [])
+    private_call_action.assert_awaited_once_with("get_msg", message_id=1)
+
     cancelling_event = _FakeQuoteEvent(
         [_FakeQuoteReply(id="1")],
         bot=SimpleNamespace(
@@ -868,3 +950,73 @@ async def test_reply_get_msg_safety_and_cancellation(monkeypatch):
     )
     with pytest.raises(asyncio.CancelledError):
         await handler.fetch_images_from_event(cancelling_event)
+
+
+@pytest.mark.asyncio
+async def test_message_reference_miss_uses_real_handler_and_session_guard(
+    monkeypatch,
+):
+    from tl.context_images import ContextImageStore
+    from tl.internal_references import (
+        InternalReferenceError,
+        ReferenceResolver,
+        parse_references,
+    )
+
+    api = _FakeQuoteAPI()
+    handler = _quote_image_handler(monkeypatch, api)
+    image_url = "https://example.test/message.png"
+    other_url = "https://example.test/other-group.png"
+    call_action = AsyncMock(
+        side_effect=[
+            {
+                "data": {
+                    "message_type": "group",
+                    "group_id": "100",
+                    "message": [
+                        {"type": "image", "data": {"url": image_url}},
+                    ],
+                }
+            },
+            {
+                "data": {
+                    "message_type": "group",
+                    "group_id": "200",
+                    "message": [
+                        {"type": "image", "data": {"url": other_url}},
+                    ],
+                }
+            },
+        ]
+    )
+    event = _FakeQuoteEvent(
+        [], bot=SimpleNamespace(api=SimpleNamespace(call_action=call_action))
+    )
+    resolver = ReferenceResolver(
+        image_handler=handler,
+        avatar_handler=None,
+        generation_tracker=SimpleNamespace(enabled=False),
+        settings=lambda: {
+            "cross_session": False,
+            "history_enabled": False,
+            "max_reference_images": 8,
+            "allowed_dirs": [],
+            "global_paths": False,
+        },
+        context_image_store=ContextImageStore(),
+    )
+
+    resolved = await resolver.resolve(parse_references(["msg:900"]), event)
+
+    assert resolved.message_images == [f"converted:{image_url}"]
+    assert resolved.gallery_files == []
+    assert resolved.gallery_names == []
+
+    with pytest.raises(InternalReferenceError) as caught:
+        await resolver.resolve(parse_references(["msg:901"]), event)
+    assert caught.value.code == "reference_resolve_failed"
+    assert api.calls == [(image_url, "force_base64")]
+    assert call_action.await_args_list == [
+        call("get_msg", message_id=900),
+        call("get_msg", message_id=901),
+    ]

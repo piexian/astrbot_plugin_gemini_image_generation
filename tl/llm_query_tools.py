@@ -39,6 +39,7 @@ _TASK_SUMMARY_KEYS = (
     "error",
 )
 _HISTORY_HINT = "多张图片时用 gen:<记录ID>#<序号> 选择其中一张，序号从 1 开始。"
+_CONTEXT_HISTORY_HINT = "多张图片时用 msg:<消息ID>#<序号> 选择其中一张，序号从 1 开始。"
 
 
 def _json(value: Any) -> str:
@@ -82,7 +83,7 @@ class GeminiImageLookupTool(FunctionTool[AstrAgentContext]):
         "查询模型、提示词模板、可引用的生成记录或后台任务。"
         "kind=models 查看已配置的供应商、模型和参数，只有需要参数细节时才把 detail 设为 true。"
         "kind=templates 查看可用的提示词模板（id、名称、说明、默认尺寸、是否需要参考图）。"
-        "kind=history 返回可引用的 gen: 标识。"
+        "kind=history 返回可引用的 gen: 与 msg: 标识；msg: 是本会话近期聊天图片，最近一条也可用 msg:last。"
         "kind=references 查看参考图库（永久保存的人物/画风参考），"
         "返回可引用的 ref: 标识与描述；用户提到某个角色或画风且库里有对应参考时，"
         "在生成工具 references 里传 ref:标识。"
@@ -253,16 +254,64 @@ class GeminiImageLookupTool(FunctionTool[AstrAgentContext]):
         return result
 
     def _history(self, event: Any, query: str, limit: int) -> dict[str, Any]:
-        tracker = getattr(self.plugin, "generation_tracker", None)
-        if tracker is None or not getattr(tracker, "enabled", False):
-            return {"error": "生成历史未开启"}
         requester = requester_from_event(event)
         umo = requester.get("umo") or ""
         user_id = requester.get("user_id") or ""
         if not umo:
             return {"error": "当前会话无法识别，不能查询生成历史"}
-        if not user_id:
+
+        tracker = getattr(self.plugin, "generation_tracker", None)
+        history_enabled = tracker is not None and bool(
+            getattr(tracker, "enabled", False)
+        )
+        if history_enabled and not user_id:
             return {"error": "当前用户无法识别，不能查询生成历史"}
+
+        store = getattr(self.plugin, "context_image_store", None)
+        has_context = store is not None and store.latest(umo) is not None
+        context_records = (
+            store.list_recent(umo, query=query, limit=None) if store is not None else []
+        )
+        context_items: list[dict[str, Any]] = []
+        context_has_multiple = False
+        for record in context_records[:limit]:
+            msg_id = str(record.get("msg_id") or "")
+            image_count = len(record.get("images") or [])
+            item: dict[str, Any] = {
+                "ref": f"msg:{msg_id}",
+                "sender": str(record.get("sender_name") or ""),
+                "sender_id": str(record.get("sender_id") or ""),
+                "time": record.get("timestamp"),
+                "text": str(record.get("text") or ""),
+                "image_count": image_count,
+            }
+            if image_count > 1:
+                item["refs"] = [
+                    f"msg:{msg_id}#{index}" for index in range(1, image_count + 1)
+                ]
+                context_has_multiple = True
+            context_items.append(item)
+
+        context_summary = {
+            "context_images": context_items,
+            "context_total": len(context_records),
+            "context_truncated": len(context_records) > limit,
+        }
+        hints = [_CONTEXT_HISTORY_HINT] if context_has_multiple else []
+        if not history_enabled:
+            if not context_items and not has_context:
+                return {"error": "生成历史未开启"}
+            result: dict[str, Any] = {
+                "history": [],
+                "total": 0,
+                "truncated": False,
+                **context_summary,
+                "message": "生成历史未开启",
+            }
+            if hints:
+                result["hint"] = " ".join(hints)
+            return result
+
         needle = query.casefold()
         matched: list[tuple[str, dict[str, Any], int]] = []
         seen: set[str] = set()
@@ -301,13 +350,16 @@ class GeminiImageLookupTool(FunctionTool[AstrAgentContext]):
             matched.append((str(record.get("created_at") or ""), item, len(images)))
         matched.sort(key=lambda item: item[0], reverse=True)
         items = [item for _, item, _count in matched[:limit]]
-        result: dict[str, Any] = {
+        result = {
             "history": items,
             "total": len(matched),
             "truncated": len(matched) > limit,
+            **context_summary,
         }
         if any(count > 1 for _, _item, count in matched[:limit]):
-            result["hint"] = _HISTORY_HINT
+            hints.insert(0, _HISTORY_HINT)
+        if hints:
+            result["hint"] = " ".join(hints)
         return result
 
     async def _tasks(

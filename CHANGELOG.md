@@ -3,6 +3,10 @@
 
 ## [未发布]
 
+### Added
+
+- AI 可通过 `gemini_image_lookup` 查看本会话近期带图消息，并用 `msg:last`、`msg:消息ID` 或 `msg:消息ID#序号` 引用聊天图片。
+
 ### Changed
 
 - 移除插件主类中旧的图片、头像等转发方法。直接调用这些方法的插件需自行收集参考图，再通过 [生图服务](docs/plugin-api.md) 提交。

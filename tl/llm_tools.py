@@ -166,6 +166,8 @@ def _build_tool_base_properties() -> dict[str, Any]:
             "description": (
                 "可选。要作为参考图的图片，每项是下列写法之一："
                 "current（仅当前消息和被引用消息里的图片，不读取聊天历史中的图片）、"
+                "msg:last、msg:消息ID 或 msg:消息ID#序号（本会话聊天上下文图片，"
+                "先用 gemini_image_lookup（kind=history）查询；#序号选择多图中的第几张）、"
                 "avatar:sender（发送者头像）、"
                 "avatar:mentioned（消息里 @ 到的用户头像）、"
                 "avatar:用户ID（任意指定用户的头像）、"
@@ -224,6 +226,8 @@ def _build_tool_description(plugin: Any) -> str:
         "基于已有图片生成时传 references："
         '仅当当前消息或被引用消息确实包含图片时才传 ["current"]；'
         "两者都没有图片时不要传 current；"
+        "要修改聊天上下文中之前发过的图，先用 gemini_image_lookup（kind=history）"
+        "查询 msg: 标识与发送者归属，可传 msg:last 或查到的 msg: 标识，不要传 current；"
         '提到“根据我”“我的头像”传 ["avatar:sender"]；@了某人传 '
         '["avatar:mentioned"]；知道目标用户 ID 时传 ["avatar:用户ID"]，无需重复 @；'
         '要在上一张生成图的基础上继续修改传 ["gen:last"]；'
@@ -1361,6 +1365,7 @@ async def _resolve_tool_references(
         generation_tracker=getattr(plugin, "generation_tracker", None),
         settings=lambda: _reference_settings(plugin),
         reference_library=getattr(plugin, "reference_library", None),
+        context_image_store=getattr(plugin, "context_image_store", None),
     )
     try:
         resolved = await resolver.resolve(parse_references(values), event)

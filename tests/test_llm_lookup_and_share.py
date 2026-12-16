@@ -36,6 +36,7 @@ sys.modules["astrbot.core.astr_agent_context"].AstrAgentContext = type(
     "AstrAgentContext", (), {}
 )
 from tl.background_tasks import BackgroundTaskManager  # noqa: E402
+from tl.context_images import ContextImageStore  # noqa: E402
 from tl.generation_tracker import GenerationTracker  # noqa: E402
 from tl.internal_references import ReferenceResolver, parse_references  # noqa: E402
 from tl.llm_query_tools import GeminiImageLookupTool, GeminiImageShareTool  # noqa: E402
@@ -116,6 +117,7 @@ def _plugin(**values):
         ),
         prompt_templates=values.get("templates"),
         generation_tracker=values.get("tracker"),
+        context_image_store=values.get("context_image_store"),
         background_task_manager=values.get("tasks"),
     )
 
@@ -134,6 +136,7 @@ def test_lookup_and_share_schemas_do_not_promise_generation_inputs():
     assert set(lookup.parameters["properties"]) == {"kind", "query", "limit", "detail"}
     assert share.parameters["required"] == ["references", "shared"]
     assert "template 参数" not in lookup.description
+    assert "msg:last" in lookup.description
     # kind=references 只是查询参考图库，不承诺 lookup 接收 references 参数
     assert "references 参数" not in lookup.description
     assert "明确" in share.description and "跨会话" in share.description
@@ -286,6 +289,94 @@ async def test_history_scope_summary_and_errors(tmp_path):
     disabled = json.loads(await tool.call(_context(_event()), kind="history"))
     assert disabled == {"error": "生成历史未开启"}
     await tracker.close()
+
+
+@pytest.mark.asyncio
+async def test_history_lists_context_images_with_tracker_disabled(monkeypatch):
+    class _ContextImage:
+        def __init__(self, url):
+            self.url = url
+            self.file = None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "astrbot.api.message_components",
+        SimpleNamespace(Image=_ContextImage),
+    )
+    store = ContextImageStore()
+
+    def record_message(umo, msg_id, sender, sender_id, text, urls, timestamp):
+        event = SimpleNamespace(
+            unified_msg_origin=umo,
+            message_obj=SimpleNamespace(
+                message_id=msg_id,
+                sender=SimpleNamespace(user_id=sender_id, nickname=sender),
+                timestamp=timestamp,
+            ),
+            message_str=text,
+            get_messages=lambda: [_ContextImage(url) for url in urls],
+            get_sender_id=lambda: sender_id,
+        )
+        store.record_event(event)
+
+    record_message(
+        "session:a",
+        "m1",
+        "Alice",
+        "100",
+        "两张参考图",
+        ("https://example.test/a1.png", "https://example.test/a2.png"),
+        1710000000,
+    )
+    record_message(
+        "session:b",
+        "m2",
+        "Bob",
+        "200",
+        "另一张图",
+        ("https://example.test/b1.png",),
+        1710000001,
+    )
+    tool = GeminiImageLookupTool(
+        plugin=_plugin(
+            tracker=SimpleNamespace(enabled=False), context_image_store=store
+        )
+    )
+
+    listed = json.loads(
+        await tool.call(_context(_event(umo="session:a")), kind="history", limit=1)
+    )
+    assert listed["history"] == [] and listed["message"] == "生成历史未开启"
+    assert listed["context_total"] == 1 and listed["context_truncated"] is False
+    assert listed["context_images"] == [
+        {
+            "ref": "msg:m1",
+            "sender": "Alice",
+            "sender_id": "100",
+            "time": 1710000000,
+            "text": "两张参考图",
+            "image_count": 2,
+            "refs": ["msg:m1#1", "msg:m1#2"],
+        }
+    ]
+    assert "msg:<消息ID>#<序号>" in listed["hint"]
+    serialized = json.dumps(listed)
+    assert "umo" not in serialized and "url" not in serialized
+    assert "example.test" not in serialized and "session:a" not in serialized
+
+    empty = json.loads(
+        await tool.call(
+            _context(_event(umo="session:a")), kind="history", query="不存在"
+        )
+    )
+    assert empty["history"] == [] and empty["context_images"] == []
+    assert empty["message"] == "生成历史未开启"
+
+    other = json.loads(
+        await tool.call(_context(_event(umo="session:b")), kind="history", limit=10)
+    )
+    assert [item["ref"] for item in other["context_images"]] == ["msg:m2"]
+    assert "msg:m1" not in json.dumps(other)
 
 
 @pytest.mark.asyncio

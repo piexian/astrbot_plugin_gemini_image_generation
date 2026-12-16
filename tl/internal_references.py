@@ -17,6 +17,7 @@ _MAX_INDEX = 20
 _DISPLAY_LENGTH = 64
 _USER_ID = re.compile(r"^[0-9A-Za-z_.-]{1,64}$")
 _GEN_JOB = re.compile(r"^gen:([A-Za-z0-9_.-]{1,128})(?:#([1-9][0-9]*))?$")
+_MSG_ID = re.compile(r"^msg:([A-Za-z0-9_.-]{1,128})(?:#([1-9][0-9]*))?$")
 _REF_ID = re.compile(r"^ref:([A-Za-z0-9_.-]{1,64})$")
 _AUTO_AT_FLAGS = ("is_auto", "auto", "auto_at", "autoAt")
 
@@ -93,12 +94,14 @@ class ReferenceResolver:
         generation_tracker: Any,
         settings: Callable[[], Any],
         reference_library: Any = None,
+        context_image_store: Any = None,
     ) -> None:
         self.image_handler = image_handler
         self.avatar_handler = avatar_handler
         self.generation_tracker = generation_tracker
         self._settings = settings
         self.reference_library = reference_library
+        self.context_image_store = context_image_store
 
     async def resolve(
         self, specs: Sequence[ReferenceSpec], event: Any
@@ -109,6 +112,8 @@ class ReferenceResolver:
                 await self._resolve_current(spec, event, resolved)
             elif spec.kind.startswith("avatar"):
                 await self._resolve_avatar(spec, event, resolved)
+            elif spec.kind in {"message", "message_last"}:
+                await self._resolve_message(spec, event, resolved)
             elif spec.kind.startswith("gen"):
                 self._resolve_generation(spec, event, resolved)
             elif spec.kind == "reference":
@@ -138,16 +143,18 @@ class ReferenceResolver:
         images = [str(item) for item in images or [] if item]
         if not images:
             settings = self._current_settings()
+            message = (
+                "当前消息没有图片；之前聊天图片先用 gemini_image_lookup 的 history "
+                "查询 msg: 标识，可传 msg:last 或 msg:消息ID，不要用 current；"
+            )
             if settings.history_enabled and getattr(
                 self.generation_tracker, "enabled", True
             ):
-                message = (
-                    "当前消息没有图片；若要修改上一张生成图，可改用 gen:last，"
-                    "或用 gemini_image_lookup 的 history 查询 gen: 标识；"
-                    "否则请用户重新发送图片或引用带图消息"
+                message += (
+                    "若要修改上一张生成图，可改用 gen:last，"
+                    "或在 history 中查询 gen: 标识；"
                 )
-            else:
-                message = "当前消息没有图片；请用户重新发送图片或引用带图消息"
+            message += "否则请用户重新发送图片或引用带图消息"
             _fail(
                 spec.token,
                 "reference_resolve_failed",
@@ -156,6 +163,78 @@ class ReferenceResolver:
         resolved.message_images.extend(images)
         resolved.sources.append(
             {"token": spec.token, "kind": "message", "label": "当前消息"}
+        )
+
+    async def _resolve_message(
+        self, spec: ReferenceSpec, event: Any, resolved: ResolvedReferences
+    ) -> None:
+        umo = _event_umo(event)
+        if not umo:
+            _fail(spec.token, "reference_access_denied", _item(spec.token, "无权引用"))
+        store = self.context_image_store
+        if store is None:
+            _fail(
+                spec.token,
+                "reference_resolve_failed",
+                _item(spec.token, "上下文图片索引不可用"),
+            )
+
+        if spec.kind == "message_last":
+            record = store.latest(umo)
+            if record is None:
+                _fail(
+                    spec.token,
+                    "reference_resolve_failed",
+                    _item(spec.token, "本会话没有可引用的聊天图片"),
+                )
+            msg_id = str(record.get("msg_id") or "")
+        else:
+            msg_id = str(spec.job_id or "")
+            record = store.get(umo, msg_id)
+            if record is None and store.is_foreign(umo, msg_id):
+                _fail(
+                    spec.token, "reference_access_denied", _item(spec.token, "无权引用")
+                )
+
+        if record is not None:
+            if str(record.get("umo") or "") != umo:
+                _fail(
+                    spec.token, "reference_access_denied", _item(spec.token, "无权引用")
+                )
+            images = record.get("images") or []
+            if spec.index > len(images):
+                _fail(
+                    spec.token,
+                    "reference_resolve_failed",
+                    _item(spec.token, "没有对应的图片"),
+                )
+            image_data = images[spec.index - 1]
+            msg_id = str(record.get("msg_id") or "")
+        else:
+            image_data = None
+
+        try:
+            image = await self.image_handler.resolve_context_image(
+                event,
+                image_data=image_data,
+                message_id=msg_id,
+                index=spec.index,
+            )
+        except Exception as exc:
+            _fail(
+                spec.token,
+                "reference_resolve_failed",
+                _item(spec.token, f"读取聊天消息图片失败：{exc}"),
+            )
+        if not image:
+            _fail(
+                spec.token,
+                "reference_resolve_failed",
+                _item(spec.token, "没有对应的图片"),
+            )
+        resolved.message_images.append(str(image))
+        resolved.sources.append(
+            {"token": spec.token, "kind": "message", "label": "聊天消息"}
         )
 
     async def _resolve_avatar(
@@ -372,6 +451,19 @@ def _parse_one(value: str, position: int) -> ReferenceSpec:
         if _USER_ID.fullmatch(user_id) is None:
             _fail(token, "invalid_request", _item(token, "用户 ID 不合法"))
         return ReferenceSpec("avatar_user", token, user_id=user_id)
+    matched = _MSG_ID.fullmatch(token)
+    if token.startswith("msg:"):
+        if matched is None:
+            _fail(token, "invalid_request", _item(token, "消息引用不合法"))
+        index = int(matched.group(2) or "1")
+        if index > _MAX_INDEX:
+            _fail(
+                token, "invalid_request", _item(token, f"图片序号不能超过 {_MAX_INDEX}")
+            )
+        if matched.group(1) == "last":
+            return ReferenceSpec("message_last", token, index=index)
+        return ReferenceSpec("message", token, job_id=matched.group(1), index=index)
+
     matched = _GEN_JOB.fullmatch(token)
     if token.startswith("gen:"):
         if (
