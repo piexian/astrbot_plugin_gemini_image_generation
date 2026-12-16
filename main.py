@@ -76,12 +76,12 @@ from .tl.llm_tools import GeminiImageBatchTool, GeminiImageGenerationTool
 from .tl.plugin_config import max_configured_reference_images
 from .tl.plugin_service import ImageGenerationService
 from .tl.prompt_templates import PromptTemplateStore, builtin_template, render_template
+from .tl.provider_application import ProviderApplication
 from .tl.provider_capabilities import parse_model_selector, select_candidates
 from .tl.provider_runtime import ProviderRuntime, provider_operation
-from .tl.provider_settings import candidate_is_keyless
 from .tl.reference_image import REFERENCE_IMAGE_CACHE_DIR
 from .tl.reference_library import ReferenceLibrary, ReferenceLibraryError
-from .tl.tl_api import APIClient, get_api_client
+from .tl.tl_api import APIClient
 from .tl.tl_utils import format_error_message, set_image_cache_max_size_mb
 from .tl.tool_permission import ensure_admin_default_tool_permission
 from .tl.v2_admission import (
@@ -124,6 +124,7 @@ class GeminiImageGenerationPlugin(Star):
         self.raw_config = config
         self.configuration_lock = asyncio.Lock()
         self.provider_runtime = ProviderRuntime(self._provider_jobs_busy)
+        self._provider_application = ProviderApplication(self)
 
         # 读取版本号
         self.version = self._load_version()
@@ -222,7 +223,7 @@ class GeminiImageGenerationPlugin(Star):
         self.web_studio_service.provider_runtime = self.provider_runtime
 
         # 尝试加载 API 客户端（支持插件重载场景）
-        self._load_api_client_from_config(quiet=True)
+        self._provider_application.load_from_config(quiet=True)
 
         # 注册 LLM 工具
         self._register_llm_tools()
@@ -522,7 +523,6 @@ class GeminiImageGenerationPlugin(Star):
 
     def _register_web_studio_routes(self) -> None:
         try:
-            from .tl.provider_application import ProviderApplication
             from .tl.studio_keywords import StudioKeywordService
             from .tl.studio_limits import StudioLimitsService
             from .tl.studio_providers import ProviderConfigService
@@ -560,15 +560,14 @@ class GeminiImageGenerationPlugin(Star):
                 config_lock=self.configuration_lock,
                 is_closed=lambda: self._web_closed,
             )
-            application = ProviderApplication(self)
             self.studio_providers = ProviderConfigService(
                 self.raw_config,
                 self.context,
                 config_lock=self.configuration_lock,
                 runtime=self.provider_runtime,
-                prepare=application.prepare,
-                apply=application.apply,
-                restore=application.restore,
+                prepare=self._provider_application.prepare,
+                apply=self._provider_application.apply,
+                restore=self._provider_application.restore,
             )
             self._web_api = WebStudioAPI(
                 self.generation_tracker,
@@ -654,7 +653,7 @@ class GeminiImageGenerationPlugin(Star):
         """确保 API 客户端已初始化"""
         if self.api_client:
             return True
-        self._load_api_client_from_config(quiet=quiet)
+        self._provider_application.load_from_config(quiet=quiet)
         if not self.api_client:
             if not quiet:
                 logger.error("API 客户端仍未初始化，请检查插件 API 配置")
@@ -702,95 +701,13 @@ class GeminiImageGenerationPlugin(Star):
         self._v2_service = service
         return service
 
-    def _load_api_client_from_config(self, *, quiet: bool = False):
-        """从插件配置读取模型/密钥并初始化客户端"""
-        if not quiet:
-            logger.debug("尝试读取插件 API 配置")
-
-        candidates = list(getattr(self.cfg, "provider_candidates", []) or [])
-        usable_candidates = [
-            candidate
-            for candidate in candidates
-            if getattr(candidate, "api_keys", None)
-            or candidate_is_keyless(
-                getattr(candidate, "api_type", ""),
-                getattr(candidate, "settings", None),
-            )
-        ]
-
-        if not usable_candidates:
-            if not quiet:
-                for error in getattr(self.cfg, "provider_config_errors", []) or []:
-                    logger.error(f"供应商配置错误: {redact_text(str(error))[:240]}")
-                logger.error(
-                    "未找到任何可用供应商配置，请在 provider_settings.provider_overrides 中填写供应商名称、模型和 api_keys"
-                )
-            return
-
-        all_api_keys: list[str] = []
-        for candidate in usable_candidates:
-            all_api_keys.extend(list(getattr(candidate, "api_keys", []) or []))
-
-        if all_api_keys or any(
-            candidate_is_keyless(
-                getattr(candidate, "api_type", ""),
-                getattr(candidate, "settings", None),
-            )
-            for candidate in usable_candidates
-        ):
-            self.api_client = get_api_client(all_api_keys)
-            self.api_client.provider_runtime = self.provider_runtime
-            self.api_client.generation_scheduler = self.generation_scheduler
-            self.api_client.api_keys = all_api_keys
-            self.api_client.set_provider_candidates(
-                usable_candidates,
-                [
-                    candidate
-                    for candidate in getattr(self.cfg, "provider_candidates_all", [])
-                    or []
-                    if getattr(candidate, "api_keys", None)
-                ],
-            )
-            # 绑定 KeyManager 到 API client（支持多 Key 轮换和每日限额）
-            if hasattr(self, "key_manager") and self.key_manager:
-                self.api_client.set_key_manager(self.key_manager)
-
-            proxy_from_global = getattr(self.cfg, "proxy", None) or ""
-            self.api_client.proxy = (
-                proxy_from_global
-                or os.environ.get("HTTPS_PROXY")
-                or os.environ.get("https_proxy")
-                or os.environ.get("HTTP_PROXY")
-                or os.environ.get("http_proxy")
-            )
-            self.api_client._default_proxy = self.api_client.proxy
-            self.api_client.invalidate_session()
-
-            self._update_modules_api_client()
-            logger.info("✓ API 客户端已初始化")
-            logger.info(
-                "  - 候选供应商: %s",
-                ", ".join(
-                    f"{getattr(candidate, 'id', '?')}({getattr(candidate, 'api_type', '?')})"
-                    for candidate in usable_candidates
-                ),
-            )
-            logger.info(f"  - 密钥数量: {len(all_api_keys)}")
-            if self.api_client.proxy:
-                logger.info(f"  - 代理: {self.api_client.proxy}")
-        else:
-            if not quiet:
-                logger.error(
-                    "未配置生图 API 密钥，请在 provider_settings.provider_overrides 中填写 api_keys"
-                )
-
     # ===== 事件处理 =====
 
     @filter.on_astrbot_loaded()
     async def on_astrbot_loaded(self):
         """AstrBot 完成初始化后加载插件 API 配置"""
         # 初始化时尝试加载
-        self._load_api_client_from_config(quiet=True)
+        self._provider_application.load_from_config(quiet=True)
         if self.llm_image_tool:
             self.llm_image_tool.refresh_from_plugin()
         if self.llm_batch_tool:
@@ -799,7 +716,7 @@ class GeminiImageGenerationPlugin(Star):
             asyncio.create_task(self._ensure_font_for_local_mode())
 
         if not self.api_client:
-            self._load_api_client_from_config()
+            self._provider_application.load_from_config()
             if self.llm_image_tool:
                 self.llm_image_tool.refresh_from_plugin()
             if self.llm_batch_tool:
