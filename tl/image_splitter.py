@@ -173,26 +173,6 @@ class SmartMemeSplitter:
         cv2.line(canvas, (0, h), (w + plot_w, h), (0, 0, 0), 1)
         return canvas
 
-    def get_cut_points(self, projection: np.ndarray) -> list[int]:
-        """在波谷附近寻找切割点"""
-        smoothed = np.convolve(projection, np.ones(5) / 5, mode="same")
-        content_thresh = np.mean(smoothed) * 0.5
-        mask = smoothed > content_thresh
-        cuts: list[int] = []
-        i = 1
-        while i < len(mask):
-            if mask[i] and not mask[i - 1]:
-                gap_start = i - 1
-                while i < len(mask) and mask[i]:
-                    i += 1
-                gap_end = i
-                gap_length = gap_end - gap_start
-                if gap_length > 0:
-                    cuts.append(gap_start + gap_length // 2)
-            else:
-                i += 1
-        return cuts
-
     def analyze_grid_variations(
         self, image: np.ndarray, edge_map: np.ndarray | None = None, max_grid: int = 8
     ) -> list[dict]:
@@ -209,7 +189,6 @@ class SmartMemeSplitter:
                 cell_h = h / rows
                 total_cells = rows * cols
 
-                centroids = []
                 closed_count = 0
                 dist_list = []
                 occupied = 0
@@ -237,7 +216,6 @@ class SmartMemeSplitter:
                         else:
                             cx = (x0 + x1) // 2
                             cy = (y0 + y1) // 2
-                        centroids.append((cx, cy))
                         occupied += 1
                         if area >= min_area:
                             closed_count += 1
@@ -256,26 +234,6 @@ class SmartMemeSplitter:
                 )
                 score = coverage * 0.6 + (1.0 - mean_dist) * 0.3 + closed_ratio * 0.1
 
-                vis = image.copy()
-                for r in range(1, rows):
-                    ry = int(round(r * cell_h))
-                    cv2.line(vis, (0, ry), (w, ry), (0, 200, 0), 1)
-                for c in range(1, cols):
-                    cx_cut = int(round(c * cell_w))
-                    cv2.line(vis, (cx_cut, 0), (cx_cut, h), (0, 200, 0), 1)
-                for cx, cy in centroids:
-                    cv2.circle(vis, (int(cx), int(cy)), 4, (255, 0, 0), -1)
-                if centroids:
-                    pts = np.array(centroids)
-                    if len(pts) >= 3:
-                        hull = cv2.convexHull(pts.astype(np.int32))
-                        hull_center = np.mean(hull.reshape(-1, 2), axis=0).astype(int)
-                        cv2.drawContours(vis, [hull], -1, (0, 0, 255), 2)
-                        cv2.circle(vis, tuple(hull_center), 6, (0, 0, 255), -1)
-                    else:
-                        avg = np.mean(pts, axis=0).astype(int)
-                        cv2.circle(vis, tuple(avg), 6, (0, 0, 255), -1)
-
                 candidates.append(
                     {
                         "rows": rows,
@@ -284,7 +242,6 @@ class SmartMemeSplitter:
                         "coverage": float(coverage),
                         "mean_dist": float(mean_dist),
                         "closed_ratio": float(closed_ratio),
-                        "vis": vis,
                     }
                 )
 
@@ -303,19 +260,10 @@ class SmartMemeSplitter:
     def refine_grid_candidate(
         self,
         candidate: dict,
-        edge_map: np.ndarray | None = None,
+        edge_map: np.ndarray,
         extend_pct: float = 0.05,
     ) -> dict:
         """对单个候选网格做局部搜索微调"""
-        if edge_map is None:
-            vis_img = candidate.get("vis")
-            edge_map = (
-                self.compute_color_edge_mutation(vis_img)
-                if vis_img is not None
-                else None
-            )
-            if edge_map is None:
-                raise ValueError("refine_grid_candidate requires an edge_map")
 
         rows = candidate["rows"]
         cols = candidate["cols"]
@@ -487,14 +435,6 @@ class SmartMemeSplitter:
             row_edge_sums = row_edge_sums_tuned
             col_edge_sums = col_edge_sums_tuned
 
-        vis = candidate.get("vis")
-        if vis is None:
-            vis = (
-                cv2.cvtColor(edge_map, cv2.COLOR_GRAY2BGR)
-                if len(edge_map.shape) == 2
-                else edge_map.copy()
-            )
-
         return {
             "rows": rows,
             "cols": cols,
@@ -502,7 +442,6 @@ class SmartMemeSplitter:
             "row_cuts": refined_row_cuts,
             "col_cuts": refined_col_cuts,
             "boxes": boxes,
-            "vis": vis,
         }
 
     def select_and_refine_top(
@@ -548,52 +487,10 @@ class SmartMemeSplitter:
             image, edge_map=edge_map, max_grid=8
         )
 
-        grad_r = (
-            cv2.Sobel(image[:, :, 0], cv2.CV_64F, 1, 0, ksize=3) ** 2
-            + cv2.Sobel(image[:, :, 0], cv2.CV_64F, 0, 1, ksize=3) ** 2
-        )
-        grad_g = (
-            cv2.Sobel(image[:, :, 1], cv2.CV_64F, 1, 0, ksize=3) ** 2
-            + cv2.Sobel(image[:, :, 1], cv2.CV_64F, 0, 1, ksize=3) ** 2
-        )
-        grad_b = (
-            cv2.Sobel(image[:, :, 2], cv2.CV_64F, 1, 0, ksize=3) ** 2
-            + cv2.Sobel(image[:, :, 2], cv2.CV_64F, 0, 1, ksize=3) ** 2
-        )
-        energy = np.sqrt(grad_r + grad_g + grad_b)
-        energy = cv2.convertScaleAbs(energy)
-
-        row_cut_points = self.get_cut_points(np.sum(energy, axis=1))
-        col_cut_points = self.get_cut_points(np.sum(energy, axis=0))
-        if not row_cut_points or not col_cut_points:
-            row_cut_points = self.get_cut_points(np.sum(edge_map, axis=1))
-            col_cut_points = self.get_cut_points(np.sum(edge_map, axis=0))
-
-        row_cuts = [0] + sorted(row_cut_points) + [h]
-        col_cuts = [0] + sorted(col_cut_points) + [w]
-
-        final_boxes = []
-        for i in range(len(row_cuts) - 1):
-            for j in range(len(col_cuts) - 1):
-                x = col_cuts[j]
-                y = row_cuts[i]
-                final_boxes.append((x, y, col_cuts[j + 1] - x, row_cuts[i + 1] - y))
-
-        refined_top3 = self.select_and_refine_top(
-            grid_candidates, edge_map=edge_map, top_n=3
-        )
-
-        if refined_top3:
-            best_ref = refined_top3[0]
-            final_boxes = best_ref["boxes"]
-            self.last_row_lines = best_ref.get("row_cuts", [])
-            self.last_col_lines = best_ref.get("col_cuts", [])
-        else:
-            self.last_row_lines = row_cuts
-            self.last_col_lines = col_cuts
-
-        clean_boxes = self.refine_boxes_by_similarity(final_boxes, w, h)
-        return clean_boxes
+        best = self.select_and_refine_top(grid_candidates, edge_map=edge_map)[0]
+        self.last_row_lines = best["row_cuts"]
+        self.last_col_lines = best["col_cuts"]
+        return self.refine_boxes_by_similarity(best["boxes"], w, h)
 
 
 class AIMemeSplitter:
@@ -861,19 +758,19 @@ class AIMemeSplitter:
         if img_original is None:
             raise ValueError(f"无法读取图像: {image_path}")
 
-        self.process_steps["1_original"] = img_original.copy()
-
         if debug:
+            self.process_steps["1_original"] = img_original.copy()
+
             logger.debug("正在提取线稿...")
         img_lineart = self.dilate_diff(img_original)
-        self.process_steps["2_lineart"] = img_lineart.copy()
-
         if debug:
+            self.process_steps["2_lineart"] = img_lineart.copy()
+
             logger.debug("正在去除杂线...")
         img_clean = self.post_process(img_lineart, threshold=50)
-        self.process_steps["3_clean"] = img_clean.copy()
-
         if debug:
+            self.process_steps["3_clean"] = img_clean.copy()
+
             logger.debug(f"正在按 {rows}行 x {cols}列 检测网格...")
         h_lines, v_lines = self.detect_grid(img_clean, rows, cols)
         self.last_row_lines = h_lines
@@ -1461,7 +1358,7 @@ def split_image(
                 gray_val = float(np.median(source_img))
                 return np.array([gray_val, gray_val, gray_val], dtype=np.float32)
 
-            bgr = source_img[:, :, :3].astype(np.float32)
+            bgr = source_img[:, :, :3]
             gray = cv2.cvtColor(source_img[:, :, :3], cv2.COLOR_BGR2GRAY)
             h, w = gray.shape
 
@@ -1471,7 +1368,7 @@ def split_image(
             border[:, 0] = True
             border[:, -1] = True
 
-            border_pixels = bgr[border]
+            border_pixels = bgr[border].astype(np.float32)
             border_gray = gray[border]
             near_white = border_pixels[border_gray >= 245]
             if len(near_white) > 0:
@@ -1480,8 +1377,6 @@ def split_image(
             if len(border_pixels) > 0:
                 return np.median(border_pixels, axis=0)
             return np.array([255.0, 255.0, 255.0], dtype=np.float32)
-
-        global_bg_color = estimate_global_background_color(img)
 
         def flatten_crop_background(
             crop: np.ndarray,
@@ -1703,6 +1598,7 @@ def split_image(
         # 直接保存自适应切分结果，并保留调试图
         if sticker_crops:
             try:
+                global_bg_color = estimate_global_background_color(img)
                 for idx, crop in enumerate(sticker_crops, 1):
                     file_name = f"{base_name}_{idx:03d}.png"
                     file_path = final_output_dir / file_name
