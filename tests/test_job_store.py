@@ -29,17 +29,9 @@ def _request(prompt: str = "draw") -> GenerationRequest:
     return GenerationRequest(prompt=prompt, source="test")
 
 
-def _write_background_tasks(path, records):
-    path.write_text(json.dumps({"tasks": records}), encoding="utf-8")
-
-
-def _write_history(path, records):
-    path.write_text(json.dumps({"jobs": records}), encoding="utf-8")
-
-
 @pytest.mark.asyncio
 async def test_sqlite_job_store_schema_and_roundtrip(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job.create(_request(), job_id="job-1")
 
     await store.create(job)
@@ -92,7 +84,7 @@ async def test_sqlite_job_store_schema_and_roundtrip(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_save_increments_revision(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job.create(_request(), job_id="job-1")
     await store.create(job)
 
@@ -110,7 +102,7 @@ async def test_save_increments_revision(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_stale_save_raises(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     await store.create(Job.create(_request(), job_id="job-1"))
     actor_a = await store.get("job-1")
     actor_b = await store.get("job-1")
@@ -134,7 +126,7 @@ async def test_stale_save_raises(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_stale_save_cannot_regress_state(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     running = Job.create(_request("running"), job_id="job-1")
     running.transition(JobState.QUEUED)
     await store.create(running)
@@ -160,7 +152,7 @@ async def test_stale_save_cannot_regress_state(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_illegal_transition_rejected_by_store(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job.create(_request(), job_id="job-1")
     await store.create(job)
     job.transition(JobState.QUEUED)
@@ -184,7 +176,7 @@ async def test_illegal_transition_rejected_by_store(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_revision_survives_roundtrip(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job(
         job_id="job-1",
         request=_request(),
@@ -194,7 +186,7 @@ async def test_revision_survives_roundtrip(tmp_path) -> None:
     await store.create(job)
     await store.close()
 
-    restored_store = SQLiteJobStore(tmp_path, import_legacy=False)
+    restored_store = SQLiteJobStore(tmp_path)
     restored = await restored_store.get("job-1")
     assert restored is not None
     assert restored.revision == 7
@@ -257,7 +249,7 @@ def test_v1_schema_migrates_revision_column_without_recreating_database(
             ),
         )
 
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     restored = asyncio.run(store.get("old-job"))
     with sqlite3.connect(database) as connection:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
@@ -276,197 +268,64 @@ def test_v1_schema_migrates_revision_column_without_recreating_database(
 
 
 @pytest.mark.asyncio
-async def test_background_task_migration_preserves_image_urls(tmp_path) -> None:
-    _write_background_tasks(
-        tmp_path / "background_tasks.json",
-        {
-            "legacy-url": {
-                "task_id": "legacy-url",
-                "status": "succeeded",
-                "image_urls": ["https://images.example/a.png?token=secret"],
-                "provider": "google",
-                "model": "image-model",
-                "stats": {"provider": "google", "model": "image-model"},
-            }
-        },
+async def test_store_ignores_json_records_on_open_and_restart(tmp_path) -> None:
+    history = tmp_path / "generation_history.json"
+    tasks = tmp_path / "background_tasks.json"
+    history.write_text(
+        json.dumps({"jobs": [{"job_id": "history-1", "status": "succeeded"}]}),
+        encoding="utf-8",
     )
-    store = SQLiteJobStore(tmp_path)
-    try:
-        job = await store.get("legacy-url")
-        assert job is not None
-        assert job.state is JobState.SUCCEEDED
-        assert job.result is not None
-        assert job.result.artifacts == ("https://images.example/a.png",)
-        assert job.result.provider == "google"
-        assert job.result.model == "image-model"
-    finally:
-        await store.close()
-
-
-@pytest.mark.asyncio
-async def test_background_task_migration_preserves_image_paths(tmp_path) -> None:
-    _write_background_tasks(
-        tmp_path / "background_tasks.json",
-        {
-            "legacy-path": {
-                "task_id": "legacy-path",
-                "status": "succeeded",
-                "image_paths": ["/tmp/generated.png"],
-            }
-        },
+    tasks.write_text(
+        json.dumps({"tasks": {"task-1": {"status": "running"}}}), encoding="utf-8"
     )
-    store = SQLiteJobStore(tmp_path)
-    try:
-        job = await store.get("legacy-path")
-        assert job is not None
-        assert job.result is not None
-        assert job.result.artifacts[0].startswith("artifact:")
-    finally:
-        await store.close()
+    originals = {path: path.read_bytes() for path in (history, tasks)}
 
-
-@pytest.mark.asyncio
-async def test_background_task_migration_preserves_text_content(tmp_path) -> None:
-    _write_background_tasks(
-        tmp_path / "background_tasks.json",
-        {
-            "legacy-text": {
-                "task_id": "legacy-text",
-                "status": "succeeded",
-                "text_content": "generated description",
-            }
-        },
-    )
-    store = SQLiteJobStore(tmp_path)
-    try:
-        job = await store.get("legacy-text")
-        assert job is not None
-        assert job.result is not None
-        assert job.result.text == "generated description"
-    finally:
-        await store.close()
-
-
-@pytest.mark.asyncio
-async def test_background_task_migration_populates_artifacts(tmp_path) -> None:
-    _write_background_tasks(
-        tmp_path / "background_tasks.json",
-        {
-            "legacy-artifacts": {
-                "task_id": "legacy-artifacts",
-                "status": "partial_success",
-                "items": [
-                    {
-                        "image_urls": ["https://images.example/a.png"],
-                        "image_paths": ["/tmp/b.png"],
-                        "text_content": "item text",
-                        "provider": "google",
-                        "model": "model-a",
-                    }
-                ],
-                "stats": {"provider": "google", "model": "model-a"},
-            }
-        },
-    )
-    store = SQLiteJobStore(tmp_path)
-    try:
-        job = await store.get("legacy-artifacts")
-        artifacts = await store.list_artifacts("legacy-artifacts")
-        assert job is not None and job.result is not None
-        assert job.result.partial is True
-        assert "https://images.example/a.png" in job.result.artifacts
-        assert any(item.startswith("artifact:") for item in job.result.artifacts)
-        assert {artifact.artifact_id for artifact in artifacts} == set(
-            job.result.artifacts
+    with SQLiteJobStore(tmp_path) as store:
+        assert await store.list_jobs() == []
+        await store.create(
+            Job(job_id="saved", request=_request(), state=JobState.SUCCEEDED)
         )
-    finally:
-        await store.close()
+
+    with SQLiteJobStore(tmp_path) as reopened:
+        assert [job.job_id for job in await reopened.list_jobs()] == ["saved"]
+    for path, content in originals.items():
+        assert path.read_bytes() == content
 
 
 @pytest.mark.asyncio
-async def test_history_import_preserves_partial_result(tmp_path) -> None:
-    _write_history(
-        tmp_path / "generation_history.json",
-        [
-            {
-                "job_id": "history-partial",
-                "status": "partial_success",
-                "source": "webui",
-                "prompt": "partial prompt",
-                "images": ["gallery/partial.png"],
-                "source_urls": ["https://images.example/partial.png?sig=secret"],
-                "text_content": "partial text",
-                "stats": {"provider": "google", "model": "model-a"},
-            }
-        ],
-    )
-    store = SQLiteJobStore(tmp_path)
-    try:
-        job = await store.get("history-partial")
-        assert job is not None and job.result is not None
-        assert job.state is JobState.PARTIAL
-        assert job.result.partial is True
-        assert job.result.text == "partial text"
-        assert job.result.provider == "google"
-        assert "?sig=" not in " ".join(job.result.artifacts)
-        assert "https://images.example/partial.png" in job.result.artifacts
-    finally:
-        await store.close()
+async def test_reopen_preserves_previously_imported_results(tmp_path) -> None:
+    url = "https://images.example/output?id=7"
+    with SQLiteJobStore(tmp_path) as store:
+        await store.create(
+            Job(
+                job_id="previous",
+                request=_request(),
+                state=JobState.PARTIAL,
+                result=GenerationResult(artifacts=(url,), text="partial", partial=True),
+                metadata={"legacy_source": "generation_history.json"},
+            )
+        )
+    with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
+        connection.execute(
+            """
+            INSERT INTO legacy_imports(
+                source, completed_at, record_count, imported_count, skipped_count
+            ) VALUES ('generation_history.json', datetime('now'), 1, 1, 0)
+            """
+        )
 
-
-@pytest.mark.asyncio
-async def test_legacy_import_is_idempotent(tmp_path) -> None:
-    _write_background_tasks(
-        tmp_path / "background_tasks.json",
-        {
-            "legacy-once": {
-                "task_id": "legacy-once",
-                "status": "succeeded",
-                "image_paths": ["/tmp/once.png"],
-            }
-        },
-    )
-    first = SQLiteJobStore(tmp_path)
-    await first.close()
-    second = SQLiteJobStore(tmp_path)
-    try:
-        jobs = await second.list_jobs()
-        events = await second.list_events("legacy-once")
-        with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
-            marker = connection.execute(
-                "SELECT imported_count FROM legacy_imports WHERE source = 'background_tasks.json'"
-            ).fetchone()
-        assert [job.job_id for job in jobs] == ["legacy-once"]
-        assert [event.event_type for event in events] == ["legacy_import"]
-        assert marker[0] == 1
-    finally:
-        await second.close()
-
-
-@pytest.mark.asyncio
-async def test_one_bad_record_does_not_abort_other_records(tmp_path) -> None:
-    _write_background_tasks(
-        tmp_path / "background_tasks.json",
-        {
-            "bad": {"task_id": "bad", "status": "succeeded", "items": "bad"},
-            "good": {
-                "task_id": "good",
-                "status": "succeeded",
-                "image_urls": ["https://images.example/good.png"],
-            },
-        },
-    )
-    store = SQLiteJobStore(tmp_path)
-    try:
-        jobs = await store.list_jobs()
-        assert [job.job_id for job in jobs] == ["good"]
-        with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
-            marker = connection.execute(
-                "SELECT record_count, imported_count, skipped_count FROM legacy_imports WHERE source = 'background_tasks.json'"
-            ).fetchone()
-        assert marker == (2, 1, 1)
-    finally:
-        await store.close()
+    with SQLiteJobStore(tmp_path) as reopened:
+        job = await reopened.get("previous")
+        assert job is not None and job.state is JobState.PARTIAL
+        assert job.result is not None and job.result.partial
+        assert job.result.text == "partial"
+        assert job.result.artifacts == (url,)
+        artifacts = await reopened.list_artifacts(job.job_id)
+        assert [artifact.location for artifact in artifacts] == [url]
+    with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
+        assert connection.execute(
+            "SELECT source, imported_count FROM legacy_imports"
+        ).fetchall() == [("generation_history.json", 1)]
 
 
 @pytest.mark.asyncio
@@ -483,7 +342,7 @@ async def test_storage_does_not_persist_signed_url(tmp_path) -> None:
             artifacts=("https://images.example/out.png?sig=secret",)
         ),
     )
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         await store.create(job)
         with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
@@ -506,7 +365,7 @@ async def test_storage_preserves_artifact_query_across_reopen(tmp_path) -> None:
         request=_request(),
         result=GenerationResult(artifacts=("https://win.example/image?id=42",)),
     )
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         await store.create(job)
         job.transition(JobState.QUEUED)
@@ -518,7 +377,7 @@ async def test_storage_preserves_artifact_query_across_reopen(tmp_path) -> None:
     finally:
         await store.close()
 
-    reopened = SQLiteJobStore(tmp_path, import_legacy=False)
+    reopened = SQLiteJobStore(tmp_path)
     try:
         loaded = await reopened.get("artifact-query")
         assert loaded is not None and loaded.result is not None
@@ -544,7 +403,7 @@ async def test_storage_keeps_only_non_auth_artifact_query(tmp_path) -> None:
             artifacts=("https://win.example/image?id=1&token=abc&signature=xyz",)
         ),
     )
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         await store.create(job)
         loaded = await store.get("artifact-auth-query")
@@ -565,86 +424,6 @@ async def test_storage_keeps_only_non_auth_artifact_query(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_history_import_preserves_source_artifact_query(
-    tmp_path,
-) -> None:
-    _write_history(
-        tmp_path / "generation_history.json",
-        [
-            {
-                "job_id": "history-query",
-                "status": "succeeded",
-                "source": "webui",
-                "prompt": "query prompt",
-                "image_urls": ["https://images.example/a.png?id=7&token=secret"],
-                "source_urls": ["https://images.example/s.png?id=9"],
-            }
-        ],
-    )
-    store = SQLiteJobStore(tmp_path)
-    try:
-        job = await store.get("history-query")
-        assert job is not None and job.result is not None
-        assert job.result.artifacts == (
-            "https://images.example/a.png?id=7",
-            "https://images.example/s.png?id=9",
-        )
-        assert job.metadata["source_urls"] == ["https://images.example/s.png"]
-    finally:
-        await store.close()
-
-
-@pytest.mark.asyncio
-async def test_background_item_import_preserves_source_artifact_query(
-    tmp_path,
-) -> None:
-    _write_background_tasks(
-        tmp_path / "background_tasks.json",
-        {
-            "batch-query": {
-                "task_id": "batch-query",
-                "status": "succeeded",
-                "items": [
-                    {
-                        "image_urls": [
-                            "https://images.example/b1.png?id=11&token=secret"
-                        ],
-                        "source_urls": ["https://images.example/s1.png?id=13"],
-                        "text_content": "item one",
-                    },
-                    {
-                        "image_paths": ["/tmp/generated-2.png"],
-                        "image_urls": ["https://images.example/b2.png?id=12"],
-                    },
-                ],
-            }
-        },
-    )
-    store = SQLiteJobStore(tmp_path)
-    try:
-        job = await store.get("batch-query")
-        assert job is not None and job.result is not None
-        artifacts = set(job.result.artifacts)
-        assert "https://images.example/b1.png?id=11" in artifacts
-        assert "https://images.example/b2.png?id=12" in artifacts
-        assert "https://images.example/s1.png?id=13" in artifacts
-        assert any(url.startswith("artifact:") for url in job.result.artifacts)
-        assert job.metadata["items"][0]["source_urls"] == [
-            "https://images.example/s1.png"
-        ]
-        with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
-            metadata_raw = str(
-                connection.execute(
-                    "SELECT metadata_json FROM jobs WHERE job_id = 'batch-query'"
-                ).fetchone()[0]
-            )
-        assert "id=13" not in metadata_raw
-        assert "token=" not in metadata_raw
-    finally:
-        await store.close()
-
-
-@pytest.mark.asyncio
 async def test_storage_does_not_persist_authorization(tmp_path) -> None:
     job = Job(
         job_id="authorization",
@@ -655,7 +434,7 @@ async def test_storage_does_not_persist_authorization(tmp_path) -> None:
         ),
         error_message="Authorization: Bearer provider-secret",
     )
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         await store.create(job)
         with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
@@ -673,7 +452,7 @@ async def test_storage_does_not_persist_authorization(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_event_data_is_redacted(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job.create(_request(), job_id="event-redaction")
     try:
         await store.create(job)
@@ -717,7 +496,7 @@ def test_database_name_cannot_escape_data_dir(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_store_files_are_private(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         await store.create(Job.create(_request(), job_id="permissions"))
         assert os.stat(tmp_path).st_mode & 0o777 == 0o700
@@ -745,7 +524,7 @@ def _old_job(job_id: str, state: JobState = JobState.SUCCEEDED) -> Job:
 
 @pytest.mark.asyncio
 async def test_running_job_cannot_be_pruned(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         job = _old_job("running", JobState.RUNNING)
         await store.create(job)
@@ -764,7 +543,7 @@ async def test_running_job_cannot_be_pruned(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_delivery_lease_blocks_delete(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         job = _old_job("delivery", JobState.SUCCEEDED)
         await store.create(job)
@@ -780,7 +559,7 @@ async def test_delivery_lease_blocks_delete(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_terminal_job_can_be_pruned(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         job = _old_job("terminal", JobState.SUCCEEDED)
         await store.create(job)
@@ -803,7 +582,7 @@ async def test_terminal_job_can_be_pruned(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_prune_removes_related_rows(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         job = _old_job("cascade", JobState.FAILED)
         await store.create(job)
@@ -841,7 +620,7 @@ async def test_prune_removes_related_rows(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_checkpoint_does_not_break_store(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     try:
         await store.create(Job.create(_request("before"), job_id="before"))
         await store.checkpoint()
@@ -854,7 +633,7 @@ async def test_checkpoint_does_not_break_store(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_expire_leases_marks_due_lease_and_keeps_cleanup_guard(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     now = datetime.now(timezone.utc)
     try:
         job = _old_job("expiring", JobState.SUCCEEDED)
@@ -882,8 +661,8 @@ async def test_expire_leases_marks_due_lease_and_keeps_cleanup_guard(tmp_path) -
 async def test_stale_owner_recovery_is_scoped_when_another_owner_is_live(
     tmp_path,
 ) -> None:
-    first = SQLiteJobStore(tmp_path, import_legacy=False)
-    second = SQLiteJobStore(tmp_path, import_legacy=False)
+    first = SQLiteJobStore(tmp_path)
+    second = SQLiteJobStore(tmp_path)
     first_job = Job(
         job_id="first-owned",
         request=_request(),
@@ -902,7 +681,7 @@ async def test_stale_owner_recovery_is_scoped_when_another_owner_is_live(
     await second.create(second_job)
     stale_snapshot = await first.get(first_job.job_id)
     _make_owner_stale(tmp_path / "jobs.sqlite3", first.owner_id)
-    third = SQLiteJobStore(tmp_path, import_legacy=False)
+    third = SQLiteJobStore(tmp_path)
     try:
         assert (await third.get(first_job.job_id)).state is JobState.INTERRUPTED
         assert (await third.get(second_job.job_id)).state is JobState.RUNNING
@@ -916,7 +695,7 @@ async def test_stale_owner_recovery_is_scoped_when_another_owner_is_live(
 
 @pytest.mark.asyncio
 async def test_owner_assigned_job_recovers_after_normal_restart(tmp_path) -> None:
-    first = SQLiteJobStore(tmp_path, import_legacy=False)
+    first = SQLiteJobStore(tmp_path)
     job = Job(
         job_id="normal-restart-owned",
         request=_request(),
@@ -927,7 +706,7 @@ async def test_owner_assigned_job_recovers_after_normal_restart(tmp_path) -> Non
     await first.create(job)
     await first.close()
 
-    second = SQLiteJobStore(tmp_path, import_legacy=False)
+    second = SQLiteJobStore(tmp_path)
     try:
         restored = await second.get(job.job_id)
         assert restored is not None
@@ -954,7 +733,7 @@ def _make_owner_stale(database, owner_id: str) -> None:
 
 @pytest.mark.asyncio
 async def test_second_store_does_not_interrupt_live_owner(tmp_path) -> None:
-    first = SQLiteJobStore(tmp_path, import_legacy=False)
+    first = SQLiteJobStore(tmp_path)
     job = Job(
         job_id="live-job",
         request=_request(),
@@ -962,7 +741,7 @@ async def test_second_store_does_not_interrupt_live_owner(tmp_path) -> None:
     )
     await first.create(job)
 
-    second = SQLiteJobStore(tmp_path, import_legacy=False)
+    second = SQLiteJobStore(tmp_path)
     try:
         loaded = await second.get(job.job_id)
         assert loaded is not None
@@ -979,7 +758,7 @@ async def test_second_store_does_not_interrupt_live_owner(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_stale_owner_can_be_recovered(tmp_path) -> None:
-    first = SQLiteJobStore(tmp_path, import_legacy=False)
+    first = SQLiteJobStore(tmp_path)
     job = Job(
         job_id="stale-job",
         request=_request(),
@@ -988,7 +767,7 @@ async def test_stale_owner_can_be_recovered(tmp_path) -> None:
     await first.create(job)
     _make_owner_stale(tmp_path / "jobs.sqlite3", first.owner_id)
 
-    second = SQLiteJobStore(tmp_path, import_legacy=False)
+    second = SQLiteJobStore(tmp_path)
     try:
         loaded = await second.get(job.job_id)
         assert loaded is not None
@@ -1006,13 +785,13 @@ async def test_stale_owner_can_be_recovered(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_recovery_marks_running_attempt_interrupted(tmp_path) -> None:
-    first = SQLiteJobStore(tmp_path, import_legacy=False)
+    first = SQLiteJobStore(tmp_path)
     job = Job(job_id="attempt-job", request=_request(), state=JobState.RUNNING)
     await first.create(job)
     await first.add_attempt(Attempt("attempt-1", job.job_id, 1))
     _make_owner_stale(tmp_path / "jobs.sqlite3", first.owner_id)
 
-    second = SQLiteJobStore(tmp_path, import_legacy=False)
+    second = SQLiteJobStore(tmp_path)
     try:
         with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
             attempt = connection.execute(
@@ -1029,13 +808,13 @@ async def test_recovery_marks_running_attempt_interrupted(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_recovery_does_not_leave_active_leases(tmp_path) -> None:
-    first = SQLiteJobStore(tmp_path, import_legacy=False)
+    first = SQLiteJobStore(tmp_path)
     job = Job(job_id="lease-job", request=_request(), state=JobState.RUNNING)
     await first.create(job)
     await first.add_lease(LeaseRecord("lease-1", job.job_id, "quota"))
     _make_owner_stale(tmp_path / "jobs.sqlite3", first.owner_id)
 
-    second = SQLiteJobStore(tmp_path, import_legacy=False)
+    second = SQLiteJobStore(tmp_path)
     try:
         with sqlite3.connect(tmp_path / "jobs.sqlite3") as connection:
             lease = connection.execute(
@@ -1050,7 +829,7 @@ async def test_recovery_does_not_leave_active_leases(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_result_ready_becomes_delivery_pending(tmp_path) -> None:
-    first = SQLiteJobStore(tmp_path, import_legacy=False)
+    first = SQLiteJobStore(tmp_path)
     job = Job(
         job_id="ready-job",
         request=_request(),
@@ -1060,7 +839,7 @@ async def test_result_ready_becomes_delivery_pending(tmp_path) -> None:
     await first.create(job)
     _make_owner_stale(tmp_path / "jobs.sqlite3", first.owner_id)
 
-    second = SQLiteJobStore(tmp_path, import_legacy=False)
+    second = SQLiteJobStore(tmp_path)
     try:
         loaded = await second.get(job.job_id)
         assert loaded is not None
@@ -1072,7 +851,7 @@ async def test_result_ready_becomes_delivery_pending(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_recovery_preserves_result_artifacts(tmp_path) -> None:
-    first = SQLiteJobStore(tmp_path, import_legacy=False)
+    first = SQLiteJobStore(tmp_path)
     job = Job(
         job_id="result-job",
         request=_request(),
@@ -1082,7 +861,7 @@ async def test_recovery_preserves_result_artifacts(tmp_path) -> None:
     await first.create(job)
     _make_owner_stale(tmp_path / "jobs.sqlite3", first.owner_id)
 
-    second = SQLiteJobStore(tmp_path, import_legacy=False)
+    second = SQLiteJobStore(tmp_path)
     try:
         loaded = await second.get(job.job_id)
         artifacts = await second.list_artifacts(job.job_id)
@@ -1100,7 +879,7 @@ async def test_recovery_preserves_result_artifacts(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_job_store_persists_attempt_artifact_and_lease_rows(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     await store.create(Job.create(_request(), job_id="job-1"))
 
     await store.add_attempt(Attempt(attempt_id="attempt-1", job_id="job-1", number=1))
@@ -1125,7 +904,7 @@ async def test_job_store_persists_attempt_artifact_and_lease_rows(tmp_path) -> N
 
 @pytest.mark.asyncio
 async def test_job_store_serializes_concurrent_writes(tmp_path) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
 
     async def create(index: int) -> None:
         await store.create(Job.create(_request(f"draw-{index}"), job_id=f"job-{index}"))
@@ -1142,7 +921,7 @@ async def test_job_store_serializes_concurrent_writes(tmp_path) -> None:
 async def test_restart_recovers_runtime_states_without_fixed_temp_files(
     tmp_path,
 ) -> None:
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     accepted = Job.create(_request("accepted"), job_id="accepted")
     queued = Job.create(_request("queued"), job_id="queued")
     queued.transition(JobState.QUEUED)
@@ -1158,7 +937,7 @@ async def test_restart_recovers_runtime_states_without_fixed_temp_files(
         await store.create(job)
     await store.close()
 
-    restored = SQLiteJobStore(tmp_path, import_legacy=False)
+    restored = SQLiteJobStore(tmp_path)
     states = {job.job_id: job.state for job in await restored.list_jobs()}
 
     assert states == {
@@ -1172,52 +951,19 @@ async def test_restart_recovers_runtime_states_without_fixed_temp_files(
 
 
 @pytest.mark.asyncio
-async def test_legacy_json_is_imported_and_bad_json_is_backed_up(tmp_path) -> None:
-    (tmp_path / "generation_history.json").write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "jobs": [
-                    {
-                        "job_id": "history-1",
-                        "source": "webui",
-                        "status": "partial_success",
-                        "prompt": "history prompt",
-                        "params": {"provider": "google"},
-                        "requested_images": 2,
-                        "images": ["gallery/a.png"],
-                        "text_content": "partial",
-                        "created_at": "2026-01-01T00:00:00+00:00",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    (tmp_path / "background_tasks.json").write_text("not-json", encoding="utf-8")
+async def test_store_leaves_invalid_json_files_in_place(tmp_path) -> None:
+    history = tmp_path / "generation_history.json"
+    tasks = tmp_path / "background_tasks.json"
+    history.write_bytes(b"not-json")
+    tasks.write_bytes(b"{")
 
-    store = SQLiteJobStore(tmp_path)
-    history = await store.get("history-1")
-    events = await store.list_events("history-1")
+    with SQLiteJobStore(tmp_path) as store:
+        await store.create(Job.create(_request(), job_id="new-job"))
+        assert await store.get("new-job") is not None
 
-    assert history is not None
-    assert history.state is JobState.PARTIAL
-    assert history.result is not None
-    assert history.result.artifacts == ("gallery/a.png",)
-    assert events[0].event_type == "legacy_import"
-    assert list(tmp_path.glob("background_tasks.json.corrupt-*"))
-    await store.close()
-
-
-def test_store_handles_empty_or_unknown_legacy_records(tmp_path) -> None:
-    (tmp_path / "generation_history.json").write_text(
-        json.dumps({"jobs": [{"status": "unknown"}, "bad"]}),
-        encoding="utf-8",
-    )
-    store = SQLiteJobStore(tmp_path)
-
-    assert asyncio.run(store.list_jobs()) == []
-    store.close_sync()
+    assert history.read_bytes() == b"not-json"
+    assert tasks.read_bytes() == b"{"
+    assert not list(tmp_path.glob("*.json.corrupt-*"))
 
 
 class _FailingConnection:
@@ -1258,7 +1004,7 @@ def _assert_store_lock_available(store):
 
 @pytest.mark.asyncio
 async def test_begin_failure_does_not_poison_store_lock(tmp_path, monkeypatch):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     faulty = _FailingConnection(store._connection, {"BEGIN IMMEDIATE"})
     monkeypatch.setattr(store, "_connection", faulty)
     job = Job.create(_request(), job_id="begin-failure")
@@ -1282,7 +1028,7 @@ async def test_begin_failure_does_not_poison_store_lock(tmp_path, monkeypatch):
     "method", ["get", "list_jobs", "list_events", "list_artifacts"]
 )
 async def test_closed_store_reads_raise_service_closed_error(tmp_path, method):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     await store.close()
     args = () if method == "list_jobs" else ("job-1",)
 
@@ -1305,7 +1051,7 @@ async def test_closed_store_reads_raise_service_closed_error(tmp_path, method):
     ],
 )
 async def test_closed_store_writes_raise_service_closed_error(tmp_path, method):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job.create(_request(), job_id="job-1")
     await store.create(job)
     await store.close()
@@ -1330,7 +1076,7 @@ async def test_closed_store_writes_raise_service_closed_error(tmp_path, method):
 async def test_commit_failure_does_not_leave_open_transaction(
     tmp_path, monkeypatch, rollback_fails
 ):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job.create(_request(), job_id="job-1")
     await store.create(job)
     job.transition(JobState.QUEUED)
@@ -1367,7 +1113,7 @@ async def test_commit_failure_does_not_leave_open_transaction(
 async def test_rollback_failure_preserves_body_error_and_disables_connection(
     tmp_path, monkeypatch
 ):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     faulty = _FailingConnection(store._connection, {"ROLLBACK"})
     monkeypatch.setattr(store, "_connection", faulty)
     original_error = ValueError("transaction body failed")
@@ -1426,7 +1172,7 @@ async def _cancel_gated_write(store, monkeypatch, operation, *, fail, repeat_can
 async def test_cancelled_create_has_observable_commit_result(
     tmp_path, monkeypatch, fail, repeat_cancel
 ):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job.create(_request(), job_id="cancelled-create")
     try:
         outcome = await _cancel_gated_write(
@@ -1460,7 +1206,7 @@ async def test_cancelled_create_has_observable_commit_result(
 async def test_cancelled_save_has_observable_commit_result(
     tmp_path, monkeypatch, fail, repeat_cancel
 ):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     job = Job.create(_request(), job_id="cancelled-save")
     await store.create(job)
     job.transition(JobState.QUEUED)

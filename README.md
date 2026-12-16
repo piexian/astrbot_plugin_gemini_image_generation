@@ -62,6 +62,7 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 - [故障排除](https://github.com/piexian/astrbot_plugin_gemini_image_generation/blob/master/docs/troubleshooting.md)
 - [新增 API 供应商](https://github.com/piexian/astrbot_plugin_gemini_image_generation/blob/master/docs/新增API供应商.md)
 - [其他插件接入指南（AstrBot 原生服务）](docs/plugin-api.md)
+- [任务库升级与历史数据维护](docs/architecture/migration.md#配置与数据兼容)
 
 ## 常用命令
 

@@ -1,9 +1,4 @@
-"""SQLite-backed persistence for scheduler jobs.
-
-The store is deliberately independent from AstrBot and from the legacy JSON
-trackers.  SQLite transactions provide the serialization and crash recovery
-boundary; no shared ``.tmp`` file is used for concurrent saves.
-"""
+"""使用 SQLite 事务持久化调度任务并在重启后恢复状态。"""
 
 from __future__ import annotations
 
@@ -14,12 +9,11 @@ import os
 import sqlite3
 import threading
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypeVar
-from urllib.parse import urlsplit, urlunsplit
 
 from astrbot.api import logger
 
@@ -31,13 +25,8 @@ from .errors import (
     ServiceClosedError,
     StaleJobError,
     StateTransitionError,
-    redact_artifact_reference,
-    redact_sensitive,
-    redact_text,
 )
 from .models import Artifact, Attempt, Job, JobEvent, LeaseRecord, utc_now
-from .requests import GenerationRequest
-from .results import GenerationResult
 from .states import TERMINAL_STATES, JobState, can_transition, coerce_state
 
 _WriteResult = TypeVar("_WriteResult")
@@ -45,20 +34,6 @@ _WriteResult = TypeVar("_WriteResult")
 _SCHEMA_VERSION = 6
 _DEFAULT_STALE_OWNER_TIMEOUT = 60.0
 _DEFAULT_RETENTION = timedelta(hours=24)
-# Reject an oversized source intact, without a completion marker. An operator
-# can reduce/split it and retry; never silently mark truncated input complete.
-_MAX_LEGACY_JSON_BYTES = 16 * 1024 * 1024
-_MAX_LEGACY_RECORDS = 10_000
-_MAX_LEGACY_ITEMS = 1_000
-_MAX_LEGACY_ARTIFACTS = 1_000
-_LEGACY_TERMINAL = {
-    "succeeded": JobState.SUCCEEDED,
-    "partial_success": JobState.PARTIAL,
-    "partial": JobState.PARTIAL,
-    "failed": JobState.FAILED,
-    "cancelled": JobState.CANCELLED,
-    "interrupted": JobState.INTERRUPTED,
-}
 
 
 def _timestamp(value: datetime | None = None) -> str:
@@ -91,16 +66,6 @@ def _json_loads(value: str | None, default: Any) -> Any:
         return copy.deepcopy(default)
 
 
-def _safe_text(value: Any, default: str = "") -> str:
-    text = str(value or "").strip()
-    return text or default
-
-
-def _error_summary(error: BaseException) -> str:
-    detail = redact_text(str(error)).strip()[:240]
-    return f"{type(error).__name__}: {detail}" if detail else type(error).__name__
-
-
 def _validate_database_name(value: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError("database_name 必须是文件名")
@@ -108,138 +73,6 @@ def _validate_database_name(value: str) -> str:
     if path.is_absolute() or len(path.parts) != 1 or path.parts[0] in {".", ".."}:
         raise ValueError("database_name 不得逃出 data_dir")
     return value
-
-
-def _legacy_state(value: Any) -> JobState:
-    raw = _safe_text(value, JobState.INTERRUPTED.value).lower()
-    if raw in _LEGACY_TERMINAL:
-        return _LEGACY_TERMINAL[raw]
-    if raw == JobState.ACCEPTED.value:
-        return JobState.ORPHANED
-    if raw in {JobState.QUEUED.value, JobState.RUNNING.value}:
-        return JobState.INTERRUPTED
-    try:
-        return coerce_state(raw)
-    except ValueError:
-        return JobState.INTERRUPTED
-
-
-def _legacy_url(value: str) -> str:
-    """Retain a source locator, never URL credentials or signed query data."""
-    if not value.lower().startswith(("http://", "https://")):
-        return value
-    parsed = urlsplit(value)
-    if not parsed.hostname:
-        raise ValueError("legacy URL 缺少 hostname")
-    return urlunsplit(
-        (parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], parsed.path, "", "")
-    )
-
-
-# legacy 记录里的 artifact 引用字段；source_urls 由源链接契约单独脱敏。
-_LEGACY_ARTIFACT_FIELDS = frozenset({"image_urls", "image_paths", "images"})
-
-
-def _legacy_artifact_url(value: str) -> str:
-    """Artifact locator keeps non-auth query (e.g. ?id=) for stable retrieval."""
-
-    if not value.lower().startswith(("http://", "https://")):
-        return value
-    parsed = urlsplit(value)
-    if not parsed.hostname:
-        raise ValueError("legacy URL 缺少 hostname")
-    return redact_artifact_reference(value)
-
-
-def _legacy_safe_value(value: Any, depth: int = 0) -> Any:
-    if depth > 32:
-        raise ValueError("legacy 元数据嵌套过深")
-    if isinstance(value, str):
-        return _legacy_url(value)
-    if isinstance(value, Mapping):
-        return {key: _legacy_safe_value(item, depth + 1) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_legacy_safe_value(item, depth + 1) for item in value]
-    return value
-
-
-def _legacy_refs(
-    record: Mapping[str, Any],
-    field: str,
-    *,
-    preserve_query: bool = False,
-) -> list[str]:
-    values = record.get(field) or []
-    if isinstance(values, str):
-        values = [values]
-    if not isinstance(values, list) or len(values) > _MAX_LEGACY_ARTIFACTS:
-        raise ValueError("legacy 图片列表无效或超过数量限制")
-    if any(not isinstance(value, str) for value in values):
-        raise ValueError("legacy 图片引用必须是字符串")
-    clean = (
-        _legacy_artifact_url
-        if preserve_query or field in _LEGACY_ARTIFACT_FIELDS
-        else _legacy_url
-    )
-    return [clean(value.strip()) for value in values if value.strip()]
-
-
-def _legacy_result(
-    record: Mapping[str, Any], state: JobState, items: list[dict[str, Any]]
-) -> GenerationResult | None:
-    references: dict[str, None] = {}
-    texts: list[str] = []
-    for source in [record, *items]:
-        for field in ("image_urls", "image_paths", "images", "source_urls"):
-            references.update(
-                dict.fromkeys(_legacy_refs(source, field, preserve_query=True))
-            )
-            if len(references) > _MAX_LEGACY_ARTIFACTS:
-                raise ValueError("legacy 图片总数超过限制")
-        text = source.get("text_content")
-        if text is not None and not isinstance(text, str):
-            raise ValueError("legacy text_content 必须是字符串")
-        if text and text not in texts:
-            texts.append(text)
-
-    stats = record.get("stats") or {}
-    if not isinstance(stats, Mapping):
-        raise ValueError("legacy stats 必须是对象")
-    params = record.get("params") or {}
-    if not isinstance(params, Mapping):
-        params = {}
-
-    def identity(name: str) -> str | None:
-        value = (
-            record.get(name)
-            or stats.get(name)
-            or stats.get(f"successful_{name}")
-            or params.get(name)
-        )
-        if not value:
-            # Mixed-provider batches retain per-item identity in metadata, not a
-            # misleading single provider/model on the aggregate result.
-            values = {item[name] for item in items if isinstance(item.get(name), str)}
-            value = next(iter(values)) if len(values) == 1 else None
-        if value is not None and not isinstance(value, str):
-            raise ValueError("legacy provider/model 必须是字符串")
-        return value or None
-
-    provider, model = identity("provider"), identity("model")
-    if not (references or texts or stats or provider or model) and state not in {
-        JobState.SUCCEEDED,
-        JobState.PARTIAL,
-    }:
-        return None
-    return GenerationResult(
-        # Match list_artifacts' ordering and collapse duplicate references.
-        artifacts=tuple(sorted(references)),
-        text="\n".join(texts) or None,
-        provider=provider,
-        model=model,
-        partial=state is JobState.PARTIAL,
-        stats=redact_sensitive(_legacy_safe_value(stats)),
-    )
 
 
 class SQLiteJobStore:
@@ -255,7 +88,6 @@ class SQLiteJobStore:
         data_dir: str | Path,
         *,
         database_name: str = "jobs.sqlite3",
-        import_legacy: bool = True,
         stale_owner_timeout: float = _DEFAULT_STALE_OWNER_TIMEOUT,
         retention: timedelta = _DEFAULT_RETENTION,
     ) -> None:
@@ -295,8 +127,6 @@ class SQLiteJobStore:
             self._harden_permissions()
             self._migrate()
             self._should_recover = self._register_owner()
-            if import_legacy:
-                self._import_legacy_files()
             if self._should_recover:
                 self._recover_after_crash()
         except BaseException:
@@ -579,6 +409,7 @@ class SQLiteJobStore:
                         (_timestamp(),),
                     )
                 current = 3
+            # 保留第 4 版的导入记录表，让旧版本也能打开新建的数据库。
             legacy_table = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'legacy_imports'"
             ).fetchone()
@@ -747,249 +578,6 @@ class SQLiteJobStore:
                 return None
 
         await self._run_write(operation)
-
-    def _read_json_file(self, path: Path) -> Any:
-        try:
-            with path.open("rb") as source:
-                raw = source.read(_MAX_LEGACY_JSON_BYTES + 1)
-            if len(raw) > _MAX_LEGACY_JSON_BYTES:
-                logger.warning("JobStore 跳过超大旧 JSON %s，未标记迁移完成", path.name)
-                return None
-            return json.loads(raw.decode("utf-8"))
-        except FileNotFoundError:
-            return None
-        except Exception as exc:
-            self._backup_corrupt(path)
-            logger.warning(
-                "JobStore 忽略损坏的旧 JSON %s: %s", path.name, _error_summary(exc)
-            )
-            return None
-
-    @staticmethod
-    def _backup_corrupt(path: Path) -> None:
-        if not path.exists():
-            return
-        backup = path.with_name(f"{path.name}.corrupt-{uuid.uuid4().hex}")
-        try:
-            os.replace(path, backup)
-        except OSError:
-            logger.warning("JobStore 无法备份损坏文件 %s", path, exc_info=True)
-
-    def _import_legacy_files(self) -> None:
-        for source in ("generation_history.json", "background_tasks.json"):
-            with self._lock:
-                if self._connection.execute(
-                    "SELECT 1 FROM legacy_imports WHERE source = ?", (source,)
-                ).fetchone():
-                    continue
-            payload = self._read_json_file(self.data_dir / source)
-            if not isinstance(payload, Mapping):
-                continue
-            if source == "generation_history.json":
-                records = payload.get("jobs")
-                if not isinstance(records, list):
-                    continue
-                entries = enumerate(records)
-            else:
-                records = payload.get("tasks", payload)
-                if not isinstance(records, Mapping):
-                    continue
-                entries = records.items()
-            if len(records) > _MAX_LEGACY_RECORDS:
-                logger.warning("JobStore 跳过记录数超限的 %s，未标记迁移完成", source)
-                continue
-
-            # Jobs, artifacts, events and the source marker commit together.
-            # Recheck the marker inside the write transaction for concurrent opens.
-            with self._transaction() as connection:
-                if connection.execute(
-                    "SELECT 1 FROM legacy_imports WHERE source = ?", (source,)
-                ).fetchone():
-                    continue
-                imported = skipped = 0
-                for key, record in entries:
-                    try:
-                        job = (
-                            self._job_from_history(record)
-                            if source == "generation_history.json"
-                            else self._job_from_background(str(key), record)
-                        )
-                        if job is None:
-                            skipped += 1
-                            continue
-                        values = self._job_values(job)
-                        # Validate encoded fields before SQL so one invalid JSON
-                        # record cannot roll back its valid siblings.
-                        for value in values:
-                            if value is not None and not isinstance(value, (str, int)):
-                                raise ValueError("legacy Job 字段类型无效")
-                            if isinstance(value, str):
-                                value.encode("utf-8")
-                    except (
-                        ValueError,
-                        TypeError,
-                        OverflowError,
-                        RecursionError,
-                    ) as exc:
-                        skipped += 1
-                        logger.warning(
-                            "JobStore 跳过 %s 中的坏记录: %s",
-                            source,
-                            _error_summary(exc),
-                        )
-                        continue
-                    inserted = connection.execute(
-                        """
-                        INSERT OR IGNORE INTO jobs(
-                            job_id, state, revision, owner_id, fencing_token, parent_job_id, created_at, updated_at,
-                            deadline_at, request_json, result_json, error_code,
-                            error_message, cancel_requested, metadata_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        values,
-                    ).rowcount
-                    if not inserted:
-                        skipped += 1
-                        continue
-                    self._sync_result_artifacts_locked(connection, job)
-                    self._insert_event_locked(
-                        connection,
-                        JobEvent(
-                            event_id=f"event-{uuid.uuid4().hex}",
-                            job_id=job.job_id,
-                            event_type="legacy_import",
-                            state=job.state,
-                            data={"source": source},
-                        ),
-                    )
-                    imported += 1
-                connection.execute(
-                    """
-                    INSERT INTO legacy_imports(
-                        source, completed_at, record_count, imported_count, skipped_count
-                    ) VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (source, _timestamp(), len(records), imported, skipped),
-                )
-            if imported > 0:
-                logger.info(
-                    "[v2] JobStore 导入旧记录: source=%s imported=%s skipped=%s",
-                    source,
-                    imported,
-                    skipped,
-                )
-
-    def _job_from_history(self, record: Any) -> Job | None:
-        if not isinstance(record, Mapping):
-            return None
-        job_id = _safe_text(record.get("job_id"))
-        if not job_id:
-            return None
-        params = (
-            record.get("params") if isinstance(record.get("params"), Mapping) else {}
-        )
-        references = record.get("reference_names") or []
-        if not isinstance(references, (list, tuple)):
-            references = []
-        request = GenerationRequest.from_values(
-            prompt=_safe_text(record.get("prompt"), "(legacy generation)"),
-            source=_safe_text(record.get("source"), "plugin"),
-            image_count=max(int(record.get("requested_images") or 1), 1),
-            provider=params.get("provider"),
-            model=params.get("model"),
-            candidate_id=params.get("candidate_id"),
-            resolution=params.get("resolution"),
-            aspect_ratio=params.get("aspect_ratio"),
-            negative_prompt=params.get("negative_prompt"),
-            quality=params.get("quality"),
-            output_format=params.get("output_format"),
-            reference_images=references,
-            requester=record.get("requester") or {},
-            metadata={"legacy_source": "generation_history.json"},
-        )
-        state = _legacy_state(record.get("status"))
-        result = _legacy_result(record, state, [])
-        created = _parse_time(record.get("created_at")) or utc_now()
-        updated = _parse_time(record.get("finished_at")) or created
-        return Job(
-            job_id=job_id,
-            request=request,
-            state=state,
-            parent_job_id=record.get("parent_job_id"),
-            created_at=created,
-            updated_at=updated,
-            result=result,
-            error_message=record.get("error"),
-            metadata={
-                "legacy_source": "generation_history.json",
-                "item_name": record.get("item_name"),
-                "source_urls": _legacy_refs(record, "source_urls"),
-            },
-        )
-
-    def _job_from_background(self, task_id: str, record: Any) -> Job | None:
-        if not isinstance(record, Mapping):
-            return None
-        job_id = _safe_text(record.get("task_id"), task_id)
-        if not job_id:
-            return None
-        try:
-            image_count = max(int(record.get("total_items") or 1), 1)
-        except (TypeError, ValueError):
-            image_count = 1
-        created = _parse_time(record.get("created_at")) or utc_now()
-        updated = _parse_time(record.get("updated_at")) or created
-        raw_items = record.get("items") or []
-        if not isinstance(raw_items, list) or len(raw_items) > _MAX_LEGACY_ITEMS:
-            raise ValueError("legacy items 无效或数量超限")
-        items: list[dict[str, Any]] = []
-        result_items: list[dict[str, Any]] = []
-        for item in raw_items:
-            if not isinstance(item, dict):
-                continue
-            try:
-                clean_item = redact_sensitive(_legacy_safe_value(item))
-
-                # Artifact fields keep non-auth query; source URLs stay redacted in metadata.
-                for field in _LEGACY_ARTIFACT_FIELDS:
-                    if field in item:
-                        clean_item[field] = _legacy_refs(item, field)
-                # A bad batch item must not hide output from its valid siblings.
-                _legacy_result(item, JobState.SUCCEEDED, [])
-            except (ValueError, TypeError, RecursionError):
-                continue
-            items.append(clean_item)
-            result_items.append(item)
-        state = _legacy_state(record.get("status"))
-        result = _legacy_result(record, state, result_items)
-        request = GenerationRequest.from_values(
-            prompt=_safe_text(record.get("message"), "(legacy background task)"),
-            source="llm_tool",
-            image_count=image_count,
-            provider=result.provider if result else None,
-            model=result.model if result else None,
-            requester={"session_id": _safe_text(record.get("session_id"))},
-            metadata={
-                "legacy_source": "background_tasks.json",
-                "kind": record.get("kind"),
-            },
-        )
-        return Job(
-            job_id=job_id,
-            request=request,
-            state=state,
-            created_at=created,
-            updated_at=updated,
-            result=result,
-            error_message=record.get("message")
-            if record.get("status") == "failed"
-            else None,
-            metadata={
-                "legacy_source": "background_tasks.json",
-                "routing_mode": record.get("routing_mode"),
-                "items": items,
-            },
-        )
 
     def _recover_after_crash(self) -> None:
         now = _timestamp()

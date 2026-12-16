@@ -19,9 +19,9 @@ from tl.core.states import JobState
 
 @pytest.mark.asyncio
 async def test_preserve_settled_cancel_does_not_retry_foreign_owner(tmp_path):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     scheduler = JobScheduler(store, provider=object())
-    owner = SQLiteJobStore(tmp_path, import_legacy=False)
+    owner = SQLiteJobStore(tmp_path)
     job = Job(
         job_id="foreign-job",
         request=GenerationRequest(prompt="synthetic", source="test"),
@@ -49,7 +49,7 @@ async def test_preserve_settled_cancel_does_not_retry_foreign_owner(tmp_path):
 async def test_preserve_settled_cancel_retries_after_revision_advances(
     tmp_path, monkeypatch
 ):
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     scheduler = JobScheduler(store, provider=object())
     job = Job(
         job_id="queued-job",

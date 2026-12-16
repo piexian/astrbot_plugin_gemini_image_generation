@@ -134,16 +134,11 @@ keep/replace/append/clear 状态（仅在线模板密钥 `/templates/hub/key` �
 
 ## 持久化与恢复
 
-持久化层的 JobStore 使用 sqlite3 + WAL 和版本化 schema migration，包含
-`jobs`、`attempts`、`artifacts`、`leases`、`job_events`。所有保存由串行 writer
-完成，使用每次唯一的临时文件/事务，不让旧线程覆盖新状态。启动时兼容导入
-`background_tasks.json` 和 `generation_history.json`；单个损坏 JSON 只备份并
-记录 orphan/interrupted 状态，不能阻止插件启动。
+JobStore 使用 SQLite WAL 和事务保存任务、尝试、产物、租约与事件。打开任务库时，JobStore 会按需升级表结构并检查任务归属，不读取或重命名同目录中的 JSON 文件。第 4 版的 `legacy_imports` 表和已有记录保留，不再写入导入标记。
 
-`recover()` 只返回可恢复快照，不自动重放；带 tmp 引用的 Job 以 `has_tmp_references`
-标记并排除。无法确认 runtime ownership 或 lease 的记录标记为 `orphaned`，并执行
-幂等 cleanup。历史 API 在迁移期间继续输出旧字段和 `partial_success` 等兼容值，
-由 facade 做状态映射。
+任务失去运行属主后，`accepted` 转为 `orphaned`，`queued` 和 `running` 转为 `interrupted`，`result_ready` 和 `delivery_pending` 统一恢复为 `delivery_pending`。未完成的尝试标记为 `interrupted`，活动租约标记为 `recovery_pending`。
+
+`recover()` 只返回可恢复快照，不自动重放，并排除带 `has_tmp_references` 标记的任务。生成历史和后台任务各自维护 JSON 文件，生成历史继续使用 `partial_success` 等兼容状态。
 
 ## 接入状态
 

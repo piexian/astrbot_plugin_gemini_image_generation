@@ -98,7 +98,6 @@ def build_generation_stack(
     connect_timeout: float | None = None,
     max_pixels: int | None = None,
     max_reference_bytes: int | None = None,
-    import_legacy: bool = False,
     quota: Any = None,
     limiter: Any = None,
     artifact_store: Any = None,
@@ -129,7 +128,7 @@ def build_generation_stack(
         reference_options["max_reference_bytes"] = max_reference_bytes
     reference_service = ReferenceService(policy, fetcher, **reference_options)
 
-    store = SQLiteJobStore(data_dir, import_legacy=import_legacy)
+    store = SQLiteJobStore(data_dir)
     router = ProviderRouter(_build_adapters(client, candidates))
     try:
         scheduler = JobScheduler(
@@ -146,9 +145,8 @@ def build_generation_stack(
         store.close_sync()
         raise
     logger.info(
-        "[v2] Generation stack 已装配: candidates=%s data_dir=%s import_legacy=%s",
+        "[v2] Generation stack 已装配: candidates=%s data_dir=%s",
         len(candidates),
         data_dir,
-        import_legacy,
     )
     return GenerationService(scheduler, reference_service)

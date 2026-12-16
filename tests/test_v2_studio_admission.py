@@ -97,7 +97,7 @@ async def test_batch_parent_holds_one_studio_slot_until_completion(tmp_path):
     gate = asyncio.Event()
     studio = StudioAdmissionLimiter(lambda: 1)
     limiter = CompositeAdmissionLimiter(studio, LegacyFifoLimiter(lambda: None))
-    store = SQLiteJobStore(tmp_path, import_legacy=False)
+    store = SQLiteJobStore(tmp_path)
     scheduler = JobScheduler(store, provider=BatchProvider(gate=gate), limiter=limiter)
     children = [child("a"), child("b")]
 
