@@ -14,7 +14,7 @@ from zipfile import ZipFile
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from PIL import Image
+from PIL import Image, ImageOps
 
 PLUGIN = "astrbot_plugin_gemini_image_generation"
 PROVIDER = f"piexian/{PLUGIN}"
@@ -145,10 +145,12 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
             for edge in (100, 200, 300):
                 sheet.paste("black", (edge - 4, 0, edge + 4, 400))
                 sheet.paste("black", (0, edge - 4, 400, edge + 4))
-            grid_png = BytesIO()
-            sheet.save(grid_png, "PNG")
+            framed = ImageOps.expand(sheet, border=12, fill="black")
+            thick_frame = ImageOps.expand(sheet.crop((24, 24, 376, 376)), 24, "black")
 
-            def split(text):
+            def split(text, image=sheet):
+                grid_png = BytesIO()
+                image.save(grid_png, "PNG")
                 images = [AstrImage.fromBytes(grid_png.getvalue())]
                 event, results = _invoke_command(
                     ctx, PLUGIN, "split_image_command", text, images
@@ -169,11 +171,12 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                     assert len(package.namelist()) == count
                     assert package.testzip() is None
 
-            event, results = split("切图")
-            outputs = [result async for result in results]
-            assert len(outputs) == 2
-            event.send.assert_awaited_once()
-            check_zip(event.send.await_args.args[0].chain, 16)
+            for image in (sheet, framed, thick_frame):
+                event, results = split("切图", image)
+                outputs = [result async for result in results]
+                assert len(outputs) == 2
+                event.send.assert_awaited_once()
+                check_zip(event.send.await_args.args[0].chain, 16)
 
             # 宿主会把首个纯数字参数转成整数，需从完整命令还原列数和行数。
             for text, cols, rows, expected_groups in (
@@ -224,7 +227,7 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 event.send.assert_awaited_once()
 
                 source = tmp_path / "sheet.png"
-                sheet.save(source)
+                framed.save(source)
                 sticker = import_module(plugin.__module__).sticker
                 for failures, message in (
                     ([None, OSError()], "原图预览发送失败"),

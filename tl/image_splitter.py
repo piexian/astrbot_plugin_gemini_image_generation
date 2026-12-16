@@ -1055,10 +1055,19 @@ def _detect_solid_grid_boxes(
         [gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]]
     ).astype(np.float32)
     bg_level = float(np.quantile(border_samples, 0.75))
-    ink_level = float(np.quantile(gray.astype(np.float32), 0.08))
-    contrast = max(0.0, bg_level - ink_level)
+    min_contrast = 48.0
+    if bg_level < min_contrast:
+        # 黑框覆盖外圈时，用框色估计暗部，改从图内亮部估计底色。
+        ink_level = bg_level
+        bg_level = float(np.quantile(gray, 0.92))
+    else:
+        ink_level = float(np.quantile(gray, 0.08))
+
+    contrast = bg_level - ink_level
+    if contrast < min_contrast:
+        return None
     white_ratio = float((gray >= bg_level - max(8.0, contrast * 0.08)).mean())
-    if white_ratio < 0.22 or contrast < 48.0:
+    if white_ratio < 0.22:
         return None
 
     dark_thr = bg_level - max(10.0, contrast * 0.58)
@@ -1099,8 +1108,17 @@ def _detect_solid_grid_boxes(
 
     edge_margin_y = max(4, int(round(h * 0.02)))
     edge_margin_x = max(4, int(round(w * 0.02)))
-    hbands = [band for band in hbands if edge_margin_y < band[2] < h - edge_margin_y]
-    vbands = [band for band in vbands if edge_margin_x < band[2] < w - edge_margin_x]
+    # 粗外框的投影峰值可能远离边缘，按整条线带的位置排除外框。
+    hbands = [
+        band
+        for band in hbands
+        if band[0] > edge_margin_y and band[1] < h - edge_margin_y
+    ]
+    vbands = [
+        band
+        for band in vbands
+        if band[0] > edge_margin_x and band[1] < w - edge_margin_x
+    ]
     hbands = sorted(hbands, key=lambda item: item[2])
     vbands = sorted(vbands, key=lambda item: item[2])
 
@@ -1428,7 +1446,8 @@ def split_image(
             )
             return trimmed
 
-        img = trim_viewer_chrome(img)
+        original_img = img
+        img = trim_viewer_chrome(original_img)
 
         sticker_crops: list[np.ndarray] | None = None
         sticker_debug: np.ndarray | None = None
@@ -1606,6 +1625,11 @@ def split_image(
 
         if not boxes:
             solid_grid = _detect_solid_grid_boxes(img)
+            # 截图预裁剪可能把粗黑框当成上下工具栏，破坏首尾两行的等距关系。
+            if solid_grid is None and img is not original_img:
+                solid_grid = _detect_solid_grid_boxes(original_img)
+                if solid_grid is not None:
+                    img = original_img
             if solid_grid is not None:
                 boxes, grid_row_lines, grid_col_lines, grid_debug = solid_grid
                 logger.debug(
