@@ -223,7 +223,7 @@ def _build_tool_description(plugin: Any) -> str:
         "再用 template 直接套用，prompt 只写主体或附加要求。"
         "基于已有图片生成时传 references："
         '仅当当前消息或被引用消息确实包含图片时才传 ["current"]；'
-        "引用的是纯文字消息或消息里没有图时不要传 current；"
+        "两者都没有图片时不要传 current；"
         '提到“根据我”“我的头像”传 ["avatar:sender"]；@了某人传 '
         '["avatar:mentioned"]；知道目标用户 ID 时传 ["avatar:用户ID"]，无需重复 @；'
         '要在上一张生成图的基础上继续修改传 ["gen:last"]；'
@@ -1542,10 +1542,17 @@ async def _prepare_single_request(
         and template.reference == "required"
         and not (references.images or references.avatars)
     ):
+        history_enabled = bool(
+            getattr(getattr(plugin, "generation_tracker", None), "enabled", False)
+        )
+        previous_generation_hint = (
+            '修改上一张生成图时传 ["gen:last"]，' if history_enabled else ""
+        )
         return None, (
             f"❌ 模板「{template.name}」需要参考图，未启动生成；"
             '请在 references 里按图片来源选择：当前消息或被引用消息含图时传 ["current"]，'
-            '修改上一张生成图时传 ["gen:last"]，或使用头像 ["avatar:sender"]'
+            f"{previous_generation_hint}"
+            '或使用头像 ["avatar:sender"] / ["avatar:mentioned"] / ["avatar:用户ID"]'
         )
 
     raw_resolution = kwargs.get("resolution") or None

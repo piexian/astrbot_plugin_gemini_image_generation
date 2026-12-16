@@ -195,11 +195,12 @@ def test_syntax_limits_item_count_and_length():
 async def test_current_reads_event_images_without_cache(tmp_path):
     tracker = GenerationTracker(tmp_path / "history", 20)
     images = _Images(["one", "two"])
+    settings = _settings()
     resolver = ReferenceResolver(
         image_handler=images,
         avatar_handler=_Avatars(),
         generation_tracker=tracker,
-        settings=lambda: _settings(),
+        settings=lambda: settings,
     )
     resolved = await resolver.resolve(parse_references(["current"]), _event())
     assert resolved.message_images == ["one", "two"]
@@ -216,6 +217,10 @@ async def test_current_reads_event_images_without_cache(tmp_path):
             "重新发送图片",
         )
     )
+    settings["history_enabled"] = False
+    with pytest.raises(InternalReferenceError) as disabled:
+        await resolver.resolve(parse_references(["current"]), _event())
+    assert "gen:last" not in disabled.value.message
     await tracker.close()
 
 
