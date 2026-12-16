@@ -3,8 +3,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import os
-import shlex
 import time
+from contextlib import aclosing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +16,6 @@ from astrbot.api import logger
 # 复用现有宿主 stub；测试执行真实工具和命令方法，不加载 AstrBot 服务。
 from tests.test_llm_routing_and_tasks import _context, _Event
 from tests.test_web_studio_service import _config, _png, _SequenceClient
-from tl import enhanced_prompts
 from tl.api_types import ApiRequestConfig
 from tl.background_notify import (
     ForegroundStopped,
@@ -25,6 +24,8 @@ from tl.background_notify import (
     wait_foreground_job,
 )
 from tl.background_tasks import BackgroundTaskManager
+from tl.commands import generation, quick
+from tl.commands.routing import command_prompt, parse_generation_route
 from tl.core.errors import (
     CoreError,
     QueueFullError,
@@ -41,8 +42,9 @@ from tl.generation_tracker import (
 )
 from tl.image_generator import ImageGenerator
 from tl.llm_tools import GeminiImageBatchTool, GeminiImageGenerationTool
-from tl.prompt_templates import builtin_template, render_template
-from tl.provider_capabilities import parse_model_selector, select_candidates
+from tl.plugin_config import max_configured_reference_images
+from tl.prompt_templates import render_template
+from tl.provider_capabilities import select_candidates
 from tl.rate_limiter import RateLimiter
 from tl.reference_image import REFERENCE_IMAGE_CACHE_DIR
 from tl.v2_admission import (
@@ -419,9 +421,9 @@ def _command_class():
         "generate_image",
         "modify_image",
         "change_style",
-        "_handle_quick_mode",
-        "_quick_template",
-        "_quick_dimensions",
+        "quick_keyword",
+        "_keyword_notice",
+        "_max_configured_reference_images",
         "quick_avatar",
         "quick_poster",
         "quick_wallpaper",
@@ -429,10 +431,6 @@ def _command_class():
         "quick_mobile",
         "quick_figure",
         "quick_sticker",
-        "_parse_generation_route",
-        "_extract_prompt_from_message",
-        "_resolve_quick_mode_params",
-        "_resolve_quick_mode_custom_size_overrides",
         "terminate",
     }
     plugin.bases = []
@@ -455,11 +453,12 @@ def _command_class():
         plugin,
     ]
     namespace = {
-        **vars(enhanced_prompts),
+        "aclosing": aclosing,
+        "generation": generation,
+        "quick": quick,
+        "command_prompt": command_prompt,
         "render_template": render_template,
-        "builtin_template": builtin_template,
         "asyncio": asyncio,
-        "shlex": shlex,
         "time": time,
         "logger": logger,
         "ApiRequestConfig": ApiRequestConfig,
@@ -469,9 +468,9 @@ def _command_class():
         "ServiceClosedError": ServiceClosedError,
         "format_error_message": format_error_message,
         "select_candidates": select_candidates,
-        "parse_model_selector": parse_model_selector,
+        "parse_generation_route": parse_generation_route,
+        "max_configured_reference_images": max_configured_reference_images,
         "requester_from_event": lambda event: {},
-        "_build_no_ref_msg": lambda mode, suggestion: f"{mode}: {suggestion}",
         "JobState": JobState,
         "ForegroundStopped": ForegroundStopped,
         "_event_stopped": _event_stopped,
@@ -776,7 +775,7 @@ async def test_studio_llm_and_command_share_real_global_limiter(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name,args,split", _COMMANDS)
+@pytest.mark.parametrize("name,args,split", [*_COMMANDS, ("quick_keyword", (), False)])
 async def test_denied_groups_remain_silent_before_preparation(
     command_plugin, name, args, split
 ):
@@ -840,8 +839,8 @@ async def _run_quick(plugin):
     event.message_str = ""
     return [
         message
-        async for message in plugin._handle_quick_mode(
-            event, "draw", "2K", "3:2", "手办化", mode_key="figure"
+        async for message in quick.handle_quick_mode(
+            plugin, event, "draw", "2K", "3:2", "手办化"
         )
     ]
 

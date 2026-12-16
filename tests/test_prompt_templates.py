@@ -592,16 +592,17 @@ async def _collect(generator):
 
 
 def test_command_decorator_stays_on_handle_quick_mode():
-    source = (Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
+    source = Path(__file__).parents[1] / "tl" / "commands" / "quick.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
     found = {
         node.name: node
         for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
     }
-    assert _provider_operation(found["_handle_quick_mode"]) == "command"
-    assert _provider_operation(found["_quick_template"]) is None
-    assert _provider_operation(found["_quick_dimensions"]) is None
+    assert _provider_operation(found["handle_quick_mode"]) == "command"
+    assert _provider_operation(found["keyword_mode"]) == "command"
+    assert _provider_operation(found["quick_template"]) is None
+    assert _provider_operation(found["quick_dimensions"]) is None
 
 
 def _provider_operation(node):
@@ -618,7 +619,7 @@ def _provider_operation(node):
 
 
 @pytest.mark.asyncio
-async def test_poster_route_is_parsed_before_template_render(tmp_path):
+async def test_quick_route_is_parsed_only_before_template_render(tmp_path):
     plugin = _command_plugin(tmp_path)
     plugin.api_client = object()
     _wire_sender(plugin)
@@ -629,6 +630,14 @@ async def test_poster_route_is_parsed_before_template_render(tmp_path):
     assert (request.provider, request.model) == ("google", "image-model")
     assert "google/image-model" not in request.prompt
     assert request.prompt == render_template(builtin_template("poster"), "一只猫")
+
+    await plugin.prompt_templates.update(
+        "figure-pvc", {"content": "image-model {{input}}"}
+    )
+    await _collect(plugin.quick_figure(event, "1 一只猫"))
+    request = plugin._test_v2_service.request
+    assert (request.provider, request.model) == (None, None)
+    assert request.prompt == "image-model 一只猫"
 
 
 @pytest.mark.asyncio

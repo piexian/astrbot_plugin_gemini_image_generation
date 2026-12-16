@@ -28,6 +28,8 @@ from tl.format_error import format_error_message
 from tl.generation_errors import api_failure_message
 from tl.generation_scheduler import GenerationScheduler
 from tl.image_generator import ImageGenerator
+from tl.keyword_trigger import KeywordTriggerService
+from tl.provider_runtime import ProviderRuntime, ProviderRuntimeBusy
 from tl.rate_limiter import RateLimiter
 from tl.reference_image import REFERENCE_IMAGE_CACHE_DIR
 from tl.v2_admission import LegacyFifoLimiter, RateLimiterQuota
@@ -196,7 +198,11 @@ async def test_route_check_never_touches_limiter():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("name", "args", "split"), COMMANDS, ids=COMMAND_IDS)
+@pytest.mark.parametrize(
+    ("name", "args", "split"),
+    [*COMMANDS, ("quick_keyword", ("draw",), False)],
+    ids=[*COMMAND_IDS, "quick_keyword"],
+)
 @pytest.mark.parametrize("abort", ["close", "cancel"])
 async def test_v2_abort_at_progress_prompt_cancels_the_submitted_job(
     name, args, split, abort
@@ -204,6 +210,10 @@ async def test_v2_abort_at_progress_prompt_cancels_the_submitted_job(
     service = _AdmissionService()
     plugin = _make_v2_plugin(service)
     plugin.cfg.enable_sticker_split = split
+    if name == "quick_keyword":
+        plugin.keyword_trigger = KeywordTriggerService(lambda _: None)
+        plugin.keyword_trigger.refresh({"bindings": [{"words": ["draw"]}]})
+        plugin.provider_runtime = ProviderRuntime()
     event = _Event()
     event.message_str = ""
 
@@ -211,21 +221,27 @@ async def test_v2_abort_at_progress_prompt_cancels_the_submitted_job(
     async for item in generator:
         if _has_progress([item]):
             break
+    else:
+        pytest.fail("未收到生成进度提示")
+    if name == "quick_keyword":
+        with pytest.raises(ProviderRuntimeBusy), plugin.provider_runtime.update():
+            pytest.fail("关键词命令仍在生成时不应允许更新配置")
     if abort == "close":
         await generator.aclose()
     else:
         with pytest.raises(asyncio.CancelledError):
             await generator.athrow(asyncio.CancelledError())
-    # 外层命令生成器不会同步关闭它转发的内层生成器；内层由事件循环的
-    # 异步生成器终结钩子收尾，需要等它被调度。
-    for _ in range(100):
-        if ("cancel", "job-v2-1") in service.calls:
-            break
-        await asyncio.sleep(0.01)
+    # 只有未切割的表情包仍依赖事件循环终结内层生成器。
+    if name == "quick_sticker" and not split:
+        for _ in range(100):
+            if ("cancel", "job-v2-1") in service.calls:
+                break
+            await asyncio.sleep(0.01)
 
-    # 准入先于进度提示后，Job 在发出提示时已存在：此处被中止也要取消生成。
-    assert ("cancel", "job-v2-1") in service.calls
+    assert service.calls.count(("cancel", "job-v2-1")) == 1
     assert not [call for call in service.calls if call[0] == "wait"]
+    if name == "quick_keyword":
+        assert not plugin.provider_runtime.busy
 
 
 # ===== 真实栈：额度恰好扣一次且由调度器扣 =====
