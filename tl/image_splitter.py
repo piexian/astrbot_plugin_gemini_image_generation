@@ -1131,13 +1131,60 @@ def _detect_dashed_grid_boxes(
         return None
 
     gray = cv2.cvtColor(source_img[:, :, :3], cv2.COLOR_BGR2GRAY)
-    if float((gray >= 245).mean()) < 0.45:
+    frame_dark = ((gray < 200) * 255).astype(np.uint8)
+    frame_h_kernel = cv2.getStructuringElement(
+        cv2.MORPH_RECT,
+        (max(31, w // 4), 1),
+    )
+    frame_v_kernel = cv2.getStructuringElement(
+        cv2.MORPH_RECT,
+        (1, max(31, h // 4)),
+    )
+    frame_hori = cv2.morphologyEx(frame_dark, cv2.MORPH_OPEN, frame_h_kernel)
+    frame_vert = cv2.morphologyEx(frame_dark, cv2.MORPH_OPEN, frame_v_kernel)
+    frame_hproj = frame_hori.mean(axis=1).astype(np.float32)
+    frame_vproj = frame_vert.mean(axis=0).astype(np.float32)
+    frame_hbands = _collect_projection_bands(
+        frame_hproj,
+        float(frame_hproj.max()) * 0.5,
+    )
+    frame_vbands = _collect_projection_bands(
+        frame_vproj,
+        float(frame_vproj.max()) * 0.5,
+    )
+    _, top, bottom = _inner_bands(frame_hbands, h)
+    _, left, right = _inner_bands(frame_vbands, w)
+    if bottom <= top or right <= left:
         return None
 
-    dark = ((gray < 200) * 255).astype(np.uint8)
+    inner_gray = gray[top:bottom, left:right]
+    inner_h, inner_w = inner_gray.shape
+    border_samples = np.concatenate(
+        [inner_gray[0, :], inner_gray[-1, :], inner_gray[:, 0], inner_gray[:, -1]]
+    ).astype(np.float32)
+    bg_level = float(np.quantile(border_samples, 0.75))
+    min_contrast = 48.0
+    if bg_level < min_contrast:
+        # 黑框覆盖外圈时，用框色估计暗部，改从图内亮部估计底色。
+        ink_level = bg_level
+        bg_level = float(np.quantile(inner_gray, 0.92))
+    else:
+        # 稀疏虚线和色块占比可能很低，用低分位数避免把前景误估为白色。
+        ink_level = float(np.quantile(inner_gray, 0.02))
 
-    close_y = max(9, h // 64)
-    close_x = max(9, w // 96)
+    contrast = bg_level - ink_level
+    if contrast < min_contrast:
+        return None
+    white_ratio = float((inner_gray >= bg_level - max(8.0, contrast * 0.08)).mean())
+    if white_ratio < 0.22:
+        return None
+
+    dark_thr = bg_level - max(10.0, contrast * 0.58)
+    dark = ((inner_gray <= dark_thr) * 255).astype(np.uint8)
+
+    # 闭合核至少跨过 20px 虚线间隔，后续开运算再滤掉孤立色块。
+    close_y = max(21, inner_h // 64)
+    close_x = max(21, inner_w // 96)
     vert = cv2.morphologyEx(
         dark,
         cv2.MORPH_CLOSE,
@@ -1146,7 +1193,7 @@ def _detect_dashed_grid_boxes(
     vert = cv2.morphologyEx(
         vert,
         cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (3, max(31, h // 2))),
+        cv2.getStructuringElement(cv2.MORPH_RECT, (3, max(31, inner_h // 2))),
     )
     hori = cv2.morphologyEx(
         dark,
@@ -1156,7 +1203,7 @@ def _detect_dashed_grid_boxes(
     hori = cv2.morphologyEx(
         hori,
         cv2.MORPH_OPEN,
-        cv2.getStructuringElement(cv2.MORPH_RECT, (max(31, w // 2), 3)),
+        cv2.getStructuringElement(cv2.MORPH_RECT, (max(31, inner_w // 2), 3)),
     )
 
     vproj = vert.mean(axis=0).astype(np.float32)
@@ -1167,12 +1214,12 @@ def _detect_dashed_grid_boxes(
     vbands = _collect_projection_bands(
         vproj,
         v_thresh,
-        edge_margin=max(24, int(w * 0.05)),
+        edge_margin=max(4, round(inner_w * 0.02)),
     )
     hbands = _collect_projection_bands(
         hproj,
         h_thresh,
-        edge_margin=max(24, int(h * 0.05)),
+        edge_margin=max(4, round(inner_h * 0.02)),
     )
     if len(vbands) != target_cols - 1 or len(hbands) != target_rows - 1:
         return None
@@ -1181,36 +1228,32 @@ def _detect_dashed_grid_boxes(
     hbands = sorted(hbands, key=lambda item: item[2])
     vcenters = [band[2] for band in vbands]
     hcenters = [band[2] for band in hbands]
-    vintervals = np.diff(np.array(vcenters, dtype=np.float32))
-    hintervals = np.diff(np.array(hcenters, dtype=np.float32))
-    if len(vintervals) != target_cols - 2 or len(hintervals) != target_rows - 2:
+    row_lines = [0, *hcenters, inner_h]
+    col_lines = [0, *vcenters, inner_w]
+    allowed_cv = 0.1 + 0.08 / max(1, min(target_rows, target_cols) - 1)
+    if not _regular_spacing(row_lines, inner_h, allowed_cv):
         return None
-    if (
-        float(np.std(vintervals) / (np.mean(vintervals) + 1e-6)) > 0.12
-        or float(np.std(hintervals) / (np.mean(hintervals) + 1e-6)) > 0.12
-    ):
-        return None
-    if np.min(vintervals) < w * 0.12 or np.min(hintervals) < h * 0.12:
+    if not _regular_spacing(col_lines, inner_w, allowed_cv):
         return None
 
-    band_pad_y = max(1, min(4, h // 320))
-    band_pad_x = max(1, min(4, w // 480))
+    band_pad_y = max(1, min(4, inner_h // 320))
+    band_pad_x = max(1, min(4, inner_w // 480))
 
     row_spans: list[tuple[int, int]] = []
     prev_end = 0
     for band_start, band_end, _, _ in hbands:
         safe_start = max(prev_end, band_start - band_pad_y)
         row_spans.append((prev_end, safe_start))
-        prev_end = min(h, band_end + 1 + band_pad_y)
-    row_spans.append((prev_end, h))
+        prev_end = min(inner_h, band_end + 1 + band_pad_y)
+    row_spans.append((prev_end, inner_h))
 
     col_spans: list[tuple[int, int]] = []
     prev_end = 0
     for band_start, band_end, _, _ in vbands:
         safe_start = max(prev_end, band_start - band_pad_x)
         col_spans.append((prev_end, safe_start))
-        prev_end = min(w, band_end + 1 + band_pad_x)
-    col_spans.append((prev_end, w))
+        prev_end = min(inner_w, band_end + 1 + band_pad_x)
+    col_spans.append((prev_end, inner_w))
 
     if len(row_spans) != target_rows or len(col_spans) != target_cols:
         return None
@@ -1219,13 +1262,15 @@ def _detect_dashed_grid_boxes(
     if any(x2 - x1 <= 20 for x1, x2 in col_spans):
         return None
 
-    row_lines = [0, *hcenters, h]
-    col_lines = [0, *vcenters, w]
+    row_lines = [top + line for line in row_lines]
+    col_lines = [left + line for line in col_lines]
     boxes: list[tuple[int, int, int, int]] = []
     for y1, y2 in row_spans:
         for x1, x2 in col_spans:
             if x2 - x1 > 20 and y2 - y1 > 20:
-                boxes.append((int(x1), int(y1), int(x2 - x1), int(y2 - y1)))
+                boxes.append(
+                    (int(left + x1), int(top + y1), int(x2 - x1), int(y2 - y1))
+                )
     if len(boxes) != target_rows * target_cols:
         return None
 
@@ -1521,7 +1566,13 @@ def split_image(
             if solid_grid is not None:
                 boxes, grid_row_lines, grid_col_lines, grid_debug = solid_grid
             else:
-                img = trimmed
+                dashed_grid = _detect_dashed_grid_boxes(
+                    img, target_rows=4, target_cols=4
+                )
+                if dashed_grid is not None:
+                    boxes, grid_row_lines, grid_col_lines, grid_debug = dashed_grid
+                else:
+                    img = trimmed
 
         precomputed_grid_boxes: list[tuple[int, int, int, int]] = []
         if not boxes:
@@ -1551,18 +1602,6 @@ def split_image(
             if dashed_grid is not None:
                 boxes, grid_row_lines, grid_col_lines, grid_debug = dashed_grid
                 logger.debug("检测到黑色虚线规则表情包，优先使用虚线 4x4 网格切分")
-            else:
-                ai_files = ai_split_with_rows_cols(
-                    image_path,
-                    4,
-                    4,
-                    final_output_dir,
-                    base_name,
-                    img,
-                )
-                if ai_files:
-                    logger.debug("检测到规则表情包大图，优先使用智能 4x4 网格切分")
-                    return ai_files
 
         # AI 行列切割（可选），在没有手动网格时尝试
         if not boxes and ai_rows and ai_cols and ai_rows > 0 and ai_cols > 0:
