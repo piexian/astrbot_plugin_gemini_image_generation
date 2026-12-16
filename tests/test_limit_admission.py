@@ -42,6 +42,7 @@ from tl.generation_tracker import (
 )
 from tl.image_generator import ImageGenerator
 from tl.llm_tools import GeminiImageBatchTool, GeminiImageGenerationTool
+from tl.plugin_config import max_configured_reference_images
 from tl.prompt_templates import render_template
 from tl.provider_capabilities import select_candidates
 from tl.rate_limiter import RateLimiter
@@ -420,6 +421,9 @@ def _command_class():
         "generate_image",
         "modify_image",
         "change_style",
+        "quick_keyword",
+        "_keyword_notice",
+        "_max_configured_reference_images",
         "quick_avatar",
         "quick_poster",
         "quick_wallpaper",
@@ -465,6 +469,7 @@ def _command_class():
         "format_error_message": format_error_message,
         "select_candidates": select_candidates,
         "parse_generation_route": parse_generation_route,
+        "max_configured_reference_images": max_configured_reference_images,
         "requester_from_event": lambda event: {},
         "JobState": JobState,
         "ForegroundStopped": ForegroundStopped,
@@ -770,7 +775,7 @@ async def test_studio_llm_and_command_share_real_global_limiter(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name,args,split", _COMMANDS)
+@pytest.mark.parametrize("name,args,split", [*_COMMANDS, ("quick_keyword", (), False)])
 async def test_denied_groups_remain_silent_before_preparation(
     command_plugin, name, args, split
 ):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import aclosing
 from typing import TYPE_CHECKING
 
 from astrbot.api import logger
@@ -45,15 +46,18 @@ async def generate_image(plugin, event: AstrMessageEvent, prompt: str):
 
     yield event.plain_result("🎨 开始生成图像...")
 
-    async for result in plugin._quick_generate_image(
-        event,
-        generation_prompt,
-        use_avatar,
-        keyword_match_text=prompt,
-        requested_provider=requested_provider,
-        requested_model=requested_model,
-    ):
-        yield result
+    async with aclosing(
+        plugin._quick_generate_image(
+            event,
+            generation_prompt,
+            use_avatar,
+            keyword_match_text=prompt,
+            requested_provider=requested_provider,
+            requested_model=requested_model,
+        )
+    ) as results:
+        async for result in results:
+            yield result
 
 
 async def modify_image(plugin, event: AstrMessageEvent, prompt: str):
@@ -72,16 +76,19 @@ async def modify_image(plugin, event: AstrMessageEvent, prompt: str):
 
     use_avatar = await plugin.avatar_handler.should_use_avatar(event)
 
-    async for result in plugin._quick_generate_image(
-        event,
-        modification_prompt,
-        use_avatar,
-        keyword_match_text=prompt,
-        is_modification=True,
-        requested_provider=requested_provider,
-        requested_model=requested_model,
-    ):
-        yield result
+    async with aclosing(
+        plugin._quick_generate_image(
+            event,
+            modification_prompt,
+            use_avatar,
+            keyword_match_text=prompt,
+            is_modification=True,
+            requested_provider=requested_provider,
+            requested_model=requested_model,
+        )
+    ) as results:
+        async for result in results:
+            yield result
 
 
 async def change_style(plugin, event: AstrMessageEvent, style: str, prompt: str):

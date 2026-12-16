@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import aclosing
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -95,6 +96,7 @@ def figure_mode(plugin, event: AstrMessageEvent, prompt: str):
         template_id=template.id,
         requested_provider=provider,
         requested_model=model,
+        parse_route=False,
     )
 
 
@@ -111,11 +113,12 @@ async def handle_quick_mode(
     render_prompt: Callable[[str], str] | None = None,
     requested_provider: str | None = None,
     requested_model: str | None = None,
+    parse_route: bool = True,
 ):
     """在配置租约内检查群权限、选择候选并转交生成。"""
     if not plugin.rate_limiter.allows_group(event):
         return
-    if requested_provider is None and requested_model is None:
+    if parse_route and requested_provider is None and requested_model is None:
         prompt, requested_provider, requested_model = parse_generation_route(
             prompt, plugin.cfg.provider_candidates
         )
@@ -124,18 +127,21 @@ async def handle_quick_mode(
     full_prompt = render_prompt(prompt) if render_prompt else prompt
     use_avatar = await plugin.avatar_handler.should_use_avatar_for_prompt(event, prompt)
 
-    async for result in plugin._quick_generate_image(
-        event,
-        full_prompt,
-        use_avatar,
-        keyword_match_text=prompt,
-        override_resolution=resolution,
-        override_aspect_ratio=aspect_ratio,
-        requested_provider=requested_provider,
-        requested_model=requested_model,
-        template_id=template_id,
-    ):
-        yield result
+    async with aclosing(
+        plugin._quick_generate_image(
+            event,
+            full_prompt,
+            use_avatar,
+            keyword_match_text=prompt,
+            override_resolution=resolution,
+            override_aspect_ratio=aspect_ratio,
+            requested_provider=requested_provider,
+            requested_model=requested_model,
+            template_id=template_id,
+        )
+    ) as results:
+        async for result in results:
+            yield result
 
 
 def _keyword_bindings_listing(plugin) -> str:
@@ -164,8 +170,11 @@ def _keyword_bindings_listing(plugin) -> str:
     return "\n".join(lines)
 
 
+@provider_operation("command")
 async def keyword_mode(plugin, event: AstrMessageEvent, prompt: str):
     """按原始命令文本显式匹配关键词绑定。"""
+    if not plugin.rate_limiter.allows_group(event):
+        return
     prompt = command_prompt(event.message_str, prompt, "快速", "关键词")
     keyword_trigger = getattr(plugin, "keyword_trigger", None)
     if keyword_trigger is None or not keyword_trigger.enabled_bindings():
@@ -181,10 +190,13 @@ async def keyword_mode(plugin, event: AstrMessageEvent, prompt: str):
         return
     use_avatar = await plugin.avatar_handler.should_use_avatar(event)
     # 手动图与头像先占位，生成入口再按剩余槽位展开关键词。
-    async for result in plugin._quick_generate_image(
-        event,
-        prompt,
-        use_avatar,
-        keyword_explicit_text=prompt,
-    ):
-        yield result
+    async with aclosing(
+        plugin._quick_generate_image(
+            event,
+            prompt,
+            use_avatar,
+            keyword_explicit_text=prompt,
+        )
+    ) as results:
+        async for result in results:
+            yield result

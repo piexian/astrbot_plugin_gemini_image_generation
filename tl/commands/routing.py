@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from ..provider_capabilities import parse_model_selector
@@ -40,14 +41,14 @@ def command_prompt(
 
 
 def parse_generation_route(
-    prompt: str, candidates: list[ProviderCandidate]
+    prompt: str, candidates: Iterable[ProviderCandidate] | None
 ) -> tuple[str, str | None, str | None]:
     """仅在首个参数能明确选择供应商或模型时将它从提示词中移除。"""
     text = str(prompt or "").strip()
     tokens = split_args(text)
     if not tokens:
         return text, None, None
-    provider, model, consumed = parse_model_selector(tokens[0], candidates)
+    provider, model, consumed = parse_model_selector(tokens[0], list(candidates or ()))
     if not consumed:
         return text, None, None
     return " ".join(tokens[1:]).strip(), provider, model
