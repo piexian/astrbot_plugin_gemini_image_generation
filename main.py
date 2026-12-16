@@ -10,8 +10,8 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-import shlex
 import time
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +49,8 @@ from .tl.background_notify import (
     wait_foreground_job,
 )
 from .tl.background_tasks import BackgroundTaskManager
+from .tl.commands import generation, quick
+from .tl.commands.routing import command_prompt, parse_generation_route
 from .tl.core.errors import (
     CoreError,
     QueueFullError,
@@ -58,11 +60,6 @@ from .tl.core.errors import (
 )
 from .tl.core.stack import build_generation_stack
 from .tl.core.states import JobState
-from .tl.enhanced_prompts import (
-    get_generation_prompt,
-    get_modification_prompt,
-    get_style_change_prompt,
-)
 from .tl.generation_errors import api_failure_message
 from .tl.generation_scheduler import GenerationScheduler
 from .tl.generation_tracker import (
@@ -75,9 +72,9 @@ from .tl.llm_query_tools import GeminiImageLookupTool, GeminiImageShareTool
 from .tl.llm_tools import GeminiImageBatchTool, GeminiImageGenerationTool
 from .tl.plugin_config import max_configured_reference_images
 from .tl.plugin_service import ImageGenerationService
-from .tl.prompt_templates import PromptTemplateStore, builtin_template, render_template
+from .tl.prompt_templates import PromptTemplateStore, render_template
 from .tl.provider_application import ProviderApplication
-from .tl.provider_capabilities import parse_model_selector, select_candidates
+from .tl.provider_capabilities import select_candidates
 from .tl.provider_runtime import ProviderRuntime, provider_operation
 from .tl.reference_image import REFERENCE_IMAGE_CACHE_DIR
 from .tl.reference_library import ReferenceLibrary, ReferenceLibraryError
@@ -105,15 +102,6 @@ from .tl.v2_bridge import (
 )
 from .tl.v2_tracking import TrackerProjection
 from .tl.web_studio_service import WebStudioService
-
-
-def _build_no_ref_msg(mode: str, suggestion: str) -> str:
-    """构建缺少参考图的统一提示"""
-    return (
-        f"❌ {mode}模式需要参考图。\n"
-        "🧐 可能原因：消息中未附带图片，或图片格式/大小不被支持。\n"
-        f"✅ 建议：{suggestion}"
-    )
 
 
 class GeminiImageGenerationPlugin(Star):
@@ -425,31 +413,6 @@ class GeminiImageGenerationPlugin(Star):
                 f"[关键词素材] 注册失败（不影响加载）: {redact_text(str(e))[:240]}"
             )
 
-    def _keyword_bindings_listing(self) -> str:
-        """列出启用的关键词绑定；/快速 关键词 无参时展示。"""
-        bindings = self.keyword_trigger.enabled_bindings()
-        if not bindings:
-            return "还没有启用的关键词绑定；请在 Studio 关键词页签添加。"
-        lines = ["已配置的关键词绑定："]
-        for binding in bindings:
-            labels = []
-            for ref_id in binding.ref_ids:
-                resolved = self._resolve_keyword_ref(ref_id)
-                labels.append(resolved["label"] if resolved else f"{ref_id}（缺失）")
-            for rel in binding.ref_files:
-                resolved = self._resolve_keyword_file(rel)
-                name = rel.rsplit("/", 1)[-1]
-                labels.append(resolved["label"] if resolved else f"{name}（缺失）")
-            for address in binding.ref_addresses:
-                resolved = self.keyword_media.resolve_address(address)
-                labels.append(address if resolved else f"{address}（缺失）")
-            targets = "、".join(labels) if labels else "无参考图"
-            fragment = binding.prompt_append or "无提示词片段"
-            lines.append(
-                f"- {binding.name}：触发词 [{'、'.join(binding.words)}] → {targets}；{fragment}"
-            )
-        return "\n".join(lines)
-
     def _keyword_notice(self, expansion: Any) -> str:
         """关键词注入的可读提示；全部顺利时返回空串。"""
         dropped = len(expansion.dropped)
@@ -477,13 +440,6 @@ class GeminiImageGenerationPlugin(Star):
 
     def _apply_openai_custom_size_runtime_defaults(self) -> None:
         return
-
-    def _resolve_quick_mode_custom_size_overrides(
-        self,
-        resolution: str | None,
-        aspect_ratio: str | None,
-    ) -> tuple[str | None, str | None]:
-        return resolution, aspect_ratio
 
     def _register_llm_tools(self):
         """注册 LLM 工具到 Context"""
@@ -850,7 +806,7 @@ class GeminiImageGenerationPlugin(Star):
 
             if is_modification_request and not all_ref_images:
                 yield event.plain_result(
-                    _build_no_ref_msg(
+                    generation.no_reference_message(
                         "改图",
                         "请附上一张参考图片后再使用 /改图 指令。",
                     )
@@ -1028,183 +984,13 @@ class GeminiImageGenerationPlugin(Star):
             logger.error(f"快捷生成失败: {redact_error(str(e))[:240]}", exc_info=True)
             yield event.plain_result(format_error_message(e))
 
-    def _resolve_quick_mode_params(
-        self, mode_key: str | None, default_resolution: str, default_aspect_ratio: str
-    ) -> tuple[str, str]:
-        """根据 quick_mode_settings 覆盖快速模式默认参数"""
-        if not mode_key:
-            return default_resolution, default_aspect_ratio
-
-        override = self.cfg.quick_mode_overrides.get(mode_key)
-        if not override:
-            return default_resolution, default_aspect_ratio
-
-        override_resolution, override_aspect_ratio = override
-        return (
-            override_resolution or default_resolution,
-            override_aspect_ratio or default_aspect_ratio,
-        )
-
-    @staticmethod
-    def _extract_prompt_from_message(
-        event: AstrMessageEvent,
-        raw_prompt: str,
-        command_keywords: tuple[str, ...],
-        sub_command_keywords: tuple[str, ...] | None = None,
-    ) -> str:
-        """从原始消息还原提示词，避免参数解析截断空格"""
-        full = (event.message_str or "").strip()
-        base = (raw_prompt or "").strip()
-
-        if not full:
-            return base
-
-        try:
-            tokens = shlex.split(full)
-        except ValueError:
-            tokens = full.split()
-        for idx, token in enumerate(tokens):
-            normalized = token.lstrip("/").lstrip("!")
-            if normalized in command_keywords:
-                start = idx + 1
-                if sub_command_keywords and start < len(tokens):
-                    next_token = tokens[start].lstrip("/").lstrip("!")
-                    if next_token in sub_command_keywords:
-                        start += 1
-                fallback = " ".join(tokens[start:]).strip()
-                return fallback or base
-
-        return base
-
-    def _parse_generation_route(
-        self,
-        prompt: str,
-    ) -> tuple[str, str | None, str | None]:
-        """Parse an unambiguous provider/model selector from the first token."""
-        text = str(prompt or "").strip()
-        if not text:
-            return text, None, None
-        try:
-            tokens = shlex.split(text)
-        except ValueError:
-            tokens = text.split()
-        if not tokens:
-            return text, None, None
-        provider, model, consumed = parse_model_selector(
-            tokens[0], list(getattr(self.cfg, "provider_candidates", []) or [])
-        )
-        if not consumed:
-            return text, None, None
-        return " ".join(tokens[1:]).strip(), provider, model
-
-    def _quick_template(self, template_id: str):
-        store = getattr(self, "prompt_templates", None)
-        if store is not None:
-            try:
-                found = store.get(template_id)
-                if found is not None:
-                    return found
-            except Exception as exc:
-                logger.warning("[模板库] 读取模板失败，改用内置定义: %s", exc)
-        return builtin_template(template_id)
-
-    def _quick_dimensions(self, template: Any, mode_key: str) -> tuple[str, str]:
-        base = builtin_template(template.id)
-        resolution, aspect_ratio = self._resolve_quick_mode_params(
-            mode_key,
-            str(base.defaults.get("resolution") or ""),
-            str(base.defaults.get("aspect_ratio") or ""),
-        )
-        store = getattr(self, "prompt_templates", None)
-        override = store.builtin_override(template.id) if store is not None else {}
-        defaults = override.get("defaults") if isinstance(override, dict) else None
-        if isinstance(defaults, dict):
-            resolution = str(defaults.get("resolution") or resolution)
-            aspect_ratio = str(defaults.get("aspect_ratio") or aspect_ratio)
-        return self._resolve_quick_mode_custom_size_overrides(resolution, aspect_ratio)
-
-    @provider_operation("command")
-    async def _handle_quick_mode(
-        self,
-        event: AstrMessageEvent,
-        prompt: str,
-        resolution: str,
-        aspect_ratio: str,
-        mode_name: str,
-        mode_key: str | None = None,
-        prompt_func: Any = None,
-        requested_provider: str | None = None,
-        requested_model: str | None = None,
-        **kwargs,
-    ):
-        """处理快速模式的通用逻辑"""
-        if not self.rate_limiter.allows_group(event):
-            return
-        if requested_provider is None and requested_model is None:
-            prompt, requested_provider, requested_model = self._parse_generation_route(
-                prompt
-            )
-        effective_resolution, effective_aspect_ratio = resolution, aspect_ratio
-        effective_resolution, effective_aspect_ratio = (
-            self._resolve_quick_mode_custom_size_overrides(
-                effective_resolution,
-                effective_aspect_ratio,
-            )
-        )
-
-        yield event.plain_result(f"🎨 使用{mode_name}模式生成图像...")
-
-        if prompt_func:
-            full_prompt = prompt_func(prompt)
-        else:
-            full_prompt = prompt
-
-        use_avatar = await self.avatar_handler.should_use_avatar_for_prompt(
-            event, prompt
-        )
-
-        async for result in self._quick_generate_image(
-            event,
-            full_prompt,
-            use_avatar,
-            keyword_match_text=prompt,
-            override_resolution=effective_resolution,
-            override_aspect_ratio=effective_aspect_ratio,
-            requested_provider=requested_provider,
-            requested_model=requested_model,
-            **kwargs,
-        ):
-            yield result
-
-    # ===== 命令处理 =====
-
     @filter.command("生图")
     @provider_operation("command")
     async def generate_image(self, event: AstrMessageEvent, prompt: str):
         """生图指令"""
-        if not self.rate_limiter.allows_group(event):
-            return
-        prompt = self._extract_prompt_from_message(event, prompt, ("生图",))
-        prompt, requested_provider, requested_model = self._parse_generation_route(
-            prompt
-        )
-        if not prompt.strip():
-            yield event.plain_result("❌ 图像描述不能为空")
-            return
-        use_avatar = await self.avatar_handler.should_use_avatar(event)
-        generation_prompt = get_generation_prompt(prompt)
-
-        yield event.plain_result("🎨 开始生成图像...")
-
-        async for result in self._quick_generate_image(
-            event,
-            generation_prompt,
-            use_avatar,
-            keyword_match_text=prompt,
-            requested_provider=requested_provider,
-            requested_model=requested_model,
-        ):
-            yield result
+        async with aclosing(generation.generate_image(self, event, prompt)) as results:
+            async for result in results:
+                yield result
 
     @filter.command_group("快速")
     def quick_mode_group(self):
@@ -1214,169 +1000,61 @@ class GeminiImageGenerationPlugin(Star):
     @quick_mode_group.command("关键词")
     async def quick_keyword(self, event: AstrMessageEvent, prompt: str = ""):
         """关键词快速模式：显式命中已配置的关键词绑定"""
-        prompt = self._extract_prompt_from_message(
-            event, prompt, ("快速",), ("关键词",)
-        )
-        keyword_trigger = getattr(self, "keyword_trigger", None)
-        if keyword_trigger is None or not keyword_trigger.enabled_bindings():
-            yield event.plain_result(
-                "还没有可用的关键词绑定；请在 Studio 关键词页签添加。"
-            )
-            return
-        if keyword_trigger.mode != "command":
-            yield event.plain_result(
-                "当前为自动匹配模式，生成文本会自动注入关键词绑定，无需此子指令。"
-            )
-            return
-        if not prompt.strip():
-            yield event.plain_result(self._keyword_bindings_listing())
-            return
-        use_avatar = await self.avatar_handler.should_use_avatar(event)
-        # 命中后再交给生成入口按剩余槽位展开：手动图与头像先占位，丢弃有提示
-        async for result in self._quick_generate_image(
-            event,
-            prompt,
-            use_avatar,
-            keyword_explicit_text=prompt,
-        ):
-            yield result
+        async with aclosing(quick.keyword_mode(self, event, prompt)) as results:
+            async for result in results:
+                yield result
 
     @quick_mode_group.command("头像")
     async def quick_avatar(self, event: AstrMessageEvent, prompt: str = ""):
         """头像快速模式 - 1K分辨率，1:1比例"""
-        prompt = self._extract_prompt_from_message(event, prompt, ("快速",), ("头像",))
-        template = self._quick_template("avatar")
-        resolution, aspect_ratio = self._quick_dimensions(template, "avatar")
-        async for result in self._handle_quick_mode(
-            event,
-            prompt,
-            resolution,
-            aspect_ratio,
-            "头像",
-            "avatar",
-            lambda text, template=template: render_template(template, text),
-            template_id=template.id,
-        ):
-            yield result
+        async with aclosing(
+            quick.template_mode(self, event, prompt, "头像", "avatar")
+        ) as results:
+            async for result in results:
+                yield result
 
     @quick_mode_group.command("海报")
     async def quick_poster(self, event: AstrMessageEvent, prompt: str = ""):
         """海报快速模式 - 2K分辨率，16:9比例"""
-        prompt = self._extract_prompt_from_message(event, prompt, ("快速",), ("海报",))
-        template = self._quick_template("poster")
-        resolution, aspect_ratio = self._quick_dimensions(template, "poster")
-        async for result in self._handle_quick_mode(
-            event,
-            prompt,
-            resolution,
-            aspect_ratio,
-            "海报",
-            "poster",
-            lambda text, template=template: render_template(template, text),
-            template_id=template.id,
-        ):
-            yield result
+        async with aclosing(
+            quick.template_mode(self, event, prompt, "海报", "poster")
+        ) as results:
+            async for result in results:
+                yield result
 
     @quick_mode_group.command("壁纸")
     async def quick_wallpaper(self, event: AstrMessageEvent, prompt: str = ""):
         """壁纸快速模式 - 4K分辨率，16:9比例"""
-        prompt = self._extract_prompt_from_message(event, prompt, ("快速",), ("壁纸",))
-        template = self._quick_template("wallpaper")
-        resolution, aspect_ratio = self._quick_dimensions(template, "wallpaper")
-        async for result in self._handle_quick_mode(
-            event,
-            prompt,
-            resolution,
-            aspect_ratio,
-            "壁纸",
-            "wallpaper",
-            lambda text, template=template: render_template(template, text),
-            template_id=template.id,
-        ):
-            yield result
+        async with aclosing(
+            quick.template_mode(self, event, prompt, "壁纸", "wallpaper")
+        ) as results:
+            async for result in results:
+                yield result
 
     @quick_mode_group.command("卡片")
     async def quick_card(self, event: AstrMessageEvent, prompt: str = ""):
         """卡片快速模式 - 1K分辨率，3:2比例"""
-        prompt = self._extract_prompt_from_message(event, prompt, ("快速",), ("卡片",))
-        template = self._quick_template("card")
-        resolution, aspect_ratio = self._quick_dimensions(template, "card")
-        async for result in self._handle_quick_mode(
-            event,
-            prompt,
-            resolution,
-            aspect_ratio,
-            "卡片",
-            "card",
-            lambda text, template=template: render_template(template, text),
-            template_id=template.id,
-        ):
-            yield result
+        async with aclosing(
+            quick.template_mode(self, event, prompt, "卡片", "card")
+        ) as results:
+            async for result in results:
+                yield result
 
     @quick_mode_group.command("手机")
     async def quick_mobile(self, event: AstrMessageEvent, prompt: str = ""):
         """手机快速模式 - 2K分辨率，9:16比例"""
-        prompt = self._extract_prompt_from_message(event, prompt, ("快速",), ("手机",))
-        template = self._quick_template("mobile")
-        resolution, aspect_ratio = self._quick_dimensions(template, "mobile")
-        async for result in self._handle_quick_mode(
-            event,
-            prompt,
-            resolution,
-            aspect_ratio,
-            "手机",
-            "mobile",
-            lambda text, template=template: render_template(template, text),
-            template_id=template.id,
-        ):
-            yield result
+        async with aclosing(
+            quick.template_mode(self, event, prompt, "手机", "mobile")
+        ) as results:
+            async for result in results:
+                yield result
 
     @quick_mode_group.command("手办化")
     async def quick_figure(self, event: AstrMessageEvent, prompt: str = ""):
         """手办化快速模式 - 树脂收藏级手办效果"""
-        prompt = self._extract_prompt_from_message(
-            event, prompt, ("快速",), ("手办化",)
-        )
-        prompt, requested_provider, requested_model = self._parse_generation_route(
-            prompt
-        )
-        # 参数解析：1/PVC -> 风格1；2/GK -> 风格2
-        style_type = 1
-        clean_prompt = prompt
-
-        if prompt:
-            try:
-                tokens = shlex.split(prompt)
-            except ValueError:
-                tokens = prompt.split()
-            if tokens:
-                style_token = tokens[0].rstrip(",，").lower()
-                if style_token in ("1", "pvc"):
-                    style_type = 1
-                    tokens = tokens[1:]
-                elif style_token in ("2", "gk"):
-                    style_type = 2
-                    tokens = tokens[1:]
-                clean_prompt = " ".join(tokens).strip()
-
-        template = self._quick_template(
-            "figure-gk" if style_type == 2 else "figure-pvc"
-        )
-        resolution, aspect_ratio = self._quick_dimensions(template, "figure")
-
-        async for result in self._handle_quick_mode(
-            event,
-            render_template(template, clean_prompt),
-            resolution,
-            aspect_ratio,
-            "手办化",
-            "figure",
-            None,
-            requested_provider=requested_provider,
-            requested_model=requested_model,
-            template_id=template.id,
-        ):
-            yield result
+        async with aclosing(quick.figure_mode(self, event, prompt)) as results:
+            async for result in results:
+                yield result
 
     @quick_mode_group.command("表情包")
     @provider_operation("command")
@@ -1389,11 +1067,9 @@ class GeminiImageGenerationPlugin(Star):
         """
         if not self.rate_limiter.allows_group(event):
             return
-        prompt = self._extract_prompt_from_message(
-            event, prompt, ("快速",), ("表情包",)
-        )
-        prompt, requested_provider, requested_model = self._parse_generation_route(
-            prompt
+        prompt = command_prompt(event.message_str, prompt, "快速", "表情包")
+        prompt, requested_provider, requested_model = parse_generation_route(
+            prompt, self.cfg.provider_candidates
         )
         yield event.plain_result("🎨 使用表情包模式生成图像...")
 
@@ -1414,7 +1090,9 @@ class GeminiImageGenerationPlugin(Star):
         stripped_prompt = (prompt or "").strip()
         simple_mode = stripped_prompt.startswith("简单")
         user_prompt = stripped_prompt[len("简单") :].strip() if simple_mode else prompt
-        template = self._quick_template("sticker-simple" if simple_mode else "sticker")
+        template = quick.quick_template(
+            self, "sticker-simple" if simple_mode else "sticker"
+        )
 
         if (
             template.reference == "required"
@@ -1422,15 +1100,15 @@ class GeminiImageGenerationPlugin(Star):
             and not valid_avatar_reference
         ):
             yield event.plain_result(
-                _build_no_ref_msg(
+                generation.no_reference_message(
                     "表情包",
                     "请附上一张清晰的角色参考图（如头像或原表情）后再试。",
                 )
             )
             return
 
-        sticker_resolution, sticker_aspect_ratio = self._quick_dimensions(
-            template, "sticker"
+        sticker_resolution, sticker_aspect_ratio = quick.quick_dimensions(
+            self, template, "sticker"
         )
         full_prompt = render_template(
             template,
@@ -1978,173 +1656,19 @@ class GeminiImageGenerationPlugin(Star):
     @provider_operation("command")
     async def modify_image(self, event: AstrMessageEvent, prompt: str):
         """根据提示词修改或重做图像"""
-        if not self.rate_limiter.allows_group(event):
-            return
-        prompt = self._extract_prompt_from_message(event, prompt, ("改图",))
-        prompt, requested_provider, requested_model = self._parse_generation_route(
-            prompt
-        )
-
-        if not prompt.strip():
-            yield event.plain_result("❌ 修改描述不能为空")
-            return
-        # 构造改图专用提示词，确保修改意图明确
-        modification_prompt = get_modification_prompt(prompt)
-
-        yield event.plain_result("🎨 开始修改图像...")
-
-        use_avatar = await self.avatar_handler.should_use_avatar(event)
-
-        async for result in self._quick_generate_image(
-            event,
-            modification_prompt,
-            use_avatar,
-            keyword_match_text=prompt,
-            is_modification=True,
-            requested_provider=requested_provider,
-            requested_model=requested_model,
-        ):
-            yield result
+        async with aclosing(generation.modify_image(self, event, prompt)) as results:
+            async for result in results:
+                yield result
 
     @filter.command("换风格")
     @provider_operation("command")
     async def change_style(self, event: AstrMessageEvent, style: str, prompt: str = ""):
         """改变图像风格"""
-        if not self.rate_limiter.allows_group(event):
-            return
-        tail = self._extract_prompt_from_message(event, "", ("换风格",))
-        tail, requested_provider, requested_model = self._parse_generation_route(tail)
-        if tail:
-            try:
-                tail_tokens = shlex.split(tail)
-            except ValueError:
-                tail_tokens = tail.split()
-        else:
-            tail_tokens = []
-        if tail_tokens:
-            style = tail_tokens[0]
-            prompt = " ".join(tail_tokens[1:]).strip()
-
-        if not str(style or "").strip():
-            yield event.plain_result("❌ 风格不能为空")
-            return
-        full_prompt = get_style_change_prompt(style, prompt)
-
-        combined_prompt = f"{style} {prompt}".strip()
-        use_avatar = await self.avatar_handler.should_use_avatar_for_prompt(
-            event, combined_prompt
-        )
-        (
-            reference_images,
-            avatar_reference,
-        ) = await self.image_handler.fetch_images_from_event(
-            event, include_at_avatars=use_avatar
-        )
-
-        reference_images = self.image_handler.filter_valid_reference_images(
-            reference_images, source="消息图片"
-        )
-        avatar_reference = self.image_handler.filter_valid_reference_images(
-            avatar_reference, source="头像"
-        )
-        if not reference_images and not avatar_reference:
-            yield event.plain_result(
-                _build_no_ref_msg(
-                    "换风格",
-                    "请附上一张参考图片后再使用 /换风格 指令。",
-                )
-            )
-            return
-
-        v2_service = self._ensure_v2_service()
-        if v2_service is None:
-            yield event.plain_result("❌ 生成服务尚未初始化")
-            return
-        allowed, limit_message = await self._check_command_generation_limit(
-            event,
-            requested_provider=requested_provider,
-            requested_model=requested_model,
-            has_reference_images=True,
-        )
-        if not allowed:
-            if limit_message:
-                yield event.plain_result(limit_message)
-            return
-
-        # 额度与队列准入在 submit 内完成，拒绝提示必须先于"开始转换风格"发出。
-        submission = await self.image_generator.submit_v2(
-            event=event,
-            v2_service=v2_service,
-            prompt=full_prompt,
-            keyword_match_text=combined_prompt,
-            reference_images=reference_images,
-            avatar_reference=avatar_reference,
-            requested_provider=requested_provider,
-            requested_model=requested_model,
-            admission={"event": event},
-            quota={"cost": 1},
-        )
-        if submission.handle is None:
-            if not submission.silent:
-                yield event.plain_result(submission.message)
-            return
-
-        try:
-            yield event.plain_result("🎨 开始转换风格...")
-        except (asyncio.CancelledError, GeneratorExit):
-            # Job 已在上面提交：未落地则取消生成，已落地则保留记录。
-            await cancel_unsettled_job(v2_service, submission.handle.job_id)
-            raise
-
-        api_start = time.perf_counter()
-        try:
-            success, result_data = await self.image_generator.wait_v2(
-                v2_service=v2_service,
-                handle=submission.handle,
-                requested_provider=requested_provider,
-                requested_model=requested_model,
-                event=event,
-            )
-        except ForegroundStopped:
-            return
-        if _event_stopped(event):
-            return
-        api_duration = time.perf_counter() - api_start
-
-        send_start = time.perf_counter()
-        if success and result_data:
-            image_urls, image_paths, text_content, thought_signature = result_data
-            try:
-                await self.message_sender.send_results_with_stream_retry(
-                    event=event,
-                    image_urls=image_urls,
-                    image_paths=image_paths,
-                    text_content=text_content,
-                    thought_signature=thought_signature,
-                    scene="换风格",
-                )
-            except Exception as e:
-                logger.warning(f"换风格结果发送失败: {redact_text(str(e))[:240]}")
-                yield event.plain_result("⚠️ 图像已生成，但发送失败，请查看日志。")
-        else:
-            yield event.plain_result(result_data)
-        send_duration = time.perf_counter() - send_start
-        if _event_stopped(event):
-            return
-
-        request_stats = self.image_generator.get_request_stats()
-        async for res in self.message_sender.send_api_duration(
-            event,
-            api_duration,
-            send_duration,
-            retry_count=request_stats.get("retry_count", 0),
-            retry_note=request_stats.get("retry_note"),
-            token_usage=request_stats.get("token_usage"),
-            provider=request_stats.get("successful_provider"),
-            model=request_stats.get("successful_model"),
-            model_alias=request_stats.get("successful_model_alias"),
-        ):
-            yield res
+        async with aclosing(
+            generation.change_style(self, event, style, prompt)
+        ) as results:
+            async for result in results:
+                yield result
 
     # 兼容属性: 大部分 PluginConfig 字段通过 __getattr__ 转发到 self.cfg
     # 旧版本曾为 30+ 字段定义显式 property,实际全工作区无调用方;此处折叠以减少样板。

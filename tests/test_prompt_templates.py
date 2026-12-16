@@ -592,16 +592,16 @@ async def _collect(generator):
 
 
 def test_command_decorator_stays_on_handle_quick_mode():
-    source = (Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
+    source = Path(__file__).parents[1] / "tl" / "commands" / "quick.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
     found = {
         node.name: node
         for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
     }
-    assert _provider_operation(found["_handle_quick_mode"]) == "command"
-    assert _provider_operation(found["_quick_template"]) is None
-    assert _provider_operation(found["_quick_dimensions"]) is None
+    assert _provider_operation(found["handle_quick_mode"]) == "command"
+    assert _provider_operation(found["quick_template"]) is None
+    assert _provider_operation(found["quick_dimensions"]) is None
 
 
 def _provider_operation(node):
