@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from collections.abc import Sequence
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any
@@ -724,6 +725,7 @@ class GeminiImageGenerationPlugin(Star):
         template_id: str | None = None,
         keyword_match_text: str | None = None,
         keyword_explicit_text: str | None = None,
+        prefetched_references: tuple[Sequence[str], Sequence[str]] | None = None,
     ):
         """快捷图像生成：提交 v2 Job，等待终态后发送结果。"""
         redact_error = globals().get("redact_text")
@@ -745,22 +747,28 @@ class GeminiImageGenerationPlugin(Star):
             return
 
         try:
-            ref_images, avatars = await self.image_handler.fetch_images_from_event(
-                event, include_at_avatars=use_avatar
-            )
-
-            all_ref_images: list[str] = []
-            all_ref_images.extend(
-                self.image_handler.filter_valid_reference_images(
-                    ref_images, source="消息图片"
+            if prefetched_references is None:
+                ref_images, avatars = await self.image_handler.fetch_images_from_event(
+                    event, include_at_avatars=use_avatar
                 )
-            )
-            if use_avatar:
+
+                all_ref_images: list[str] = []
                 all_ref_images.extend(
                     self.image_handler.filter_valid_reference_images(
-                        avatars, source="头像"
+                        ref_images, source="消息图片"
                     )
                 )
+                if use_avatar:
+                    all_ref_images.extend(
+                        self.image_handler.filter_valid_reference_images(
+                            avatars, source="头像"
+                        )
+                    )
+            else:
+                prefetched_images, prefetched_avatars = prefetched_references
+                all_ref_images = list(prefetched_images)
+                if use_avatar:
+                    all_ref_images.extend(prefetched_avatars)
 
             enhanced_prompt = prompt
             keyword_trigger = getattr(self, "keyword_trigger", None)
