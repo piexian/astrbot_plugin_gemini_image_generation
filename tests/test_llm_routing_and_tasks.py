@@ -155,3 +155,12 @@ def test_message_sender_prepare_text_content_strips_inline_data_images(monkeypat
     data_uri = "data:image/png;base64,iVBORw0KGgo="
     assert sender.prepare_text_content(data_uri) == ""
     assert sender.prepare_text_content(f"结果：{data_uri}完成") == "结果：完成"
+
+    unpadded_data_uri = "data:image/png;base64,QUJD"
+    folded_data_uri = "data:image/png;base64,iVBOR\r\nw0KGgo="
+    assert sender.prepare_text_content(f"{unpadded_data_uri} Done") == "Done"
+    assert sender.prepare_text_content(f"[{folded_data_uri}]") == ""
+    assert (
+        sender.prepare_text_content(f"- 前项\n\n{folded_data_uri}\n\n- 后项")
+        == "- 前项\n\n- 后项"
+    )

@@ -236,9 +236,17 @@ async def test_google_non_list_candidates_raises_invalid_response(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_openai_compat_strips_inline_data_images_after_image_parse():
+async def test_openai_compat_strips_inline_data_images_after_image_parse(monkeypatch):
     data_uri = "data:image/png;base64,iVBORw0KGgo="
     image_path = "/tmp/openai_compat_data_uri.png"
+
+    saved_payloads: list[str] = []
+
+    async def save_data_uri(value: str, _fmt: str):
+        saved_payloads.append(value)
+        return image_path
+
+    monkeypatch.setattr("tl.api.openai_compat.save_base64_image", save_data_uri)
 
     async def parse_data_uri(value: str):
         assert value == data_uri
@@ -272,6 +280,20 @@ async def test_openai_compat_strips_inline_data_images_after_image_parse():
     assert image_paths == [image_path]
     assert text_content == "结果：完成"
     assert "data:image" not in text_content
+
+    unpadded_data_uri = "data:image/png;base64,QUJD"
+    _, image_paths, text_content, _ = await parse(f"{unpadded_data_uri} Done")
+    assert image_paths == [image_path]
+    assert text_content == "Done"
+    assert saved_payloads == ["QUJD"]
+
+    folded_data_uri = "data:image/png;base64,iVBOR\r\nw0KGgo="
+    _, image_paths, text_content, _ = await parse(
+        f"{folded_data_uri}\nHere is your image"
+    )
+    assert image_paths == [image_path]
+    assert text_content == "Here is your image"
+    assert saved_payloads == ["QUJD", "iVBORw0KGgo="]
 
     with pytest.raises(APIError) as excinfo:
         await parse("仅文字")
