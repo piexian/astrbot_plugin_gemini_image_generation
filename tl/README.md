@@ -438,6 +438,7 @@ DashScope（阿里云百炼）provider，接入原生 multimodal-generation 同�
 | `MessageSender(enable_text_response=False, max_inline_image_size_mb=2.0, napcat_stream_threshold_mb=2.0, show_duration_stats=True, show_retry_stats=True, show_token_usage_stats=True)` | 消息发送处理器 |
 | `update_config(enable_text_response=None, max_inline_image_size_mb=None, napcat_stream_threshold_mb=None, show_duration_stats=None, show_retry_stats=None, show_token_usage_stats=None)` | 热更新发送配置 |
 | `is_aioqhttp_event(event)` | 判断是否为 aiocqhttp 平台 |
+| `send_slices(event, files, *, preview_path=None)` | OneBot 每 9 张一个节点，一次合并转发；其他平台超过 9 张时发送 ZIP。等待平台发送，失败时返回错误提示。 |
 | `safe_send(event, payload)` | 发送失败时兜底返回错误提示 |
 | `send_api_duration(event, api_duration, send_duration=None, retry_count=0, retry_note=None, token_usage=None)` | 发送耗时、重试次数和可用 token 用量统计 |
 | `clean_text_content(text)` | 移除 Markdown 图片等不可发送内容 |
@@ -462,7 +463,7 @@ DashScope（阿里云百炼）provider，接入原生 multimodal-generation 同�
 | `split_image(image_path, rows=6, cols=4, output_dir=None, bboxes=None, manual_rows=None, manual_cols=None, use_sticker_cutter=False, ai_rows=None, ai_cols=None)` | 切图主入口 |
 | `create_zip(files, output_filename=None)` | 打包切图文件 |
 
-`split_image()` 优先使用外部裁剪框。实线网格识别早于手动行列；没有手动行列时，还会尝试显式网格、密集表情图和视觉模型识别的行列。未得到切片时再尝试自适应切分与智能网格。
+`split_image()` 每次使用独立的切片目录。有效的外部裁剪框优先，其次按手动行列等分，不为手动切片扩边。两者都没有生成裁剪框时，才依次尝试显式网格、实线网格、密集表情图和视觉模型识别的行列，最后回退到自适应切分与智能网格。
 
 ### `sticker_cutter.py`
 
@@ -502,8 +503,8 @@ _prepare_foreground()
 - `routing.py` 从原始消息还原提示词，按聊天轮询候选识别供应商、模型和别名。
 - `generation.py` 处理生图、改图和换风格；命令注册和配置租约保留在 `main.py`。
 - `quick.py` 处理快捷模板、手办风格和显式关键词。尺寸按字段优先使用工作台模板覆盖，其次为快捷模式配置和内置默认值。
-- `sticker.py` 处理表情包命令。整图复用快捷生成；自动切片模式单独提交任务，出图后切割并打包或合并转发。
-- `split.py` 处理 `/切图` 的网格参数、首张图片解析、视觉识别和切片合并转发。
+- `sticker.py` 处理表情包命令。整图复用快捷生成；自动切片模式单独提交任务，切片后调用 `MessageSender.send_slices()`。OneBot 合并转发的首个节点为原图预览，ZIP 模式单独发送预览。
+- `split.py` 解析 `/切图` 的参数和首张图片，处理视觉识别和切图，调用 `MessageSender.send_slices()` 发送切片。
 
 ### `enhanced_prompts.py`
 

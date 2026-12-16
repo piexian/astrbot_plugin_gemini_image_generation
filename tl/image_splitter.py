@@ -1,6 +1,7 @@
 import zipfile
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -1362,11 +1363,10 @@ def split_image(
         else:
             output_dir_path = Path(output_dir)
 
-        # 获取源文件名（不含扩展名和路径）作为子目录，避免文件混淆
+        # 同一源图的并发切图不能共用切片或压缩包路径。
         base_name = Path(image_path).stem
-        # 最终存储目录: .../split_output/base_name/
-        final_output_dir = output_dir_path / base_name
-        final_output_dir.mkdir(parents=True, exist_ok=True)
+        final_output_dir = output_dir_path / uuid4().hex
+        final_output_dir.mkdir(parents=True)
         output_files = []
 
         img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
@@ -1582,8 +1582,15 @@ def split_image(
             if boxes:
                 logger.debug(f"使用外部提供的裁剪框，共 {len(boxes)} 个")
 
+        manual_grid = False
+        if not boxes and manual_rows and manual_cols:
+            boxes = generate_manual_boxes(manual_rows, manual_cols)
+            if boxes:
+                manual_grid = True
+                logger.debug(f"使用手动网格裁剪: {manual_cols} x {manual_rows}")
+
         precomputed_grid_boxes: list[tuple[int, int, int, int]] = []
-        if not boxes and not (manual_rows and manual_cols):
+        if not boxes:
             grid_splitter = SmartMemeSplitter()
             precomputed_grid_boxes = grid_splitter.detect_grid(img, debug=True)
             if looks_like_explicit_grid_sheet(
@@ -1604,12 +1611,6 @@ def split_image(
                 logger.debug(
                     f"检测到黑色实线规则表情包，优先使用显式网格切分，共 {len(boxes)} 个裁剪框"
                 )
-
-        # 手动切割优先级：外部裁剪框 > 手动指定 > AI > 智能切分
-        if not boxes and manual_rows and manual_cols:
-            boxes = generate_manual_boxes(manual_rows, manual_cols)
-            if boxes:
-                logger.debug(f"使用手动网格裁剪: {manual_cols} x {manual_rows}")
 
         if not boxes and looks_like_dense_sticker_sheet(img):
             dashed_grid = _detect_dashed_grid_boxes(img, target_rows=4, target_cols=4)
@@ -1714,9 +1715,8 @@ def split_image(
                 logger.debug(f"生成掩码预览失败: {e}")
 
             # 保存智能切分结果
-            tight_grid_boxes = bool(grid_row_lines and grid_col_lines)
+            pad = 0 if manual_grid or (grid_row_lines and grid_col_lines) else 2
             for idx, (x, y, w, h) in enumerate(boxes, 1):
-                pad = 0 if tight_grid_boxes else 2
                 x1 = max(0, x - pad)
                 y1 = max(0, y - pad)
                 x2 = min(img.shape[1], x + w + pad)
@@ -1754,7 +1754,6 @@ def create_zip(files: list[str], output_filename: str | None = None) -> str | No
             first_file = Path(files[0])
             dir_path = first_file.parent
             dir_name = dir_path.name
-            # 输出到目录的同级，即 .../split_output/base_name.zip
             output_filename_path = dir_path.parent / f"{dir_name}.zip"
             output_filename = str(output_filename_path)
 

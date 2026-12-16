@@ -85,8 +85,7 @@ google / gemini_interactions / vertex / openai / agnes_ai / xai / minimax / open
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
-| `enable_sticker_split` | `true` | 表情包自动切割 |
-| `enable_sticker_zip` | `false` | 切分后打包 ZIP 发送 |
+| `enable_sticker_split` | `true` | 自动切割表情包，关闭时只发整图。切片发送方式由平台和张数决定，详见[切图指令](usage.md#切图指令)。 |
 | `sticker_grid` | `4x4` | 表情包提示词网格描述 |
 | `preserve_reference_image_size` | `false` | 改图时保留参考图尺寸 |
 | `max_inline_image_size_mb` | `2.0` | 本地图片 base64 编码阈值 |

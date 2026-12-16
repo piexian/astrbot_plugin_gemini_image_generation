@@ -158,7 +158,6 @@ class PluginConfig:
 
     # 图像生成设置
     enable_sticker_split: bool = True
-    enable_sticker_zip: bool = False
     preserve_reference_image_size: bool = False
     enable_llm_crop: bool = True
     image_input_mode: str = "force_base64"
@@ -700,7 +699,6 @@ class ConfigLoader:
         # 图像生成设置
         image_settings = self.raw_config.get("image_generation_settings") or {}
         config.enable_sticker_split = image_settings.get("enable_sticker_split", True)
-        config.enable_sticker_zip = image_settings.get("enable_sticker_zip") or False
         config.preserve_reference_image_size = (
             image_settings.get("preserve_reference_image_size") or False
         )

@@ -1,4 +1,4 @@
-"""处理切图命令的网格参数、源图和合并转发。"""
+"""处理切图命令的网格参数、源图和切片。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import time
 from typing import TYPE_CHECKING
 
 from astrbot.api import logger
-from astrbot.api.message_components import Image, Node, Plain
 
 from ..background_notify import _event_stopped
 from ..core.errors import redact_text
@@ -17,6 +16,8 @@ from .routing import command_prompt
 
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
+
+MAX_MANUAL_SLICES = 25
 
 
 def _grid_text(event: AstrMessageEvent, grid: str | int | None) -> str:
@@ -47,8 +48,8 @@ def _grid_text(event: AstrMessageEvent, grid: str | int | None) -> str:
 def _parse_manual_grid(text: str) -> tuple[int | None, int | None]:
     """按列、行顺序识别分隔符写法或两位紧凑写法。"""
     match = (
-        re.match(r"^(\d{1,2})\s*[xX*]\s*(\d{1,2})", text)
-        or re.match(r"^(\d{1,2})\s+(\d{1,2})", text)
+        re.match(r"^(\d+)\s*[xX*]\s*(\d+)", text)
+        or re.match(r"^(\d+)\s+(\d+)", text)
         or re.fullmatch(r"(\d)(\d)", text)
     )
     if match:
@@ -64,7 +65,17 @@ async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int |
         return
 
     text = _grid_text(event, grid)
-    manual_cols, manual_rows = _parse_manual_grid(text)
+    try:
+        manual_cols, manual_rows = _parse_manual_grid(text)
+    except ValueError:
+        yield event.plain_result("网格数字过长，请重新指定列数和行数。")
+        return
+    if manual_cols and manual_rows and manual_cols * manual_rows > MAX_MANUAL_SLICES:
+        yield event.plain_result(
+            f"手动切图最多 {MAX_MANUAL_SLICES} 张，请调整网格大小。"
+        )
+        return
+
     use_sticker_cutter = "吸附" in text
     if use_sticker_cutter:
         logger.info("检测到吸附关键词，优先使用自适应贴纸切分")
@@ -130,18 +141,6 @@ async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int |
         return
 
     yield event.plain_result(f"⏱️ 切割耗时 {time.perf_counter() - start:.1f}s")
-    yield _forward_slices(event, files)
-
-
-def _forward_slices(event: AstrMessageEvent, files: list[str]):
-    """按切片顺序构造合并转发消息，保留无法加载的切片位置。"""
-    content = [Plain("切片：")]
-    for path in files:
-        try:
-            content.append(Image.fromFileSystem(path))
-        except Exception:
-            content.append(Plain(f"[切片发送失败]: {path}"))
-
-    sender_id = getattr(getattr(event, "message_obj", None), "self_id", "0") or "0"
-    node = Node(uin=sender_id, name="Gemini切图", content=content)
-    return event.chain_result([node])
+    error = await plugin.message_sender.send_slices(event, files)
+    if error:
+        yield event.plain_result(error)
