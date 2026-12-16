@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import html
 import re
 import urllib.parse
 from pathlib import Path
@@ -370,6 +372,100 @@ class ImageHandler:
             else:
                 self._log_debug(f"✗ 获取@用户头像失败({origin}): {user_id}")
 
+        async def fetch_reply_payload(reply_id) -> dict | None:
+            """仅在 aiocqhttp 同会话中补取被引用消息。"""
+            try:
+                platform_name = event.get_platform_name()
+            except Exception:
+                platform_name = None
+            if not platform_name:
+                platform_name = getattr(
+                    getattr(event, "platform_meta", None), "name", None
+                )
+            if platform_name != "aiocqhttp" or not reply_id:
+                return None
+
+            bot = getattr(event, "bot", None)
+            call_action = getattr(getattr(bot, "api", None), "call_action", None)
+            if not callable(call_action):
+                call_action = getattr(bot, "call_action", None)
+            if not callable(call_action):
+                return None
+
+            message_id = int(reply_id) if str(reply_id).isdigit() else reply_id
+            try:
+                response = await asyncio.wait_for(
+                    call_action("get_msg", message_id=message_id), timeout=5.0
+                )
+            except asyncio.CancelledError:
+                raise
+            except asyncio.TimeoutError as e:
+                logger.debug(f"获取引用消息超时: {e!r}")
+                return None
+            except Exception as e:
+                logger.debug(f"获取引用消息失败: {e!r}")
+                return None
+
+            if not isinstance(response, dict):
+                return None
+            payload = response.get("data", response)
+            if not isinstance(payload, dict):
+                return None
+
+            try:
+                current_group_id = event.get_group_id()
+            except Exception:
+                current_group_id = None
+            if not current_group_id:
+                current_group_id = getattr(event.message_obj, "group_id", None)
+            has_current_group = (
+                current_group_id is not None and str(current_group_id) != ""
+            )
+            reply_group_id = payload.get("group_id")
+            has_reply_group = reply_group_id is not None and str(reply_group_id) != ""
+            message_type = payload.get("message_type")
+            if has_current_group:
+                if message_type == "private" or (
+                    has_reply_group and str(reply_group_id) != str(current_group_id)
+                ):
+                    logger.debug("引用消息与当前群聊不匹配，忽略 get_msg 结果")
+                    return None
+            elif message_type == "group" or has_reply_group:
+                logger.debug("私聊事件收到群聊引用消息，忽略 get_msg 结果")
+                return None
+            return payload
+
+        def parse_cq_images(text: str) -> list[dict]:
+            images: list[dict] = []
+            for match in re.finditer(r"\[CQ:image([^\]]*)\]", text):
+                data: dict = {}
+                for item in match.group(1).split(","):
+                    key, separator, value = item.partition("=")
+                    if not separator or key not in {"url", "file"}:
+                        continue
+                    data[key] = html.unescape(value) if key == "url" else value
+                if data.get("url") or data.get("file"):
+                    images.append(data)
+            return images
+
+        def extract_reply_images(payload: dict) -> list[dict]:
+            message = payload.get("message")
+            images: list[dict] = []
+            if isinstance(message, list):
+                for segment in message:
+                    if not isinstance(segment, dict) or segment.get("type") != "image":
+                        continue
+                    data = segment.get("data")
+                    if isinstance(data, dict) and (data.get("url") or data.get("file")):
+                        images.append(data)
+            elif isinstance(message, str):
+                images.extend(parse_cq_images(message))
+            if not images:
+                raw_message = payload.get("raw_message")
+                if isinstance(raw_message, str):
+                    images.extend(parse_cq_images(raw_message))
+            return images
+
         # 当前消息体处理
         for component in message_chain:
             try:
@@ -377,12 +473,35 @@ class ImageHandler:
                     await handle_image_component(component, "当前消息")
                 elif isinstance(component, At):
                     await handle_at_component(component, "当前消息")
-                elif isinstance(component, Reply) and component.chain:
-                    for reply_comp in component.chain:
+                elif isinstance(component, Reply):
+                    before = len(message_images)
+                    for reply_comp in getattr(component, "chain", None) or []:
                         if isinstance(reply_comp, Image):
                             await handle_image_component(reply_comp, "引用消息")
                         elif isinstance(reply_comp, At):
                             await handle_at_component(reply_comp, "引用消息")
+                    if (
+                        len(message_images) == before
+                        and len(message_images) < max_images
+                    ):
+                        payload = await fetch_reply_payload(
+                            getattr(component, "id", None)
+                        )
+                        if payload:
+                            for image_data in extract_reply_images(payload):
+                                url = image_data.get("url")
+                                file = image_data.get("file")
+                                if url:
+                                    before_url = len(message_images)
+                                    await handle_image_component(
+                                        Image(url=str(url)), "引用消息"
+                                    )
+                                    if len(message_images) > before_url:
+                                        continue
+                                if file:
+                                    await handle_image_component(
+                                        Image(file=str(file)), "引用消息"
+                                    )
             except Exception as e:
                 logger.warning(f"处理消息组件异常: {e}")
 
