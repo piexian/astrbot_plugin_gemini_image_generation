@@ -286,7 +286,8 @@ class ImageGenerator:
             keyword_append = ""
         else:
             keyword_paths, keyword_append = self._expand_keyword_refs(
-                keyword_match_text or prompt, len(all_reference_images)
+                prompt if keyword_match_text is None else keyword_match_text,
+                len(all_reference_images),
             )
         if avatar_count:
             prompt += _avatar_prompt_note(avatar_count)

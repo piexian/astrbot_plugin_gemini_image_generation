@@ -5,8 +5,10 @@ import base64
 import json
 import os
 import shutil
+from importlib import import_module
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from aiohttp import web
@@ -41,11 +43,11 @@ def _invoke_command(ctx, plugin_name, name, text, components):
     )
     event.is_at_or_wake_command = True
     assert command.filter(event, ctx.get_config())
-    return handler.handler(event, **event.get_extra("parsed_params"))
+    return event, handler.handler(event, **event.get_extra("parsed_params"))
 
 
 async def _command_result(ctx, text):
-    results = _invoke_command(ctx, CONSUMER, "draw", text, [])
+    _, results = _invoke_command(ctx, CONSUMER, "draw", text, [])
     return (await anext(results)).get_plain_text()
 
 
@@ -68,8 +70,8 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
     monkeypatch.setenv("ASTRBOT_DISABLE_METRICS", "1")
     monkeypatch.setenv("HOME", str(tmp_path))
 
+    from astrbot.api.message_components import File, Node
     from astrbot.api.message_components import Image as AstrImage
-    from astrbot.api.message_components import Node
     from astrbot.api.star import ServiceUnavailableError
     from astrbot.core import astrbot_config, db_helper
     from astrbot.core.config.default import VERSION
@@ -136,6 +138,12 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 "model"
             ] == "gpt-image-1"
 
+            plugin = ctx.get_registered_star(PLUGIN).star_cls
+
+            def split(text):
+                images = [AstrImage.fromBytes(png.getvalue())]
+                return _invoke_command(ctx, PLUGIN, "split_image_command", text, images)
+
             # 宿主会把首个纯数字参数转成整数，需从完整命令还原列数和行数。
             for text in (
                 "切图 3 2",
@@ -143,17 +151,46 @@ async def test_install_call_callback_and_reload(tmp_path, monkeypatch):
                 "切图 3x2",
                 "切图 [CQ:image,file=a] 3x2",
             ):
-                images = [AstrImage.fromBytes(png.getvalue())]
-                results = _invoke_command(
-                    ctx, PLUGIN, "split_image_command", text, images
-                )
+                event, results = split(text)
+                event.message_obj.self_id = None
                 progress, _, forwarded = [result async for result in results]
                 assert "3x2" in progress.get_plain_text()
                 (node,) = forwarded.chain
-                assert isinstance(node, Node)
+                assert isinstance(node, Node) and node.uin == "0"
                 slices = [item for item in node.content if isinstance(item, AstrImage)]
                 assert len(slices) == 6
                 assert all(Path(item.path).is_file() for item in slices)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(plugin.cfg, "enable_sticker_zip", True)
+                patch.setattr(event, "image_result", Mock(side_effect=OSError()))
+                sticker = import_module(plugin.__module__).sticker
+                files = [item.path for item in slices]
+                sent = sticker._send_stickers(plugin, event, files[0], files)
+                archive, warning = [result async for result in sent]
+                assert isinstance(archive.chain[0], File)
+                assert "原图预览发送失败" in warning.get_plain_text()
+
+                patch.setattr(plugin.cfg, "group_limit_mode", "blacklist")
+                patch.setattr(plugin.cfg, "group_limit_list", {"blocked"})
+                event, results = split("切图 3x2")
+                event.message_obj.group_id = "blocked"
+                assert [result async for result in results] == []
+
+                event, results = split("切图")
+
+                async def detect(path):
+                    event.stop_event()
+                    return 2, 3
+
+                patch.setattr(plugin.cfg, "vision_provider_id", "vision")
+                patch.setattr(plugin.vision_handler, "detect_grid_rows_cols", detect)
+                assert [result async for result in results] == []
+
+                event, results = split("切图 3x2")
+                await anext(results)
+                event.stop_event()
+                assert [result async for result in results] == []
 
             shutil.copytree(FIXTURE, Path(manager.plugin_store_path) / CONSUMER)
             assert await manager.load(specified_dir_name=CONSUMER) == (True, None)

@@ -784,7 +784,8 @@ class GeminiImageGenerationPlugin(Star):
                 else:
                     # 自动匹配用模板渲染前的原始用户文本，不用渲染产物
                     expansion = keyword_trigger.expand_auto(
-                        keyword_match_text or enhanced_prompt, remaining
+                        prompt if keyword_match_text is None else keyword_match_text,
+                        remaining,
                     )
                 if expansion is not None:
                     all_ref_images.extend(keyword_trigger.expansion_paths(expansion))

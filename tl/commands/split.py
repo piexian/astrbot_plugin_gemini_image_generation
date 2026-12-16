@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from astrbot.api import logger
 from astrbot.api.message_components import Image, Node, Plain
 
+from ..background_notify import _event_stopped
 from ..core.errors import redact_text
 from ..image_splitter import resolve_split_source_to_path, split_image
 from .routing import command_prompt
@@ -50,6 +51,9 @@ def _parse_manual_grid(text: str) -> tuple[int | None, int | None]:
 
 async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int | None):
     """切割消息中的第一张图片，手动网格和吸附模式跳过视觉识别。"""
+    if not plugin.rate_limiter.allows_group(event):
+        return
+
     text = _grid_text(event, grid)
     manual_cols, manual_rows = _parse_manual_grid(text)
     use_sticker_cutter = "吸附" in text
@@ -79,6 +83,8 @@ async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int |
     ai_rows = ai_cols = None
     if not manual_cols and not use_sticker_cutter and plugin.cfg.vision_provider_id:
         detected = await plugin.vision_handler.detect_grid_rows_cols(path)
+        if _event_stopped(event):
+            return
         if detected:
             ai_rows, ai_cols = detected
 
@@ -108,6 +114,8 @@ async def split_image_command(plugin, event: AstrMessageEvent, grid: str | int |
     except Exception as exc:
         logger.error(f"切割图片时发生异常: {redact_text(exc)[:240]}")
         files = []
+    if _event_stopped(event):
+        return
     if not files:
         yield event.plain_result("❌ 图片切割失败，未生成有效切片。")
         return
@@ -125,6 +133,6 @@ def _forward_slices(event: AstrMessageEvent, files: list[str]):
         except Exception:
             content.append(Plain(f"[切片发送失败]: {path}"))
 
-    sender_id = getattr(getattr(event, "message_obj", None), "self_id", "0")
+    sender_id = getattr(getattr(event, "message_obj", None), "self_id", "0") or "0"
     node = Node(uin=sender_id, name="Gemini切图", content=content)
     return event.chain_result([node])
