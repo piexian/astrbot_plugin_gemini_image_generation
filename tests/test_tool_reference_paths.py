@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import importlib
 import sys
 import types
 from pathlib import Path
@@ -646,3 +648,223 @@ async def test_batch_reference_fields_remain_legacy_until_batch_split(tmp_path):
 
     assert error is None
     assert prepared[0]["reference_images"] == ["event-ref"]
+
+
+class _FakeQuoteImage:
+    def __init__(self, url=None, file=None):
+        self.url = url
+        self.file = file
+
+
+class _FakeQuoteReply:
+    def __init__(self, id, chain=None):
+        self.id = id
+        self.chain = chain or []
+
+
+class _FakeQuoteAt:
+    pass
+
+
+class _FakeQuoteEvent:
+    def __init__(self, message, *, bot=None, platform="aiocqhttp", group_id="100"):
+        self.message_obj = SimpleNamespace(
+            message=message,
+            self_id="bot-1",
+            group_id=group_id,
+            sender=SimpleNamespace(user_id="sender-1"),
+        )
+        self.bot = bot
+        self.platform = platform
+
+    def get_messages(self):
+        return self.message_obj.message
+
+    def get_self_id(self):
+        return self.message_obj.self_id
+
+    def get_group_id(self):
+        return self.message_obj.group_id
+
+    def get_platform_name(self):
+        return self.platform
+
+
+class _FakeQuoteAPI:
+    def __init__(self, fail_sources=()):
+        self.fail_sources = set(fail_sources)
+        self.calls = []
+
+    async def _normalize_reference_image_input(self, source, *, image_input_mode):
+        self.calls.append((source, image_input_mode))
+        if source in self.fail_sources:
+            raise ValueError("conversion failed")
+        return source, f"converted:{source}"
+
+
+def _quote_image_handler(monkeypatch, api_client):
+    components_module = types.ModuleType("astrbot.api.message_components")
+    components_module.Image = _FakeQuoteImage
+    components_module.Reply = _FakeQuoteReply
+    components_module.At = _FakeQuoteAt
+    monkeypatch.setitem(
+        sys.modules, "astrbot.api.message_components", components_module
+    )
+
+    tl_utils_module = types.ModuleType("tl.tl_utils")
+    tl_utils_module.AvatarManager = type("AvatarManager", (), {})
+    tl_utils_module.is_valid_base64_image_str = lambda value: False
+    tl_utils_module.encode_file_to_base64 = AsyncMock()
+    monkeypatch.setitem(sys.modules, "tl.tl_utils", tl_utils_module)
+
+    monkeypatch.delitem(sys.modules, "tl.image_handler", raising=False)
+    module = importlib.import_module("tl.image_handler")
+    monkeypatch.setattr(module, "Image", _FakeQuoteImage)
+    monkeypatch.setattr(module, "Reply", _FakeQuoteReply)
+    monkeypatch.setattr(module, "At", _FakeQuoteAt)
+    return module.ImageHandler(api_client=api_client, log_debug_fn=lambda msg: None)
+
+
+@pytest.mark.asyncio
+async def test_aiocqhttp_group_reply_get_msg_fallback(monkeypatch):
+    current_url = "https://example.test/current.png"
+    failed_url = "https://example.test/failed.png"
+    api = _FakeQuoteAPI(fail_sources={failed_url})
+    handler = _quote_image_handler(monkeypatch, api)
+    call_action = AsyncMock(
+        return_value={
+            "data": {
+                "message_type": "group",
+                "group_id": "100",
+                "message": [
+                    {"type": "image", "data": {"url": current_url}},
+                    {
+                        "type": "image",
+                        "data": {"url": failed_url, "file": "fallback.png"},
+                    },
+                ],
+            }
+        }
+    )
+    bot = SimpleNamespace(api=SimpleNamespace(call_action=call_action))
+    event = _FakeQuoteEvent(
+        [_FakeQuoteImage(url=current_url), _FakeQuoteReply(id="42")], bot=bot
+    )
+
+    images, avatars = await handler.fetch_images_from_event(event)
+
+    assert images == [f"converted:{current_url}", "converted:fallback.png"]
+    assert avatars == []
+    assert [source for source, _ in api.calls] == [
+        current_url,
+        failed_url,
+        "fallback.png",
+    ]
+    call_action.assert_awaited_once_with("get_msg", message_id=42)
+
+    chain_url = "https://example.test/chain.png"
+    chain_call_action = AsyncMock()
+    chain_event = _FakeQuoteEvent(
+        [_FakeQuoteReply(id="42", chain=[_FakeQuoteImage(url=chain_url)])],
+        bot=SimpleNamespace(api=SimpleNamespace(call_action=chain_call_action)),
+    )
+
+    chain_images, _ = await handler.fetch_images_from_event(chain_event)
+
+    assert chain_images == [f"converted:{chain_url}"]
+    chain_call_action.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_aiocqhttp_private_reply_cq_image_and_platform_guard(monkeypatch):
+    api = _FakeQuoteAPI()
+    handler = _quote_image_handler(monkeypatch, api)
+    response = {
+        "message_type": "private",
+        "raw_message": (
+            "[CQ:image,url=https://example.test/a.png?x=1&amp;y=2,file=fallback.png]"
+        ),
+    }
+    call_action = AsyncMock(return_value=response)
+    event = _FakeQuoteEvent(
+        [_FakeQuoteReply(id="abc")],
+        bot=SimpleNamespace(call_action=call_action),
+        group_id=None,
+    )
+
+    images, _ = await handler.fetch_images_from_event(event)
+
+    unescaped_url = "https://example.test/a.png?x=1&y=2"
+    assert images == [f"converted:{unescaped_url}"]
+    assert api.calls == [(unescaped_url, "force_base64")]
+    call_action.assert_awaited_once_with("get_msg", message_id="abc")
+
+    webchat_call_action = AsyncMock(return_value=response)
+    webchat_event = _FakeQuoteEvent(
+        [_FakeQuoteReply(id="abc")],
+        bot=SimpleNamespace(call_action=webchat_call_action),
+        platform="webchat",
+        group_id=None,
+    )
+
+    assert await handler.fetch_images_from_event(webchat_event) == ([], [])
+    webchat_call_action.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reply_get_msg_safety_and_cancellation(monkeypatch):
+    handler = _quote_image_handler(monkeypatch, _FakeQuoteAPI())
+    scenarios = [
+        SimpleNamespace(
+            api=SimpleNamespace(
+                call_action=AsyncMock(side_effect=asyncio.TimeoutError())
+            )
+        ),
+        SimpleNamespace(),
+        SimpleNamespace(
+            api=SimpleNamespace(
+                call_action=AsyncMock(
+                    return_value={
+                        "data": {
+                            "message_type": "group",
+                            "group_id": "200",
+                            "message": [
+                                {
+                                    "type": "image",
+                                    "data": {"url": "https://example.test/other.png"},
+                                }
+                            ],
+                        }
+                    }
+                )
+            )
+        ),
+        SimpleNamespace(
+            api=SimpleNamespace(
+                call_action=AsyncMock(
+                    return_value={
+                        "data": {
+                            "message_type": "group",
+                            "group_id": "100",
+                            "message": [{"type": "text", "data": {"text": "plain"}}],
+                        }
+                    }
+                )
+            )
+        ),
+    ]
+
+    for bot in scenarios:
+        event = _FakeQuoteEvent([_FakeQuoteReply(id="1")], bot=bot)
+        assert await handler.fetch_images_from_event(event) == ([], [])
+
+    cancelling_event = _FakeQuoteEvent(
+        [_FakeQuoteReply(id="1")],
+        bot=SimpleNamespace(
+            api=SimpleNamespace(
+                call_action=AsyncMock(side_effect=asyncio.CancelledError())
+            )
+        ),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await handler.fetch_images_from_event(cancelling_event)
