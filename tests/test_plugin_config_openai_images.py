@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import importlib
-import sys
-import types
+import pytest
+
+from tl import plugin_config
 
 
 class _DummyLogger:
@@ -24,22 +24,15 @@ class _DummyLogger:
         self.errors.append(message)
 
 
-def _import_plugin_config_module(logger: _DummyLogger):
-    astrbot_module = types.ModuleType("astrbot")
-    api_module = types.ModuleType("astrbot.api")
-    api_module.logger = logger
-    astrbot_module.api = api_module
-
-    sys.modules["astrbot"] = astrbot_module
-    sys.modules["astrbot.api"] = api_module
-    sys.modules.pop("tl.plugin_config", None)
-
-    return importlib.import_module("tl.plugin_config")
+@pytest.fixture
+def logger(monkeypatch):
+    stub = _DummyLogger()
+    monkeypatch.setattr(plugin_config, "logger", stub)
+    monkeypatch.setattr("tl.provider_hooks._logger", lambda: stub)
+    return stub
 
 
-def test_invalid_custom_size_does_not_block_plugin_load() -> None:
-    logger = _DummyLogger()
-    plugin_config = _import_plugin_config_module(logger)
+def test_invalid_custom_size_does_not_block_plugin_load(logger) -> None:
     settings = {"size_mode": "custom", "custom_size": "2048×1080"}
 
     plugin_config._validate_openai_images_settings(settings)
@@ -49,9 +42,7 @@ def test_invalid_custom_size_does_not_block_plugin_load() -> None:
     assert any("16 的倍数" in message for message in logger.warnings)
 
 
-def test_no_valid_provider_records_error() -> None:
-    logger = _DummyLogger()
-    plugin_config = _import_plugin_config_module(logger)
+def test_no_valid_provider_records_error(logger) -> None:
     cfg = plugin_config.ConfigLoader(
         {
             "provider_settings": {
@@ -69,9 +60,7 @@ def test_no_valid_provider_records_error() -> None:
     )
 
 
-def test_provider_entries_require_name_model_and_keys() -> None:
-    logger = _DummyLogger()
-    plugin_config = _import_plugin_config_module(logger)
+def test_provider_entries_require_name_model_and_keys(logger) -> None:
     cfg = plugin_config.ConfigLoader(
         {
             "provider_settings": {
@@ -95,9 +84,9 @@ def test_provider_entries_require_name_model_and_keys() -> None:
     assert "未找到任何有效供应商配置" in joined_errors
 
 
-def test_openai_images_generations_only_marks_candidate_not_edit_capable() -> None:
-    logger = _DummyLogger()
-    plugin_config = _import_plugin_config_module(logger)
+def test_openai_images_generations_only_marks_candidate_not_edit_capable(
+    logger,
+) -> None:
     cfg = plugin_config.ConfigLoader(
         {
             "provider_settings": {
@@ -148,10 +137,8 @@ def test_openai_images_generations_only_marks_candidate_not_edit_capable() -> No
     assert new_settings["svg_model"] == "gpt-image-2.5-flare"
 
 
-def test_retired_stepfun_provider_silently_ignored() -> None:
+def test_retired_stepfun_provider_silently_ignored(logger) -> None:
     """旧配置里的 stepfun 条目更新后静默跳过，不报错也不产生候选。"""
-    logger = _DummyLogger()
-    plugin_config = _import_plugin_config_module(logger)
     cfg = plugin_config.ConfigLoader(
         {
             "provider_settings": {
