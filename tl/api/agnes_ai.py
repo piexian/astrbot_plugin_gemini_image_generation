@@ -437,6 +437,7 @@ class AgnesAIProvider:
             image_url,
             session,
             use_cache=False,
+            request_config=request_config,
             proxy=proxy,
         )
         return image_path

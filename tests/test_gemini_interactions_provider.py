@@ -27,7 +27,9 @@ class _FakeClient:
     def _find_image_urls_in_text(self, text):
         return []
 
-    async def _download_image(self, url, session, use_cache=False, proxy=None):
+    async def _download_image(
+        self, url, session, use_cache=False, proxy=None, request_config=None
+    ):  # noqa: ANN001
         self.downloaded.append(url)
         return None, f"/tmp/dl_{len(self.downloaded)}.png"
 

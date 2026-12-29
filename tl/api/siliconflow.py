@@ -411,6 +411,7 @@ class SiliconFlowProvider:
                     url_value,
                     session,
                     use_cache=False,
+                    request_config=request_config,
                     proxy=client._request_http_proxy(request_config),
                 )
             except Exception as e:  # noqa: BLE001 — 下载失败回退直链

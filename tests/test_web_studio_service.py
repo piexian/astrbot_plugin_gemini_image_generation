@@ -913,11 +913,11 @@ async def test_download_retries_transient_http_status(tmp_path, monkeypatch):
 
     assert (
         await service._download_remote_image(
-            "https://image-2.elycyrene.net/v1/files/image?id=image-1"
+            "https://example.test/v1/files/image?id=image-1"
         )
         == payload
     )
-    assert requested == ["https://image-2.elycyrene.net/v1/files/image?id=image-1"] * 3
+    assert requested == ["https://example.test/v1/files/image?id=image-1"] * 3
 
 
 @pytest.mark.asyncio
@@ -938,7 +938,7 @@ async def test_download_total_deadline_covers_redirects(tmp_path, monkeypatch):
             self.content_length = len(payload) if status == 206 else None
             self.content = Content()
             self.headers = (
-                {"Location": "https://image-2.elycyrene.net/v1/files/next?id=image-1"}
+                {"Location": "https://example.test/v1/files/next?id=image-1"}
                 if status == 302
                 else {}
             )
@@ -965,16 +965,24 @@ async def test_download_total_deadline_covers_redirects(tmp_path, monkeypatch):
             return Response(statuses.pop(0))
 
     monkeypatch.setattr(module.aiohttp, "ClientSession", Session)
-    monkeypatch.setattr(module, "_REMOTE_IMAGE_TOTAL_TIMEOUT_SECONDS", 0.03)
     monkeypatch.setattr(module, "_REMOTE_IMAGE_MAX_ATTEMPTS", 2)
     monkeypatch.setattr(module, "_REMOTE_IMAGE_RETRY_BACKOFF_SECONDS", (0.0, 0.0))
-    service = WebStudioService(
-        None, GenerationTracker(tmp_path, 20), _config(), tmp_path
+    config = _config()
+    config.provider_candidates[0] = replace(
+        config.provider_candidates[0],
+        settings={
+            "api_keys": ["key"],
+            "model": "image-model",
+            "download_attempt_timeout": 0.03,
+            "download_total_timeout": 0.03,
+        },
     )
+    service = WebStudioService(None, GenerationTracker(tmp_path, 20), config, tmp_path)
 
     with pytest.raises(StudioServiceError, match="总超时"):
         await service._download_remote_image(
-            "https://image-2.elycyrene.net/v1/files/image?id=image-1"
+            "https://example.test/v1/files/image?id=image-1",
+            candidate_id="google#1",
         )
     assert len(requested) < 5
 

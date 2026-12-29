@@ -104,6 +104,18 @@
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
               },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
+              },
               "resolution": {
                 "description": "图像分辨率",
                 "type": "string",
@@ -226,6 +238,18 @@
                 "type": "string",
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
+              },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -376,6 +400,18 @@
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
               },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
+              },
               "resolution": {
                 "description": "图像分辨率",
                 "type": "string",
@@ -511,6 +547,18 @@
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
               },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
+              },
               "resolution": {
                 "description": "图像分辨率",
                 "type": "string",
@@ -617,6 +665,18 @@
                 "type": "string",
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
+              },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -728,6 +788,18 @@
                 "type": "string",
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
+              },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -875,6 +947,18 @@
                 "type": "string",
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
+              },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -1069,6 +1153,18 @@
                 "type": "string",
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
+              },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -1319,6 +1415,18 @@
                 "type": "string",
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
+              },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -1706,6 +1814,18 @@
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
               },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
+              },
               "resolution": {
                 "description": "图像分辨率",
                 "type": "string",
@@ -1841,6 +1961,18 @@
                   "sync",
                   "async"
                 ]
+              },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
               },
               "resolution": {
                 "description": "图像分辨率档位",
@@ -1982,6 +2114,18 @@
                   "preset",
                   "custom"
                 ]
+              },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
               },
               "resolution": {
                 "description": "图像分辨率档位",
@@ -2145,6 +2289,18 @@
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
               },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
+              },
               "resolution": {
                 "description": "图像分辨率档位",
                 "type": "string",
@@ -2274,6 +2430,18 @@
                 "type": "string",
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
+              },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
+                "default": 30
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
+                "default": 45
               },
               "resolution": {
                 "description": "图像分辨率档位",

@@ -33,6 +33,7 @@ from .api import (
 from .api_headers import apply_api_key_to_headers, extract_api_key_from_headers
 from .api_types import APIError, ApiRequestConfig
 from .core.errors import normalize_retry_after, redact_text, redact_url
+from .download_settings import resolve_download_timeouts
 from .generation_scheduler import scheduled_generation
 from .provider_capabilities import (
     apply_request_overrides,
@@ -2021,6 +2022,7 @@ class GeminiAPIClient:
                         url,
                         session,
                         use_cache=False,
+                        request_config=request_config,
                         proxy=download_proxy,
                     )
                     if image_path and image_path not in image_paths:
@@ -2133,6 +2135,7 @@ class GeminiAPIClient:
         session: aiohttp.ClientSession,
         use_cache: bool = False,
         proxy: str | None | object = _DOWNLOAD_PROXY_DEFAULT,
+        request_config: ApiRequestConfig | None = None,
     ) -> tuple[str | None, str | None]:
         """下载并保存图像，可选择是否使用缓存（默认关闭以避免返回旧图）"""
         cleaned_url = (
@@ -2174,8 +2177,16 @@ class GeminiAPIClient:
 
         max_retries = 1
         retry_interval = 1.0
+        attempt_timeout, total_timeout = resolve_download_timeouts(
+            getattr(request_config, "provider_settings", None)
+        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + total_timeout
 
         for attempt in range(1, max_retries + 1):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
             try:
                 logger.debug(
                     "正在下载图像: %s 尝试 %s/%s",
@@ -2190,7 +2201,9 @@ class GeminiAPIClient:
 
                 async with session.get(
                     cleaned_url,
-                    timeout=aiohttp.ClientTimeout(total=30),
+                    timeout=aiohttp.ClientTimeout(
+                        total=min(attempt_timeout, remaining)
+                    ),
                     proxy=request_proxy,
                     headers=headers or None,
                 ) as response:

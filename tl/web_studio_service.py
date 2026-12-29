@@ -37,6 +37,7 @@ from .core.errors import (
 )
 from .core.path_policy import check_remote_url
 from .core.remote_fetch import PROBE_BYTES
+from .download_settings import resolve_download_timeouts
 from .file_uri import file_uri_to_path
 from .generation_tracker import (
     TERMINAL_STATUSES,
@@ -62,8 +63,6 @@ from .v2_bridge import build_request as v2_build_request
 _SAFE_FILE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 _REMOTE_IMAGE_MAX_BYTES = 20 * 1024 * 1024
 _REMOTE_IMAGE_MAX_ATTEMPTS = 3
-_REMOTE_IMAGE_ATTEMPT_TIMEOUT_SECONDS = 30.0
-_REMOTE_IMAGE_TOTAL_TIMEOUT_SECONDS = 45.0
 _REMOTE_IMAGE_RETRY_BACKOFF_SECONDS = (0.25, 0.5)
 _REMOTE_IMAGE_RETRY_STATUSES = frozenset({404, 408, 425, 429, 500, 502, 503, 504})
 _UPLOAD_QUOTA_BYTES = 200 * 1024 * 1024
@@ -1186,6 +1185,7 @@ class WebStudioService:
             None,
         )
         settings = getattr(candidate, "settings", None) or {}
+        attempt_timeout, total_timeout = resolve_download_timeouts(settings)
         proxy = (
             getattr(candidate, "proxy", None)
             or settings.get("proxy")
@@ -1204,7 +1204,7 @@ class WebStudioService:
             connector = aiohttp.TCPConnector()
 
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + _REMOTE_IMAGE_TOTAL_TIMEOUT_SECONDS
+        deadline = loop.time() + total_timeout
         last_url = url
         last_status: int | None = None
         last_error_type = "unknown"
@@ -1212,9 +1212,7 @@ class WebStudioService:
         try:
             async with asyncio.timeout_at(deadline):
                 async with aiohttp.ClientSession(
-                    timeout=aiohttp.ClientTimeout(
-                        total=_REMOTE_IMAGE_ATTEMPT_TIMEOUT_SECONDS
-                    ),
+                    timeout=aiohttp.ClientTimeout(total=attempt_timeout),
                     connector=connector,
                 ) as session:
                     for attempt in range(1, _REMOTE_IMAGE_MAX_ATTEMPTS + 1):
@@ -1224,7 +1222,7 @@ class WebStudioService:
                             break
                         attempt_deadline = min(
                             deadline,
-                            loop.time() + _REMOTE_IMAGE_ATTEMPT_TIMEOUT_SECONDS,
+                            loop.time() + attempt_timeout,
                         )
                         data = bytearray()
                         current = url
@@ -1324,7 +1322,7 @@ class WebStudioService:
         except asyncio.TimeoutError:
             raise StudioServiceError(
                 f"远程图片下载失败: {redact_url(last_url)} "
-                f"（总超时 {_REMOTE_IMAGE_TOTAL_TIMEOUT_SECONDS:g} 秒）"
+                f"（总超时 {total_timeout:g} 秒）"
             ) from None
 
         if last_status is not None:
