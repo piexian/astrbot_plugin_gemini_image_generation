@@ -231,6 +231,27 @@ function copySourceUrl(url: string) {
   void props.clipboard.copy(url, props.t("源链接已复制"));
 }
 
+async function rearchive(record: JobRecord) {
+  try {
+    const result = (await props.bridge.post("webui/history/rearchive", {
+      job_id: record.job_id,
+    })) as { replaced?: number; added?: number; failed?: unknown[] } | null;
+    const replaced = Number(result?.replaced || 0);
+    const added = Number(result?.added || 0);
+    const failed = Array.isArray(result?.failed) ? result.failed.length : 0;
+    if (replaced + added > 0) {
+      props.toast.success(
+        props.t("重新归档完成：覆盖 {v0} 张，新增 {v1} 张", { v0: replaced, v1: added }),
+      );
+    }
+    if (failed > 0) {
+      props.toast.warning(props.t("部分图片重新归档失败：{v0} 张", { v0: failed }));
+    }
+  } catch (err) {
+    props.errorFeedback.show(err, props.t("重新归档失败"));
+  }
+}
+
 function openLightbox(record: JobRecord, images: string[], index: number) {
   const route = props.safeDom.displayRoute(record as AnyRecord);
   const previewItems = images.map((imageName) => ({
@@ -446,7 +467,19 @@ defineExpose({
             <div :data-job-preview="group.parent.job_id"></div>
           </div>
           <div v-if="sourceUrls(group.parent).length" class="job-source-urls">
-            <div class="job-source-urls-title">{{ t("源图片链接") }}</div>
+            <div class="job-source-urls-title">
+              <span>{{ t("源图片链接") }}</span>
+              <button
+                type="button"
+                class="comic-btn comic-btn--sm comic-btn--outline"
+                :title="t('再次归档')"
+                :aria-label="t('再次归档')"
+                :disabled="group.parent.status === 'running' || group.parent.status === 'queued'"
+                @click="rearchive(group.parent)"
+              >
+                {{ t("再次归档") }}
+              </button>
+            </div>
             <div
               v-for="(url, idx) in sourceUrls(group.parent)"
               :key="url"

@@ -49,6 +49,7 @@ _PANEL_ONLY_METHODS = {
     "/providers/models": frozenset({"POST"}),
     "/vision-providers": frozenset({"GET"}),
     "/history/delete": frozenset({"POST"}),
+    "/history/rearchive": frozenset({"POST"}),
     "/limits": frozenset({"GET", "POST"}),
     "/sessions": frozenset({"GET"}),
     "/upload": frozenset({"POST"}),
@@ -162,6 +163,7 @@ class WebStudioAPI:
         ("/history", "history", ["GET"], "WebUI 生成历史"),
         ("/history/<job_id>", "history_detail", ["GET"], "WebUI 历史详情"),
         ("/history/delete", "delete_history", ["POST"], "删除生成历史"),
+        ("/history/rearchive", "rearchive_history", ["POST"], "重新归档公网图片"),
         ("/image/<name>", "image", ["GET"], "读取 gallery 图片，未命中回退参考图库"),
         (
             "/image_b64/<name>",
@@ -642,6 +644,24 @@ class WebStudioAPI:
             self.service.reference_status, record.get("reference_names") or []
         )
         return self._ok(_redact_source_urls({**record, **references}))
+
+    async def rearchive_history(self):
+        if closed := self._closed_response():
+            return closed
+        try:
+            payload = await self._json_body()
+        except StudioServiceError as exc:
+            return self._service_error(exc)
+        if payload is None:
+            return error_response("请求体必须是有效的 JSON 对象", status_code=400)
+        job_id = payload.get("job_id")
+        if not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 128:
+            return error_response("job_id 必须是 1 到 128 个字符的字符串")
+        try:
+            result = await self.service.rearchive_history(job_id.strip())
+        except StudioServiceError as exc:
+            return self._service_error(exc)
+        return self._ok(result)
 
     async def delete_history(self):
         if closed := self._closed_response():

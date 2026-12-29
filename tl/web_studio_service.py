@@ -1174,6 +1174,123 @@ class WebStudioService:
         )
         return archived
 
+    async def rearchive_history(self, job_id: str) -> dict[str, Any]:
+        """按历史记录中的公网源链接重新归档，已有画廊文件原子覆盖，缺失文件新增。"""
+        async with self._gallery_lock:
+            record = self.tracker.get(str(job_id))
+            if record is None:
+                raise StudioServiceError("生成记录不存在", status_code=404)
+            if record.get("status") in {"queued", "running"}:
+                raise StudioServiceError(
+                    "任务仍在运行，完成后才能重新归档", status_code=409
+                )
+
+            sources = [
+                str(item)
+                for item in (record.get("source_urls") or [])
+                if isinstance(item, str) and item.startswith(("http://", "https://"))
+            ]
+            if not sources:
+                raise StudioServiceError("该记录没有可重新归档的公网图片地址")
+
+            current_images = [
+                str(item)
+                for item in (record.get("images") or [])
+                if isinstance(item, str) and item
+            ]
+            updated_images = list(current_images)
+            candidate_id = (
+                str((record.get("params") or {}).get("candidate_id") or "") or None
+            )
+            replaced = 0
+            added = 0
+            failed: list[dict[str, Any]] = []
+            new_names: set[str] = set()
+            new_indexes: list[int] = []
+
+            self.gallery_dir.mkdir(parents=True, exist_ok=True)
+            for index, source in enumerate(sources):
+                try:
+                    data = await self._download_remote_image(
+                        source, candidate_id=candidate_id
+                    )
+                    extension = await asyncio.to_thread(
+                        self._validate_image_bytes, data, allow_svg=True
+                    )
+                    current_name = (
+                        current_images[index] if index < len(current_images) else None
+                    )
+                    current_path = (
+                        self.tracker.gallery_image_path(current_name)
+                        if current_name
+                        else None
+                    )
+                    current_extension = (
+                        current_path.suffix.lower().lstrip(".") if current_path else ""
+                    )
+                    equivalent_extensions = {
+                        extension,
+                        "jpg" if extension == "jpeg" else extension,
+                        "jpeg" if extension == "jpg" else extension,
+                    }
+                    is_replacement = False
+                    if (
+                        current_path is not None
+                        and current_extension in equivalent_extensions
+                    ):
+                        target_name = current_name
+                        is_replacement = True
+                    else:
+                        target_name = self._gallery_name(extension)
+                        new_names.add(target_name)
+                        is_replacement = False
+                    await asyncio.to_thread(
+                        self._write_atomic, self.gallery_dir / target_name, data
+                    )
+                    if is_replacement:
+                        replaced += 1
+                    else:
+                        added += 1
+                        new_indexes.append(index)
+                    if index < len(updated_images):
+                        updated_images[index] = target_name
+                    else:
+                        updated_images.append(target_name)
+                except Exception as exc:
+                    failed.append(
+                        {
+                            "index": index,
+                            "error": f"{type(exc).__name__}: {redact_text(str(exc))}"[
+                                :300
+                            ],
+                        }
+                    )
+                    logger.warning(
+                        f"[WebUI] 重新归档失败: job_id={job_id}, index={index}, "
+                        f"error={type(exc).__name__}: {redact_text(str(exc))[:240]}"
+                    )
+
+            if new_names and not await self._enforce_gallery_quota_locked(new_names):
+                await asyncio.to_thread(self.tracker._delete_gallery_files, new_names)
+                updated_images = list(current_images)
+                added = 0
+                failed.extend(
+                    {"index": index, "error": "画廊空间不足"} for index in new_indexes
+                )
+
+            if replaced or added:
+                await self.tracker.update(
+                    job_id,
+                    images=updated_images,
+                    generated_images=len(updated_images),
+                )
+            return {
+                "job_id": job_id,
+                "replaced": replaced,
+                "added": added,
+                "failed": failed,
+            }
+
     async def _download_remote_image(
         self, url: str, *, candidate_id: str | None = None
     ) -> bytes:

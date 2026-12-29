@@ -61,6 +61,9 @@ class _Service:
     async def generate(self, payload, requester=None):
         return {"job_id": "job-one"}
 
+    async def rearchive_history(self, job_id):
+        return {"job_id": job_id, "replaced": 1, "added": 0, "failed": []}
+
     async def save_uploads(self, files):
         return ["upload.png"]
 
@@ -352,6 +355,32 @@ async def test_generate_rejects_invalid_json_and_nan(tmp_path, monkeypatch) -> N
 
 async def _async_value(value):
     return value
+
+
+@pytest.mark.asyncio
+async def test_rearchive_history_accepts_job_id_and_returns_result(
+    tmp_path, monkeypatch
+):
+    api = _api(tmp_path, monkeypatch)
+    api.service.rearchive_history = AsyncMock(
+        return_value={"job_id": "job-1", "replaced": 1, "added": 0, "failed": []}
+    )
+    import tl.web_api as module
+
+    module.request = SimpleNamespace(
+        json=lambda default=None: _async_value({"job_id": "job-1"}),
+        username="admin",
+        method="POST",
+        headers={},
+        path="/history/rearchive",
+        _request=SimpleNamespace(_body=b"", _receive=None),
+    )
+
+    response = await api.rearchive_history()
+
+    assert response.status_code == 200
+    assert json.loads(response.body)["data"]["replaced"] == 1
+    api.service.rearchive_history.assert_awaited_once_with("job-1")
 
 
 @pytest.mark.asyncio

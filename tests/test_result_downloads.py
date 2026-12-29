@@ -68,6 +68,8 @@ async def downloads(tmp_path, monkeypatch):
     async def download(request):
         if request.path == "/slow.png":
             await asyncio.sleep(0.4)
+        if request.path == "/invalid.png":
+            return web.Response(body=b"not-an-image", content_type="text/plain")
         return web.Response(body=image.getvalue(), content_type="image/png")
 
     app = web.Application()
@@ -102,7 +104,7 @@ async def downloads(tmp_path, monkeypatch):
             observers=[TrackerProjection(tracker, studio.archive_images)],
         )
         try:
-            yield service, tracker, calls, timeouts
+            yield service, tracker, studio, calls, timeouts
         finally:
             await service.close()
             await tracker.close()
@@ -111,7 +113,7 @@ async def downloads(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_fill_uses_first_successful_candidate_for_each_url(downloads, tmp_path):
-    service, tracker, calls, timeouts = downloads
+    service, tracker, studio, calls, timeouts = downloads
     handle = await service.submit(
         GenerationRequest(
             prompt="fill",
@@ -139,7 +141,7 @@ async def test_fill_uses_first_successful_candidate_for_each_url(downloads, tmp_
 
 @pytest.mark.asyncio
 async def test_concurrent_signed_downloads_honor_studio_selection(downloads):
-    service, tracker, calls, timeouts = downloads
+    service, tracker, studio, calls, timeouts = downloads
 
     async def run(name):
         handle = await service.submit(
@@ -162,3 +164,76 @@ async def test_concurrent_signed_downloads_honor_studio_selection(downloads):
     assert len(tracker.get(fast.job_id)["images"]) == 1
     assert not tracker.get(slow.job_id)["source_urls"]
     assert dict(timeouts)["slow.png"] == pytest.approx(0.1, abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_rearchive_overwrites_existing_images_and_adds_missing_images(
+    downloads, tmp_path
+):
+    _service, tracker, studio, _calls, _timeouts = downloads
+    base_url = str(studio.config.provider_candidates_all[0].settings["api_base"])
+    base_url = base_url.rsplit("/a", 1)[0]
+    existing_name = "existing.png"
+    existing_path = tmp_path / "gallery" / existing_name
+    existing_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_path.write_bytes(b"old-image")
+
+    record = await tracker.begin(
+        source="plugin",
+        prompt="rearchive",
+        params={},
+        requester={},
+    )
+    await tracker.complete(
+        record["job_id"],
+        image_files=[existing_name],
+        text_content=None,
+        stats={},
+        source_urls=[f"{base_url}/a.png", f"{base_url}/public-b.png"],
+    )
+
+    result = await studio.rearchive_history(record["job_id"])
+
+    updated = tracker.get(record["job_id"])
+    assert result["replaced"] == 1
+    assert result["added"] == 1
+    assert result["failed"] == []
+    assert updated["images"][0] == existing_name
+    assert len(updated["images"]) == 2
+    assert existing_path.read_bytes() != b"old-image"
+    assert all((tmp_path / "gallery" / name).is_file() for name in updated["images"])
+
+
+@pytest.mark.asyncio
+async def test_rearchive_keeps_existing_image_when_redownload_fails(
+    downloads, tmp_path
+):
+    _service, tracker, studio, _calls, _timeouts = downloads
+    base_url = str(studio.config.provider_candidates_all[0].settings["api_base"])
+    base_url = base_url.rsplit("/a", 1)[0]
+    existing_name = "kept.png"
+    existing_path = tmp_path / "gallery" / existing_name
+    existing_path.parent.mkdir(parents=True, exist_ok=True)
+    existing_path.write_bytes(b"keep-me")
+
+    record = await tracker.begin(
+        source="plugin",
+        prompt="rearchive-failure",
+        params={},
+        requester={},
+    )
+    await tracker.complete(
+        record["job_id"],
+        image_files=[existing_name],
+        text_content=None,
+        stats={},
+        source_urls=[f"{base_url}/invalid.png"],
+    )
+
+    result = await studio.rearchive_history(record["job_id"])
+
+    assert result["replaced"] == 0
+    assert result["added"] == 0
+    assert len(result["failed"]) == 1
+    assert existing_path.read_bytes() == b"keep-me"
+    assert tracker.get(record["job_id"])["images"] == [existing_name]
