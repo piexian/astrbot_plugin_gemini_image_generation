@@ -9,6 +9,16 @@ DEFAULT_DOWNLOAD_ATTEMPT_TIMEOUT = 60.0
 DEFAULT_DOWNLOAD_TOTAL_TIMEOUT = 120.0
 
 
+def download_candidate(source: Any, candidate_id: str | None) -> Any | None:
+    """按实际出图条目查找下载配置，包含工作台可直选的非轮询候选。"""
+    if not candidate_id:
+        return None
+    candidates = getattr(source, "provider_candidates_all", None) or getattr(
+        source, "provider_candidates", ()
+    )
+    return next((item for item in candidates if item.id == candidate_id), None)
+
+
 def _positive_timeout(value: Any, default: float) -> float:
     try:
         timeout = float(value)

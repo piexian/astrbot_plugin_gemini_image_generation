@@ -48,7 +48,7 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 插件配置中添加：
 
 - 在 `provider_settings.provider_overrides` 中添加供应商模板（如 `google` / `openai_images` / `agnes_ai`），填入 `api_keys`、`model`、`api_base` 等字段；
-- 每条供应商配置都可以单独调整生成图 URL 的下载超时，默认单次 60 秒，每张图含重试共 120 秒；
+- 生成图下载和画廊远程归档按每张图的供应商配置超时，默认单次 60 秒，每张图含重试共 120 秒；
 - 同类型可添加多条模板，通过 `priority` 控制优先级；相同优先级按配置表顺序尝试；
 - 可选配置 `provider_settings.provider_polling`，按列表从上到下自动尝试生成；重复供应商会自动去重，未知供应商会记录错误并跳过；
 - 使用 `openai_images`、`openai_responses`、`doubao` 或 `dashscope` 且 `size_mode=custom` 时，配置界面只显示 `custom_size`，避免混用通用分辨率字段。

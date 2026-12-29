@@ -158,6 +158,7 @@ class TrackerProjection:
             stats=stats,
             archive_images_fn=self._archive_images_fn,
             candidate_id=result.candidate_id,
+            candidate_ids=result.archive_candidate_ids,
             completion_policy=completion_policy,
             requested_images=getattr(request, "image_count", None),
             generation_error=(

@@ -213,6 +213,7 @@ async def record_generation_success(
     stats: dict[str, Any],
     archive_images_fn: Any = None,
     candidate_id: Any = None,
+    candidate_ids: dict[str, str | None] | None = None,
     completion_policy: str | None = None,
     requested_images: int | None = None,
     generation_error: str | None = None,
@@ -236,11 +237,11 @@ async def record_generation_success(
         archive_attempted = bool(delivered) and archive_images_fn is not None
         if archive_attempted:
             try:
+                archive_options = {"candidate_id": candidate_id, "job_id": job_id}
+                if candidate_ids:
+                    archive_options["candidate_ids"] = candidate_ids
                 image_files = await archive_images_fn(
-                    image_urls,
-                    image_paths,
-                    candidate_id=candidate_id,
-                    job_id=job_id,
+                    image_urls, image_paths, **archive_options
                 )
             except Exception as archive_error:
                 # 图片仍按原始来源发送，归档失败只降级为部分成功。

@@ -37,7 +37,7 @@ from .core.errors import (
 )
 from .core.path_policy import check_remote_url
 from .core.remote_fetch import PROBE_BYTES
-from .download_settings import resolve_download_timeouts
+from .download_settings import download_candidate, resolve_download_timeouts
 from .file_uri import file_uri_to_path
 from .generation_tracker import (
     TERMINAL_STATUSES,
@@ -1010,6 +1010,7 @@ class WebStudioService:
         image_paths: list[str] | None,
         *,
         candidate_id: str | None = None,
+        candidate_ids: dict[str, str | None] | None = None,
         job_id: str | None = None,
     ) -> list[str]:
         sources = [
@@ -1017,7 +1018,7 @@ class WebStudioService:
         ]
         return await self.archive_sources(
             sources,
-            candidate_ids=dict.fromkeys(sources, candidate_id),
+            candidate_ids=dict.fromkeys(sources, candidate_id) | (candidate_ids or {}),
             job_id=job_id,
         )
 
@@ -1176,14 +1177,7 @@ class WebStudioService:
     async def _download_remote_image(
         self, url: str, *, candidate_id: str | None = None
     ) -> bytes:
-        candidate = next(
-            (
-                candidate
-                for candidate in self._all_candidates()
-                if candidate.id == candidate_id
-            ),
-            None,
-        )
+        candidate = download_candidate(self.config, candidate_id)
         settings = getattr(candidate, "settings", None) or {}
         attempt_timeout, total_timeout = resolve_download_timeouts(settings)
         proxy = (

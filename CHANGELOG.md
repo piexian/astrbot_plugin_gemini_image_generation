@@ -5,7 +5,7 @@
 
 ### Added
 
-- 供应商条目新增 `download_attempt_timeout` 和 `download_total_timeout`，下载生成图时默认单次超时 60 秒，每张图含重试共 120 秒。
+- 供应商条目新增 `download_attempt_timeout` 和 `download_total_timeout`。签名图下载和画廊远程归档均按每张图的实际供应商配置执行，默认单次 60 秒，每张图含重试共 120 秒。
 
 ## [4.3.0] - 2026-12-17
 
