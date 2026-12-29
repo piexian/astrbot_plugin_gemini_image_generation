@@ -424,6 +424,7 @@ class OpenAICompatProvider:
                                 cleaned_candidate,
                                 session,
                                 use_cache=False,
+                                request_config=request_config,
                                 proxy=download_proxy,
                             )
                             if image_url:
@@ -439,6 +440,7 @@ class OpenAICompatProvider:
                     image_url, image_path = await client._download_image(
                         cleaned_candidate,
                         session,
+                        request_config=request_config,
                         use_cache=False,
                         proxy=download_proxy,
                     )
@@ -493,6 +495,7 @@ class OpenAICompatProvider:
                             cleaned_url,
                             session,
                             use_cache=False,
+                            request_config=request_config,
                             proxy=download_proxy,
                         )
                         if image_path and image_path not in image_paths:
@@ -537,6 +540,7 @@ class OpenAICompatProvider:
                             cleaned_url,
                             session,
                             use_cache=False,
+                            request_config=request_config,
                             proxy=download_proxy,
                         )
                         if image_path and image_path not in image_paths:
@@ -584,6 +588,7 @@ class OpenAICompatProvider:
                         image_item["url"],
                         session,
                         use_cache=False,
+                        request_config=request_config,
                         proxy=download_proxy,
                     )
                     if image_url:

@@ -15,7 +15,7 @@
 - **LLM 工具集成**：AI 在对话中自动调用生图，支持单图、批量、查询记录与共享图片，任务完成自动通知。详见 [LLM 工具集成](docs/usage.md#llm-工具集成)。
 - **插件接入接口**：其他 AstrBot 插件通过 `context.service.require()` 获取 `image-generation` 服务，可提交参考图、查询任务、等待结果或登记完成回调。详见 [接入指南](docs/plugin-api.md)。
 - **限流与额度**：群白名单／黑名单、生成额度与限流，生成图按容量自动清理。详见 [限流控制](docs/usage.md#限流控制)。
-- **内置 WebUI 创作台**：Dashboard 里的可视化创作台，生图、参考图库、历史画廊与供应商配置。详见 [WebUI 创作台](docs/usage.md#webui-创作台)。
+- **内置 WebUI 创作台**：支持生图、参考图库、历史画廊与供应商配置。保留了公网源链接的生成图可以[再次归档](docs/usage.md#历史画廊)。详见 [WebUI 创作台](docs/usage.md#webui-创作台)。
 - **提示词模板与广场**：快速模式提示词是可编辑模板，支持模板包导入导出；广场可管理模板并检索、导入、分享在线模板。详见 [模板库](docs/templates.md) 与 [提示词广场](docs/usage.md#提示词广场)。
 
 ## 快速安装
@@ -48,6 +48,7 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 插件配置中添加：
 
 - 在 `provider_settings.provider_overrides` 中添加供应商模板（如 `google` / `openai_images` / `agnes_ai`），填入 `api_keys`、`model`、`api_base` 等字段；
+- 生成图下载和画廊远程归档按每张图的供应商配置超时，默认单次 60 秒，每张图含重试共 120 秒；
 - 同类型可添加多条模板，通过 `priority` 控制优先级；相同优先级按配置表顺序尝试；
 - 可选配置 `provider_settings.provider_polling`，按列表从上到下自动尝试生成；重复供应商会自动去重，未知供应商会记录错误并跳过；
 - 使用 `openai_images`、`openai_responses`、`doubao` 或 `dashscope` 且 `size_mode=custom` 时，配置界面只显示 `custom_size`，避免混用通用分辨率字段。

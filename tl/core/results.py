@@ -31,6 +31,10 @@ class GenerationResult:
     attempt_count: int = 1
     partial: bool = False
     stats: Mapping[str, Any] = field(default_factory=dict)
+    # 仅用于本次画廊归档，原始地址映射不进入任务存储或公开结果。
+    archive_candidate_ids: dict[str, str | None] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "artifacts", tuple(self.artifacts))

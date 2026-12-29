@@ -16,6 +16,7 @@ from tl.api.registry import get_api_provider
 from tl.api_types import APIError, ApiRequestConfig
 from tl.core.legacy_adapter import LegacyClientAdapter
 from tl.core.requests import GenerationRequest, ProviderAttempt
+from tl.download_settings import resolve_download_timeouts
 from tl.provider_metadata import get_provider_spec, iter_provider_specs
 
 _PROVIDER_TYPES = tuple(spec.api_type for spec in iter_provider_specs())
@@ -41,6 +42,15 @@ def _schema_templates() -> dict:
     path = Path(__file__).resolve().parents[1] / "_conf_schema.json"
     schema = json.loads(path.read_text(encoding="utf-8"))
     return schema["provider_settings"]["items"]["provider_overrides"]["templates"]
+
+
+def test_provider_templates_match_runtime_download_defaults() -> None:
+    defaults = resolve_download_timeouts({})
+    assert defaults == (60, 120)
+    for name, template in _schema_templates().items():
+        fields = template["items"]
+        assert fields["download_attempt_timeout"]["default"] == defaults[0], name
+        assert fields["download_total_timeout"]["default"] == defaults[1], name
 
 
 def _minimal_config(api_type: str) -> ApiRequestConfig:

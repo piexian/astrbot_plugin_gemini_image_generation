@@ -14,6 +14,9 @@ interface GalleryItem {
   callback_status?: string;
   created_at?: string;
   reference_names?: unknown[];
+  source_urls?: unknown[];
+  batch_parent?: boolean;
+  status?: string;
   duration_ms?: number;
 }
 
@@ -140,6 +143,13 @@ function safeImages(item: GalleryItem): string[] {
   return Array.isArray(item.images)
     ? item.images.filter(
         (name): name is string => typeof name === "string" && props.safeDom.isSafeImageName(name),
+      )
+    : [];
+}
+function sourceUrls(item: GalleryItem): string[] {
+  return Array.isArray(item.source_urls)
+    ? item.source_urls.filter(
+        (url): url is string => typeof url === "string" && /^https?:\/\//i.test(url),
       )
     : [];
 }
@@ -294,6 +304,27 @@ async function copyPrompt(item: GalleryItem) {
   await props.clipboard.copy(item.prompt || "", props.t("提示词已复制到剪贴板"));
 }
 
+async function rearchive(item: GalleryItem) {
+  try {
+    const result = (await props.bridge.post("webui/history/rearchive", {
+      job_id: item.job_id,
+    })) as { replaced?: number; added?: number; failed?: unknown[] } | null;
+    const replaced = Number(result?.replaced || 0);
+    const added = Number(result?.added || 0);
+    const failed = Array.isArray(result?.failed) ? result.failed.length : 0;
+    if (replaced + added > 0) {
+      props.toast.success(
+        props.t("重新归档完成：覆盖 {v0} 张，新增 {v1} 张", { v0: replaced, v1: added }),
+      );
+    }
+    if (failed > 0) {
+      props.toast.warning(props.t("部分图片重新归档失败：{v0} 张", { v0: failed }));
+    }
+    await fetchGallery();
+  } catch (err) {
+    props.errorFeedback.show(err, props.t("重新归档失败"));
+  }
+}
 async function saveAsReference(item: GalleryItem) {
   const name = safeImages(item)[0];
   if (!name) return;
@@ -601,6 +632,17 @@ defineExpose({ fetchGallery });
             @click.stop="download(item, safeImages(item)[0]!)"
           >
             <span class="btn-icon" aria-hidden="true" v-html="icons.download"></span>
+          </button>
+          <button
+            v-if="!item.batch_parent && item.source !== 'keyword' && sourceUrls(item).length"
+            type="button"
+            class="comic-btn comic-btn--outline"
+            :title="t('再次归档')"
+            :aria-label="t('再次归档')"
+            :disabled="item.status === 'running' || item.status === 'queued'"
+            @click.stop="rearchive(item)"
+          >
+            {{ t("再次归档") }}
           </button>
           <button
             type="button"

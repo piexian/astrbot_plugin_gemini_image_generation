@@ -36,7 +36,9 @@ class _FakeClient:
     def _request_http_proxy(self, request_config) -> None:  # noqa: ANN001
         return None
 
-    async def _download_image(self, url, session, use_cache=False, proxy=None):  # noqa: ANN001
+    async def _download_image(
+        self, url, session, use_cache=False, proxy=None, request_config=None
+    ):  # noqa: ANN001
         self.downloaded.append(url)
         if self.download_error:
             raise RuntimeError("boom")

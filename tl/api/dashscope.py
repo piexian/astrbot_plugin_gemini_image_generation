@@ -568,6 +568,7 @@ class DashScopeProvider:
                     remote_url,
                     session,
                     use_cache=False,
+                    request_config=request_config,
                     proxy=client._request_http_proxy(request_config),
                 )
             except Exception as e:

@@ -25,6 +25,7 @@ import numpy as np
 from astrbot.api import logger
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from .api.reference_pipeline import select_persistent_source_urls
 from .core.errors import (
     CoreError,
     QueueFullError,
@@ -37,6 +38,7 @@ from .core.errors import (
 )
 from .core.path_policy import check_remote_url
 from .core.remote_fetch import PROBE_BYTES
+from .download_settings import download_candidate, resolve_download_timeouts
 from .file_uri import file_uri_to_path
 from .generation_tracker import (
     TERMINAL_STATUSES,
@@ -62,8 +64,6 @@ from .v2_bridge import build_request as v2_build_request
 _SAFE_FILE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 _REMOTE_IMAGE_MAX_BYTES = 20 * 1024 * 1024
 _REMOTE_IMAGE_MAX_ATTEMPTS = 3
-_REMOTE_IMAGE_ATTEMPT_TIMEOUT_SECONDS = 30.0
-_REMOTE_IMAGE_TOTAL_TIMEOUT_SECONDS = 45.0
 _REMOTE_IMAGE_RETRY_BACKOFF_SECONDS = (0.25, 0.5)
 _REMOTE_IMAGE_RETRY_STATUSES = frozenset({404, 408, 425, 429, 500, 502, 503, 504})
 _UPLOAD_QUOTA_BYTES = 200 * 1024 * 1024
@@ -630,23 +630,24 @@ class WebStudioService:
         if payload.get("gallery_name") and payload.get("upload_name"):
             raise StudioServiceError("gallery_name 与 upload_name 只能提供一个")
         if payload.get("gallery_name"):
-            gallery_name = str(payload["gallery_name"])
-            if gallery_name in self.tracker.protected_reference_names():
-                raise StudioServiceError(
-                    "图片正被运行中的任务用作参考图，请稍后再存", status_code=409
+            async with self._gallery_lock:
+                gallery_name = str(payload["gallery_name"])
+                if gallery_name in self.tracker.protected_reference_names():
+                    raise StudioServiceError(
+                        "图片正被运行中的任务用作参考图，请稍后再存", status_code=409
+                    )
+                with self.tracker.gallery_lock:
+                    path = self.gallery_file(gallery_name)
+                entry = await library.add_file(
+                    path,
+                    label=payload.get("label"),
+                    description=payload.get("description") or "",
+                    keywords=payload.get("keywords"),
+                    source="gallery",
+                    origin=gallery_name,
                 )
-            with self.tracker.gallery_lock:
-                path = self.gallery_file(gallery_name)
-            entry = await library.add_file(
-                path,
-                label=payload.get("label"),
-                description=payload.get("description") or "",
-                keywords=payload.get("keywords"),
-                source="gallery",
-                origin=gallery_name,
-            )
-            await self._finish_reference_promotion(entry, gallery_name)
-            return entry
+                await self._finish_reference_promotion(entry, gallery_name)
+                return entry
         with self._upload_file_lock:
             root = self.upload_dir.resolve()
             candidate = (self.upload_dir / str(payload["upload_name"])).resolve()
@@ -1011,6 +1012,7 @@ class WebStudioService:
         image_paths: list[str] | None,
         *,
         candidate_id: str | None = None,
+        candidate_ids: dict[str, str | None] | None = None,
         job_id: str | None = None,
     ) -> list[str]:
         sources = [
@@ -1018,7 +1020,7 @@ class WebStudioService:
         ]
         return await self.archive_sources(
             sources,
-            candidate_ids=dict.fromkeys(sources, candidate_id),
+            candidate_ids=dict.fromkeys(sources, candidate_id) | (candidate_ids or {}),
             job_id=job_id,
         )
 
@@ -1138,15 +1140,21 @@ class WebStudioService:
     ) -> list[str]:
         self.gallery_dir.mkdir(parents=True, exist_ok=True)
         archived: list[str] = []
+        # 下载失败也要记住出图候选，重试时不能借用另一轮的代理或超时。
+        source_images = {
+            url: {"url": url, "image": None, "candidate_id": candidate_ids.get(url)}
+            for url in select_persistent_source_urls(sources)
+        }
         seen: set[str] = set()
         for source in sources:
             if source in seen:
                 continue
             seen.add(source)
+            candidate_id = candidate_ids.get(source)
             try:
                 if source.startswith(("http://", "https://")):
                     data = await self._download_remote_image(
-                        source, candidate_id=candidate_ids.get(source)
+                        source, candidate_id=candidate_id
                     )
                 else:
                     path = file_uri_to_path(source) or Path(source)
@@ -1159,33 +1167,166 @@ class WebStudioService:
                     self._write_atomic, self.gallery_dir / name, data
                 )
                 archived.append(name)
+                if source in source_images:
+                    source_images[source]["image"] = name
             except Exception as exc:
                 logger.warning(
                     f"[WebUI] gallery 归档失败: {type(exc).__name__}: {exc or '无详细信息'}"
                 )
-        if not await self._enforce_gallery_quota_locked(set(archived)):
+        has_space = await self._enforce_gallery_quota_locked(set(archived))
+        if not has_space:
             await asyncio.to_thread(self.tracker._delete_gallery_files, set(archived))
-            raise StudioServiceError("画廊空间不足以保存本次结果", status_code=507)
+            archived.clear()
+            for entry in source_images.values():
+                entry["image"] = None
         # 归档与 complete 之间仍可能让出执行权，先让运行中记录持有文件。
         if job_id:
-            await self.tracker.update(job_id, images=archived)
+            await self.tracker.update(
+                job_id,
+                images=archived,
+                source_images=list(source_images.values()),
+            )
+        if not has_space:
+            raise StudioServiceError("画廊空间不足以保存本次结果", status_code=507)
         logger.info(
             f"[WebUI] gallery 归档完成: 张数={len(archived)}, 文件名列表={archived}"
         )
         return archived
 
+    async def rearchive_history(self, job_id: str) -> dict[str, Any]:
+        """重新下载历史公网图，只有确认来源的画廊文件才允许覆盖。"""
+        record = self.tracker.get(job_id)
+        if record is None:
+            raise StudioServiceError("生成记录不存在", status_code=404)
+        if record.get("status") not in TERMINAL_STATUSES:
+            raise StudioServiceError(
+                "任务仍在运行，完成后才能重新归档", status_code=409
+            )
+        if record.get("batch_parent"):
+            raise StudioServiceError(
+                "批量父任务不持有图片，请在子任务上重新归档", status_code=409
+            )
+        if record.get("source") == "keyword":
+            raise StudioServiceError("关键词绑定素材由参考图库管理", status_code=409)
+
+        sources = self.tracker.clean_source_urls(record.get("source_urls"))
+        if not sources:
+            raise StudioServiceError("该记录没有可重新归档的公网图片地址")
+        entries = {item["url"]: item for item in record.get("source_images", [])}
+        default_id = (record.get("stats") or {}).get("candidate_id") or (
+            record.get("params") or {}
+        ).get("candidate_id")
+        replaced = added = 0
+        failed = []
+        for index, source in enumerate(dict.fromkeys(sources)):
+            entry = entries.get(source, {})
+            candidate_id = entry.get("candidate_id") or default_id
+            try:
+                self._check_archive_target(entry.get("image"))
+                data = await self._download_remote_image(
+                    source, candidate_id=candidate_id
+                )
+                extension = await asyncio.to_thread(self._validate_image_bytes, data)
+                async with self._gallery_lock:
+                    overwritten = await self._store_rearchive(
+                        job_id, source, candidate_id, data, extension
+                    )
+                if overwritten:
+                    replaced += 1
+                else:
+                    added += 1
+            except Exception as exc:
+                message = f"{type(exc).__name__}: {redact_text(str(exc))}"[:300]
+                failed.append({"index": index, "error": message})
+                logger.warning(
+                    "[WebUI] 重新归档失败: job_id=%s, index=%d, error=%s",
+                    job_id,
+                    index,
+                    message,
+                )
+        return {
+            "job_id": job_id,
+            "replaced": replaced,
+            "added": added,
+            "failed": failed,
+        }
+
+    def _check_archive_target(self, name: str | None) -> None:
+        if not name:
+            return
+        library = self.reference_library
+        if library and (self.library_reference_path(name) or library.owns_file(name)):
+            raise StudioServiceError("图片已存入参考图库，未覆盖原句柄")
+        if name in self.tracker.protected_reference_names():
+            raise StudioServiceError("图片正在用作参考图，请稍后再试")
+
+    async def _store_rearchive(
+        self,
+        job_id: str,
+        source: str,
+        candidate_id: str | None,
+        data: bytes,
+        extension: str,
+    ) -> bool:
+        """先暂存并检查画廊容量，再按最新的来源映射替换或补入文件。"""
+        self.gallery_dir.mkdir(parents=True, exist_ok=True)
+        staged = self.gallery_dir / self._gallery_name(extension)
+        try:
+            write = asyncio.create_task(
+                asyncio.to_thread(self._write_atomic, staged, data)
+            )
+            try:
+                await asyncio.shield(write)
+            except asyncio.CancelledError:
+                # 等写盘线程退出后再删除暂存文件，避免取消后留下孤儿文件。
+                await write
+                raise
+            async with self.tracker.edit_archive(job_id) as record:
+                images = record["images"]
+                entries = record["source_images"]
+                entry = next((item for item in entries if item["url"] == source), None)
+                old_name = entry["image"] if entry else None
+                if old_name not in images:
+                    old_name = None
+                self._check_archive_target(old_name)
+                path = self.tracker.gallery_image_path(old_name) if old_name else None
+                if path and path.name != old_name:
+                    raise StudioServiceError("画廊文件指向其他图片，已跳过")
+                if (
+                    path
+                    and path.suffix.lower().replace(".jpeg", ".jpg") != staged.suffix
+                ):
+                    path = None
+
+                # 覆盖时只计算新旧文件的大小差，容量不足不能淘汰同一记录的旧图。
+                if not await self._enforce_gallery_quota_locked(
+                    {*images, staged.name}, replacing=path
+                ):
+                    raise StudioServiceError("画廊空间不足", status_code=507)
+                if path:
+                    os.replace(staged, path)
+                    return True
+
+                if old_name:
+                    images[images.index(old_name)] = staged.name
+                else:
+                    images.append(staged.name)
+                if entry is None:
+                    entry = {"url": source}
+                    entries.append(entry)
+                entry.update(image=staged.name, candidate_id=candidate_id)
+            return False
+        finally:
+            # 历史保存失败或任务中途取消时，清理尚未被记录接管的暂存文件。
+            if staged.name not in (self.tracker.get(job_id) or {}).get("images", []):
+                staged.unlink(missing_ok=True)
+
     async def _download_remote_image(
         self, url: str, *, candidate_id: str | None = None
     ) -> bytes:
-        candidate = next(
-            (
-                candidate
-                for candidate in self._all_candidates()
-                if candidate.id == candidate_id
-            ),
-            None,
-        )
+        candidate = download_candidate(self.config, candidate_id)
         settings = getattr(candidate, "settings", None) or {}
+        attempt_timeout, total_timeout = resolve_download_timeouts(settings)
         proxy = (
             getattr(candidate, "proxy", None)
             or settings.get("proxy")
@@ -1204,7 +1345,7 @@ class WebStudioService:
             connector = aiohttp.TCPConnector()
 
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + _REMOTE_IMAGE_TOTAL_TIMEOUT_SECONDS
+        deadline = loop.time() + total_timeout
         last_url = url
         last_status: int | None = None
         last_error_type = "unknown"
@@ -1212,9 +1353,7 @@ class WebStudioService:
         try:
             async with asyncio.timeout_at(deadline):
                 async with aiohttp.ClientSession(
-                    timeout=aiohttp.ClientTimeout(
-                        total=_REMOTE_IMAGE_ATTEMPT_TIMEOUT_SECONDS
-                    ),
+                    timeout=aiohttp.ClientTimeout(total=attempt_timeout),
                     connector=connector,
                 ) as session:
                     for attempt in range(1, _REMOTE_IMAGE_MAX_ATTEMPTS + 1):
@@ -1224,7 +1363,7 @@ class WebStudioService:
                             break
                         attempt_deadline = min(
                             deadline,
-                            loop.time() + _REMOTE_IMAGE_ATTEMPT_TIMEOUT_SECONDS,
+                            loop.time() + attempt_timeout,
                         )
                         data = bytearray()
                         current = url
@@ -1324,7 +1463,7 @@ class WebStudioService:
         except asyncio.TimeoutError:
             raise StudioServiceError(
                 f"远程图片下载失败: {redact_url(last_url)} "
-                f"（总超时 {_REMOTE_IMAGE_TOTAL_TIMEOUT_SECONDS:g} 秒）"
+                f"（总超时 {total_timeout:g} 秒）"
             ) from None
 
         if last_status is not None:
@@ -1420,14 +1559,19 @@ class WebStudioService:
     @staticmethod
     def _write_atomic(path: Path, data: bytes) -> None:
         temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        temp.write_bytes(data)
-        os.replace(temp, path)
+        try:
+            temp.write_bytes(data)
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
 
     async def enforce_gallery_quota(self) -> None:
         async with self._gallery_lock:
             await self._enforce_gallery_quota_locked(set())
 
-    async def _enforce_gallery_quota_locked(self, protected: set[str]) -> bool:
+    async def _enforce_gallery_quota_locked(
+        self, protected: set[str], *, replacing: Path | None = None
+    ) -> bool:
         try:
             maximum_mb = float(getattr(self.config, "webui_gallery_max_size_mb", 512))
         except (TypeError, ValueError):
@@ -1435,6 +1579,8 @@ class WebStudioService:
         if maximum_mb <= 0 or not self.gallery_dir.is_dir():
             return True
         maximum = int(maximum_mb * 1024 * 1024)
+        if replacing is not None:
+            maximum += replacing.stat().st_size
         records = self.tracker.records_snapshot()
         return await asyncio.to_thread(
             self._enforce_gallery_quota_sync, maximum, records, protected

@@ -695,6 +695,7 @@ class DoubaoProvider:
                             url,
                             session,
                             use_cache=False,
+                            request_config=request_config,
                             proxy=client._request_http_proxy(request_config),
                         )
                         if image_path:

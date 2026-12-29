@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -15,6 +16,7 @@ from urllib.parse import parse_qsl, urlsplit
 from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
+from ..download_settings import download_candidate
 from ..generation_scheduler import emit_generation_count
 from .errors import (
     AUTH_QUERY_KEYS,
@@ -233,7 +235,7 @@ class LegacyClientAdapter:
         urls: list[str] = []
         paths: list[str] = []
         texts: list[str] = []
-        collected: set[str] = set()
+        collected: dict[str, str | None] = {}
         config: Any = None
         fill_error: str | None = None
         while len(collected) < target:
@@ -281,9 +283,10 @@ class LegacyClientAdapter:
                 fill_error = "供应商未返回新的图片"
                 break
             url_items = {str(item) for item in round_urls or ()}
+            round_id = round_config.successful_candidate_id or self._candidate_id
             for item in fresh:
                 (urls if item in url_items else paths).append(item)
-                collected.add(item)
+                collected[item] = round_id
             if round_text:
                 texts.append(str(round_text))
             config = round_config
@@ -306,7 +309,8 @@ class LegacyClientAdapter:
                 target,
                 fill_error,
             )
-        return (urls, paths, "\n".join(texts) or None, None), config, fill_error
+        response = (urls, paths, "\n".join(texts) or None, None)
+        return response, config, fill_error, collected
 
     def _progress_stats(self, config: Any) -> dict[str, Any]:
         return {
@@ -352,7 +356,7 @@ class LegacyClientAdapter:
         )
 
     async def _download_authenticated_url(
-        self, value: str, *, config: Any
+        self, value: str, *, config: ApiRequestConfig, candidate_id: str | None
     ) -> str | None:
         client = self._resolve_client()
         session_getter = getattr(client, "_get_session", None)
@@ -360,6 +364,17 @@ class LegacyClientAdapter:
         if not callable(session_getter) or not callable(downloader):
             raise RuntimeError("legacy client 不支持图片下载")
 
+        # 真实路由只把成功候选的标识回写到原始请求，下载时恢复该条目的网络配置。
+        candidate = download_candidate(client, candidate_id)
+        if candidate is not None:
+            config = replace(
+                config,
+                candidate_id=candidate_id,
+                provider_settings=candidate.settings,
+                proxy=getattr(candidate, "proxy", None)
+                or candidate.settings.get("proxy")
+                or config.proxy,
+            )
         request_proxy = getattr(config, "proxy", None) or self._proxy
         session = await session_getter(request_proxy)
         proxy_getter = getattr(client, "_request_http_proxy", None)
@@ -370,6 +385,7 @@ class LegacyClientAdapter:
             value,
             session,
             use_cache=False,
+            request_config=config,
             proxy=download_proxy,
         )
         local_path = (
@@ -382,13 +398,19 @@ class LegacyClientAdapter:
         return str(local_path)
 
     async def _materialize_artifacts(
-        self, urls: Any, paths: Any, *, config: Any
+        self,
+        urls: Any,
+        paths: Any,
+        *,
+        config: ApiRequestConfig,
+        candidate_ids: dict[str, str | None],
     ) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
         materialized_urls: list[Any] = []
         materialized_paths: list[Any] = []
         seen_urls: set[Any] = set()
         seen_paths: set[Any] = set()
         seen_auth_urls: set[str] = set()
+        default_id = config.successful_candidate_id or self._candidate_id
         for values, source in ((urls or (), "url"), (paths or (), "path")):
             for value in values:
                 if isinstance(value, str) and _auth_like_url(value):
@@ -397,7 +419,9 @@ class LegacyClientAdapter:
                     seen_auth_urls.add(value)
                     try:
                         local_path = await self._download_authenticated_url(
-                            value, config=config
+                            value,
+                            config=config,
+                            candidate_id=candidate_ids.get(value, default_id),
                         )
                     except Exception as error:
                         logger.warning(
@@ -432,14 +456,17 @@ class LegacyClientAdapter:
         request: GenerationRequest,
         attempt: ProviderAttempt,
     ) -> GenerationResult:
-        # 补足张数的响应多带一项：提前停止补足的原因（满额时为 None）。
+        # 补图额外返回提前结束的原因与每张图首次生成时的候选标识。
         legacy_tuple, config, *extra = response
         fill_error = extra[0] if extra else None
+        candidate_ids = extra[1] if len(extra) > 1 else {}
         # 第 4 项是思维签名（如 Gemini thoughtSignature），不是错误；
         # 忽略不持久化，避免成功结果被误判失败。
         urls, paths, text, _thought_signature = legacy_tuple
 
-        urls, paths = await self._materialize_artifacts(urls, paths, config=config)
+        urls, paths = await self._materialize_artifacts(
+            urls, paths, config=config, candidate_ids=candidate_ids
+        )
         if (request.metadata or {}).get("require_images") and not any(
             (*(urls or ()), *(paths or ()))
         ):
@@ -484,6 +511,11 @@ class LegacyClientAdapter:
             provider=provider,
             model=model,
             candidate_id=candidate_id,
+            archive_candidate_ids={
+                item: candidate_ids[item]
+                for item in artifacts
+                if item in candidate_ids and item.startswith(("http://", "https://"))
+            },
             attempt_count=attempt.number,
             partial=bool(fill_error),
             stats=stats,

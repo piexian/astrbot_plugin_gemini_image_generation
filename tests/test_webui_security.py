@@ -180,9 +180,11 @@ async def test_source_urls_are_redacted_on_write_and_api_reads(tmp_path, monkeyp
         stats={},
         status="partial_success",
         source_urls=[raw],
+        source_images=[{"url": raw, "image": None, "candidate_id": "test"}],
     )
     safe = "https://example.com/image.png?id=image-42"
     assert tracker.get(record["job_id"])["source_urls"] == [safe]
+    assert tracker.get(record["job_id"])["source_images"][0]["url"] == safe
 
     # 模拟旧版本磁盘记录：读取响应脱敏，但不回写原记录。
     tracker._jobs[record["job_id"]]["source_urls"] = [raw]
@@ -201,6 +203,7 @@ async def test_source_urls_are_redacted_on_write_and_api_reads(tmp_path, monkeyp
         for response in (jobs, history, detail):
             body = response.body.decode()
             assert safe in body
+            assert "source_images" not in body
             assert "token=secret" not in body
             assert "user:pass" not in body
         assert tracker.get(record["job_id"])["source_urls"] == [raw]

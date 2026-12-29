@@ -144,6 +144,13 @@ class ReferenceLibrary:
         entry = self._entries.get(str(entry_id or ""))
         return dict(entry) if entry is not None else None
 
+    def owns_file(self, file_name: str) -> bool:
+        """晋升未完成或库文件暂时缺失时，仍以条目记录判断图片归属。"""
+        return any(
+            file_name in (entry.get("file"), entry.get("origin"))
+            for entry in self._entries.values()
+        )
+
     def file_path(self, file_name: str) -> Path:
         """返回库内文件的绝对路径；越界或缺失时报错。"""
         if not isinstance(file_name, str) or not _SHA256_FILE.fullmatch(file_name):

@@ -48,6 +48,9 @@ const bridge = {
   post: vi.fn(async (route: string, body?: unknown) => {
     calls.push({ method: "post", route, body });
     const ids = ((body as Record<string, unknown>)?.job_ids ?? []) as string[];
+    if (route === "webui/history/rearchive") {
+      return { replaced: 1, added: 0, failed: [] };
+    }
     return { deleted: ids, failed: [] };
   }),
   download: vi.fn(async () => {}),
@@ -169,6 +172,47 @@ describe("GalleryView", () => {
     const reference = card.querySelector('[aria-label="设为工作台参考图"]') as HTMLButtonElement;
     reference.click();
     expect(onSetReference).toHaveBeenCalledWith("img-a.png");
+    wrapper.unmount();
+  });
+
+  it("批量父任务不显示再次归档入口", async () => {
+    historyPayload = {
+      items: [
+        item("parent", { batch_parent: true, source_urls: ["https://example.test/child.png"] }),
+      ],
+      page: 1,
+      size: 20,
+      total: 1,
+    };
+    const wrapper = mountView();
+    await (wrapper.vm as unknown as { fetchGallery: () => Promise<void> }).fetchGallery();
+    await flushPromises();
+
+    expect(document.querySelector('[aria-label="再次归档"]')).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("有公网源链接时可以再次归档", async () => {
+    historyPayload = {
+      items: [item("public", { source_urls: ["https://example.test/image.png"] })],
+      page: 1,
+      size: 20,
+      total: 1,
+    };
+    bridge.post.mockResolvedValueOnce({ replaced: 1, added: 0, failed: [] });
+    const wrapper = mountView();
+    await (wrapper.vm as unknown as { fetchGallery: () => Promise<void> }).fetchGallery();
+    await flushPromises();
+
+    const button = document.querySelector('[aria-label="再次归档"]') as HTMLButtonElement;
+    expect(button).toBeTruthy();
+    button.click();
+    await flushPromises();
+
+    expect(bridge.post).toHaveBeenCalledWith("webui/history/rearchive", {
+      job_id: "public",
+    });
+    expect(toast.success).toHaveBeenCalledWith("重新归档完成：覆盖 1 张，新增 0 张");
     wrapper.unmount();
   });
 });

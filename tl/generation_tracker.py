@@ -11,8 +11,8 @@ import os
 import re
 import threading
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -21,7 +21,7 @@ from typing import Any
 
 from astrbot.api import logger
 
-from .api.reference_pipeline import select_persistent_source_urls
+from .api.reference_pipeline import SOURCE_URL_MAX_ITEMS, select_persistent_source_urls
 from .core.errors import redact_artifact_reference, redact_text, redact_url
 from .studio_parameters import clean_history_settings
 
@@ -213,6 +213,7 @@ async def record_generation_success(
     stats: dict[str, Any],
     archive_images_fn: Any = None,
     candidate_id: Any = None,
+    candidate_ids: dict[str, str | None] | None = None,
     completion_policy: str | None = None,
     requested_images: int | None = None,
     generation_error: str | None = None,
@@ -236,11 +237,11 @@ async def record_generation_success(
         archive_attempted = bool(delivered) and archive_images_fn is not None
         if archive_attempted:
             try:
+                archive_options = {"candidate_id": candidate_id, "job_id": job_id}
+                if candidate_ids:
+                    archive_options["candidate_ids"] = candidate_ids
                 image_files = await archive_images_fn(
-                    image_urls,
-                    image_paths,
-                    candidate_id=candidate_id,
-                    job_id=job_id,
+                    image_urls, image_paths, **archive_options
                 )
             except Exception as archive_error:
                 # 图片仍按原始来源发送，归档失败只降级为部分成功。
@@ -265,7 +266,7 @@ async def record_generation_success(
                     error=generation_error or "生成结果归档失败",
                 )
                 if source_urls:
-                    await tracker.update(job_id, source_urls=source_urls)
+                    await tracker.update(job_id, source_urls=source_urls, stats=stats)
                 return
             status = "succeeded" if len(image_files) >= target else "partial_success"
             image_files = image_files[:target]
@@ -375,7 +376,15 @@ class GenerationTracker:
                 record["shared"] = record.get("shared") is True
                 if not record["shared"] or not isinstance(record.get("shared_at"), str):
                     record["shared_at"] = None
+                record["source_images"] = self._clean_source_images(
+                    record.get("source_images")
+                )
                 records[job_id] = record
+        # 老版本只保存子任务的 parent_job_id，分页前先补齐父记录标记。
+        for record in records.values():
+            parent = records.get(str(record.get("parent_job_id") or ""))
+            if parent is not None:
+                parent["batch_parent"] = True
         return records
 
     def _backup_corrupt_history(self) -> None:
@@ -562,7 +571,7 @@ class GenerationTracker:
             retry_count = max(int(source.get("retry_count") or 0), 0)
         except (TypeError, ValueError):
             retry_count = 0
-        return {
+        cleaned = {
             "provider": _bounded_text(
                 source.get("provider") or source.get("successful_provider"), 128
             ),
@@ -574,9 +583,15 @@ class GenerationTracker:
             ),
             "retry_count": retry_count,
         }
+        candidate_id = _bounded_text(
+            source.get("successful_candidate_id") or source.get("candidate_id"), 128
+        )
+        if candidate_id:
+            cleaned["candidate_id"] = candidate_id
+        return cleaned
 
     @staticmethod
-    def _clean_source_urls(value: Any) -> list[str]:
+    def clean_source_urls(value: Any) -> list[str]:
         """只保留可能长期有效的 http(s) 源链接，委托共享管道过滤。"""
         cleaned: list[str] = []
         for item in select_persistent_source_urls(value):
@@ -591,6 +606,35 @@ class GenerationTracker:
                 cleaned.append(redact_url(item))
         return cleaned
 
+    @classmethod
+    def _clean_source_images(cls, value: Any) -> list[dict[str, str | None]]:
+        cleaned: list[dict[str, str | None]] = []
+        seen: set[str] = set()
+        for item in value if isinstance(value, list) else ():
+            if not isinstance(item, dict):
+                continue
+            urls = cls.clean_source_urls([item.get("url")])
+            image = item.get("image")
+            if not urls:
+                continue
+            if image is not None and not cls._clean_images([image]):
+                continue
+            url = urls[0]
+            if url in seen:
+                continue
+            seen.add(url)
+            cleaned.append(
+                {
+                    "url": url,
+                    "image": image,
+                    "candidate_id": _bounded_text(item.get("candidate_id"), 128)
+                    or None,
+                }
+            )
+            if len(cleaned) >= SOURCE_URL_MAX_ITEMS:
+                break
+        return cleaned
+
     async def begin(
         self,
         *,
@@ -603,6 +647,7 @@ class GenerationTracker:
         requested_images: int = 1,
         caller: dict[str, str] | None = None,
         reference_names: list[str] | None = None,
+        batch_parent: bool = False,
         job_id: str | None = None,
     ) -> dict[str, Any]:
         if self._closed:
@@ -646,6 +691,8 @@ class GenerationTracker:
                 "generated_images": 0,
                 "images": [],
                 "source_urls": [],
+                "batch_parent": bool(batch_parent),
+                "source_images": [],
                 "text_content": "",
                 "error": None,
                 "stats": self._clean_stats({}),
@@ -665,6 +712,9 @@ class GenerationTracker:
                 if names:
                     self._reference_leases[job_id] = names
                 self._jobs[job_id] = record
+                parent = self._jobs.get(record["parent_job_id"])
+                if parent is not None:
+                    parent["batch_parent"] = True
             self._prune_locked()
             await self._save()
             self._broadcast(record)
@@ -723,6 +773,7 @@ class GenerationTracker:
                 "text_content",
                 "error",
                 "stats",
+                "source_images",
                 "source_urls",
                 "callback_status",
             }
@@ -743,7 +794,9 @@ class GenerationTracker:
                 elif key == "images":
                     record[key] = self._clean_images(value)
                 elif key == "source_urls":
-                    record[key] = self._clean_source_urls(value)
+                    record[key] = self.clean_source_urls(value)
+                elif key == "source_images":
+                    record[key] = self._clean_source_images(value)
                 elif key == "callback_status":
                     record[key] = _bounded_text(value, 32)
                 elif key == "status" and value in TERMINAL_STATUSES | {
@@ -769,6 +822,7 @@ class GenerationTracker:
         stats: dict[str, Any],
         status: str = "succeeded",
         source_urls: list[str] | None = None,
+        source_images: list[dict[str, Any]] | None = None,
     ) -> None:
         if status not in {"succeeded", "partial_success"}:
             status = "succeeded"
@@ -786,12 +840,18 @@ class GenerationTracker:
                     "duration_ms": self._duration_ms(record, finished_at),
                     "generated_images": len(images),
                     "images": images,
-                    "source_urls": self._clean_source_urls(source_urls),
+                    "source_urls": self.clean_source_urls(source_urls),
                     "text_content": _bounded_text(text_content, 500),
                     "error": None,
                     "stats": self._clean_stats(stats),
                 }
             )
+            if source_images is not None:
+                record["source_images"] = self._clean_source_images(source_images)
+            # 工作台可能截断返回张数，不能用已舍弃的文件名覆盖其他图片。
+            for entry in record.get("source_images", []):
+                if entry["image"] not in images:
+                    entry["image"] = None
             self._release_reference_lease(job_id)
             self._prune_locked()
             await self._save()
@@ -862,6 +922,28 @@ class GenerationTracker:
             self._broadcast(record)
             return self._snapshot(record)
 
+    @asynccontextmanager
+    async def edit_archive(self, job_id: str) -> AsyncIterator[dict[str, Any]]:
+        """下载完成后锁定最新记录，只提交本次归档修改的图片及其来源。"""
+        async with self._lock:
+            record = self._jobs.get(job_id)
+            if self._closed or record is None:
+                raise ReferenceImageUnavailableError("生成记录已删除或插件已关闭")
+            edited = self._snapshot(record)
+            yield edited
+            if edited != record:
+                edited["generated_images"] = len(edited["images"])
+                edited["source_images"] = self._clean_source_images(
+                    edited["source_images"]
+                )
+                self._jobs[job_id] = edited
+                try:
+                    await self._save()
+                except OSError:
+                    self._jobs[job_id] = record
+                    raise
+            self._broadcast(edited)
+
     def gallery_image_path(self, name: str) -> Path | None:
         """画廊里仍可引用的图片。待删除、越出目录或不存在时返回空。"""
 
@@ -893,7 +975,7 @@ class GenerationTracker:
             return None
 
     def _rename_image_name_locked(self, old_name: str, new_name: str) -> int:
-        """历史句柄跟随文件晋升改名；images 与 reference_names 一并替换。"""
+        """历史句柄跟随文件晋升改名；images、reference_names 与 source_images 一并替换。"""
         renamed = 0
         for record in self._jobs.values():
             touched = False
@@ -903,6 +985,11 @@ class GenerationTracker:
                     record[key] = [
                         new_name if name == old_name else name for name in values
                     ]
+                    touched = True
+            source_images = record.get("source_images") or []
+            for item in source_images:
+                if isinstance(item, dict) and item.get("image") == old_name:
+                    item["image"] = new_name
                     touched = True
             if touched:
                 renamed += 1

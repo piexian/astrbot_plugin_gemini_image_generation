@@ -217,6 +217,23 @@ describe("ProgressView", () => {
     wrapper.unmount();
   });
 
+  it("批量任务只对有源链接的子项再次归档", async () => {
+    const source_urls = ["https://example.test/child.png"];
+    seed([
+      { job_id: "parent", status: "succeeded", batch_parent: true, source_urls },
+      { job_id: "child", parent_job_id: "parent", status: "failed", source_urls },
+      { job_id: "local", parent_job_id: "parent", status: "succeeded" },
+      { job_id: "archived-parent", status: "succeeded", batch_parent: true, source_urls },
+    ]);
+    const wrapper = mountView();
+    await wrapper.get(".job-children-toggle").trigger("click");
+    const buttons = wrapper.findAll("button").filter((button) => button.text() === "再次归档");
+    expect(buttons).toHaveLength(1);
+    await buttons[0]!.trigger("click");
+    expect(bridge.post).toHaveBeenCalledWith("webui/history/rearchive", { job_id: "child" });
+    wrapper.unmount();
+  });
+
   it("抽屉默认折叠，展开后可见子任务；刷新走 applySnapshot", async () => {
     seed([
       { job_id: "p", status: "running", source: "webui" },
