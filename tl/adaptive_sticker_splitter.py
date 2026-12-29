@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import heapq
+from typing import Any, cast
 
 import cv2
 import numpy as np
@@ -102,6 +103,7 @@ class AdaptiveStickerSplitter:
         bg = (flood == 128).astype(np.uint8) * 255
         fg_detail = cv2.bitwise_not(bg)
         _, labels = cv2.connectedComponents(fg_detail)
+        labels = labels.astype(np.intp)
         areas = np.bincount(labels.ravel())
         areas[0] = 0
         return (areas[labels] >= 2).astype(np.uint8) * 255
@@ -109,6 +111,7 @@ class AdaptiveStickerSplitter:
     @staticmethod
     def _make_fg_struct(fg_raw: np.ndarray) -> np.ndarray:
         _, cc_labels = cv2.connectedComponents(fg_raw)
+        cc_labels = cc_labels.astype(np.intp)
         h, w = fg_raw.shape
         areas = np.bincount(cc_labels.ravel())
         areas[0] = 0
@@ -243,7 +246,9 @@ class AdaptiveStickerSplitter:
         mask: np.ndarray, peaks: list[tuple[int, int]]
     ) -> np.ndarray:
         binary = (mask > 0).astype(np.uint8)
-        n_cc, cc_labels, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
+        n_cc, cc_labels, stats, _ = cv2.connectedComponentsWithStats(
+            binary, connectivity=8
+        )
         best_mask = None
         best_area = 0
         for cc_id in range(1, n_cc):
@@ -315,6 +320,7 @@ class AdaptiveStickerSplitter:
             kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
             opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kern, iterations=1)
             n_cc, labels = cv2.connectedComponents(opened)
+            labels = labels.astype(np.intp)
             sizes = np.bincount(labels.ravel())
             sig_ccs = {j for j in range(1, n_cc) if sizes[j] > 50}
             if len(sig_ccs) < 2:
@@ -472,7 +478,7 @@ class AdaptiveStickerSplitter:
             dark = (gray_norm <= (thr / 255.0)) & cc_mask
             carved = cc_mask & (~dark)
             n_cc, cc_labels, stats, _ = cv2.connectedComponentsWithStats(
-                carved.astype(np.uint8), 8
+                carved.astype(np.uint8), connectivity=8
             )
 
             components: list[tuple[int, int]] = []
@@ -521,18 +527,18 @@ class AdaptiveStickerSplitter:
             _, x2, _ = items[idx + 1]
             x_lo = max(0, min(int(round(x1)), int(round(x2))) - 24)
             x_hi = min(result.shape[1] - 1, max(int(round(x1)), int(round(x2))) + 24)
-            ys: list[tuple[int, int, float]] = []
+            cut_candidates: list[tuple[int, int, float]] = []
             for x in range(x_lo, x_hi + 1):
                 col = dist[:, x]
                 nz = np.where(col > 0)[0]
                 if len(nz) == 0:
                     continue
                 y = int(nz[np.argmin(col[nz])])
-                ys.append((x, y, float(col[y])))
-            if not ys:
+                cut_candidates.append((x, y, float(col[y])))
+            if not cut_candidates:
                 continue
-            ys.sort(key=lambda t: t[2])
-            x_cut, y_cut, width = ys[0]
+            cut_candidates.sort(key=lambda t: t[2])
+            x_cut, y_cut, width = cut_candidates[0]
             if width > 22.0:
                 continue
             radius = max(3, min(8, int(round(width * 0.75))))
@@ -776,7 +782,7 @@ class AdaptiveStickerSplitter:
 
         def frag_penalty(mask: np.ndarray) -> tuple[int, int]:
             n_cc, _, stats, _ = cv2.connectedComponentsWithStats(
-                mask.astype(np.uint8), 8
+                mask.astype(np.uint8), connectivity=8
             )
             if n_cc <= 2:
                 return 0, 0
@@ -914,7 +920,7 @@ class AdaptiveStickerSplitter:
                 owner_mask = cand == owner_li
                 n_cc, cc_labels, stats, _ = cv2.connectedComponentsWithStats(
                     owner_mask.astype(np.uint8),
-                    8,
+                    connectivity=8,
                 )
                 if n_cc <= 2:
                     continue
@@ -955,7 +961,7 @@ class AdaptiveStickerSplitter:
                 owner_mask = fixed == owner_li
                 n_cc, cc_labels, stats, _ = cv2.connectedComponentsWithStats(
                     owner_mask.astype(np.uint8),
-                    8,
+                    connectivity=8,
                 )
                 if n_cc <= 2:
                     continue
@@ -1061,6 +1067,7 @@ class AdaptiveStickerSplitter:
     def _detect_panels(self, image: np.ndarray, fg_struct: np.ndarray) -> np.ndarray:
         h, w = fg_struct.shape[:2]
         n_cc, cc_labels = cv2.connectedComponents(fg_struct)
+        cc_labels = cc_labels.astype(np.intp)
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         gray_norm = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
 
@@ -1357,8 +1364,8 @@ class AdaptiveStickerSplitter:
         scale_x = max(1.0, float(min(first_w, second_w)))
         scale_y = max(1.0, float(min(first_h, second_h)))
 
-        dist_first = distance_transform_edt(~core_first_roi)
-        dist_second = distance_transform_edt(~core_second_roi)
+        dist_first = cast(np.ndarray, distance_transform_edt(~core_first_roi))
+        dist_second = cast(np.ndarray, distance_transform_edt(~core_second_roi))
         dist_cap = max(
             12.0,
             min(
@@ -1468,7 +1475,10 @@ class AdaptiveStickerSplitter:
         bg_dist = np.linalg.norm(rgb - bg_color[None, None, :], axis=2)
         candidate &= (gray < 250) & (bg_dist > 6.0)
 
-        _, (iy, ix) = distance_transform_edt(~hard_mask, return_indices=True)
+        _, (iy, ix) = cast(
+            tuple[Any, tuple[np.ndarray, np.ndarray]],
+            distance_transform_edt(~hard_mask, return_indices=True),
+        )
         fg_est = rgb[iy, ix]
 
         den = bg_color[None, None, :] - fg_est
@@ -1497,7 +1507,9 @@ class AdaptiveStickerSplitter:
     @classmethod
     def _refine_crop_alpha(cls, crop_alpha: np.ndarray) -> np.ndarray:
         binary = (crop_alpha > 0).astype(np.uint8)
-        n_cc, cc_labels, stats, _ = cv2.connectedComponentsWithStats(binary, 8)
+        n_cc, cc_labels, stats, _ = cv2.connectedComponentsWithStats(
+            binary, connectivity=8
+        )
         if n_cc <= 2:
             return crop_alpha
 

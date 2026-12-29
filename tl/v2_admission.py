@@ -222,10 +222,10 @@ class _CompositeReservation:
     def runtime_scope(self, *, persistent: bool = False):
         with ExitStack() as stack:
             for reservation in self._reservations:
-                factory = getattr(reservation, "runtime_scope", None)
+                factory: Any = getattr(reservation, "runtime_scope", None)
                 if callable(factory):
                     try:
-                        context = factory(persistent=persistent)
+                        context: Any = factory(persistent=persistent)
                     except TypeError:
                         context = factory()
                     stack.enter_context(context)

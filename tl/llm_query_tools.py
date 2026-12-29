@@ -78,7 +78,7 @@ def _query(value: Any) -> str | dict[str, str]:
 @dataclass
 class GeminiImageLookupTool(FunctionTool[AstrAgentContext]):
     name: str = "gemini_image_lookup"
-    handler_module_path: str = "astrbot_plugin_gemini_image_generation"
+    handler_module_path: str | None = "astrbot_plugin_gemini_image_generation"
     description: str = (
         "查询模型、提示词模板、可引用的生成记录或后台任务。"
         "kind=models 查看已配置的供应商、模型和参数，只有需要参数细节时才把 detail 设为 true。"
@@ -298,7 +298,7 @@ class GeminiImageLookupTool(FunctionTool[AstrAgentContext]):
             "context_truncated": len(context_records) > limit,
         }
         hints = [_CONTEXT_HISTORY_HINT] if context_has_multiple else []
-        if not history_enabled:
+        if not history_enabled or tracker is None:
             if not context_items and not has_context:
                 return {"error": "生成历史未开启"}
             result: dict[str, Any] = {
@@ -389,7 +389,7 @@ class GeminiImageLookupTool(FunctionTool[AstrAgentContext]):
 @dataclass
 class GeminiImageShareTool(FunctionTool[AstrAgentContext]):
     name: str = "gemini_image_share"
-    handler_module_path: str = "astrbot_plugin_gemini_image_generation"
+    handler_module_path: str | None = "astrbot_plugin_gemini_image_generation"
     description: str = (
         "把自己生成的图片设为可跨会话使用，或取消共享。"
         "只有用户明确表示要把某张图用在别的群或私聊之后才能调用；取消共享同样要等用户明确要求。"
@@ -446,8 +446,8 @@ class GeminiImageShareTool(FunctionTool[AstrAgentContext]):
         seen: set[str] = set()
         for raw in references:
             job_id, error = await self._job_id(raw, _event(context))
-            if error is not None:
-                results.append({"ref": raw.strip(), "error": error})
+            if error is not None or job_id is None:
+                results.append({"ref": raw.strip(), "error": error or "无效引用"})
                 continue
             if job_id in seen:
                 continue

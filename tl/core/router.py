@@ -248,7 +248,7 @@ class ProviderRouter:
             if result is not None:
                 return self._annotate(result, candidate, attempts_total)
             last_error = error
-            if _is_terminal_error(error):
+            if error is not None and _is_terminal_error(error):
                 logger.warning(
                     "[v2] Router 终态错误，停止候选回退: candidate=%s error=%s",
                     candidate.display_id,

@@ -370,7 +370,7 @@ class KeywordTriggerService:
     def enabled_bindings(self) -> list[KeywordBinding]:
         return [binding for binding in self._bindings if binding.enabled]
 
-    def _expand(self, hits: list[int], slots: int) -> Expansion:
+    def _expand(self, hits: list[tuple[int, list[str]]], slots: int) -> Expansion:
         budget = max(min(slots, self._settings.max_refs), 0)
         return plan_expansion(
             hits,

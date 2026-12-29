@@ -45,6 +45,12 @@ ruff check .
 ruff format --check .
 ```
 
+静态类型检查规则固化在根目录 `pyrightconfig.json`（覆盖 `main.py`、`service_protocol.py` 与 `tl/`），在安装了 `astrbot==4.30.4` 的虚拟环境中运行：
+
+```bash
+pyright --pythonpath "$(which python)"
+```
+
 
 只格式化本次修改的 Python 文件；不要为通过检查而重排无关文件。
 
@@ -56,7 +62,7 @@ ruff format --check .
 工作流每次推送都会触发，先由 `Detect changes` 任务按改动文件判定要跑哪些检查：
 
 - 纯文档改动（`docs/**`、`*.md`、`LICENSE`、`plans/**`）：五个检查全部以跳过状态通过，等同成功。
-- Python、`_conf_schema.json`、`templates/**` 或本工作流自身改动：运行 `Pytest`、`Lint & Format`、`Syntax Check`。
+- Python、`_conf_schema.json`、`templates/**` 或本工作流自身改动：运行 `Pytest`、`Lint & Format`、`Type Check (Pyright)`、`Syntax Check`。
 - `frontend/**`、`views/**`、`.astrbot-plugin/**` 改动：运行 `Frontend (Vue & Vite+)`；前端产物与 i18n 同时触发 pytest，因为 i18n 守门测试读取这些文件。
 - `metadata.yaml`、`_conf_schema.json` 改动：运行 `Metadata Check`。
 - `workflow_dispatch` 手动触发：全部运行。

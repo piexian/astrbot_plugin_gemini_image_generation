@@ -348,8 +348,12 @@ class StudioKeywordService:
                 raise StudioServiceError(
                     "关键词配置已更新，请重新加载后再保存", status_code=409
                 )
-            save_async = getattr(self.raw_config, "save_config_async", None)
-            save_sync = getattr(self.raw_config, "save_config", None)
+            save_async: Callable[..., Any] | None = getattr(
+                self.raw_config, "save_config_async", None
+            )
+            save_sync: Callable[..., Any] | None = getattr(
+                self.raw_config, "save_config", None
+            )
             if not callable(save_async) and not callable(save_sync):
                 raise StudioServiceError(
                     "当前宿主不提供配置保存接口，关键词配置只读", status_code=503
@@ -360,8 +364,10 @@ class StudioKeywordService:
                 update = {"keyword_trigger": merged}
                 if callable(save_async):
                     committed = await save_async(update)
-                else:
+                elif callable(save_sync):
                     committed = await asyncio.to_thread(save_sync, update)
+                else:
+                    committed = False
             except Exception as exc:
                 if self._raw_section() == merged:
                     self.raw_config["keyword_trigger"] = previous

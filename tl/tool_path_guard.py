@@ -134,7 +134,9 @@ def is_supported_image_file(path: Path) -> bool:
         from PIL import Image as PILImage
 
         try:
-            from pillow_heif import register_heif_opener
+            from pillow_heif import (  # pyright: ignore[reportMissingImports]
+                register_heif_opener,
+            )
 
             register_heif_opener()
         except ImportError:

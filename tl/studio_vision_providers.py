@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from astrbot.api import logger
@@ -48,11 +49,13 @@ class VisionProviderDirectory:
             getter = getattr(self.context, "get_all_providers", None)
             if callable(getter):
                 try:
-                    for instance in getter():
-                        try:
-                            loaded.add(instance.meta().id)
-                        except Exception:
-                            continue
+                    all_providers = getter()
+                    if isinstance(all_providers, Iterable):
+                        for instance in all_providers:
+                            try:
+                                loaded.add(instance.meta().id)
+                            except Exception:
+                                continue
                 except Exception:
                     pass
         result, seen = [], set()

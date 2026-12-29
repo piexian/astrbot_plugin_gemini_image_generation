@@ -480,6 +480,7 @@ def _command_class():
         "v2_apply_result_to_config": v2_apply_result_to_config,
         # _ensure_v2_service 装配 v2 栈所需。
         "os": os,
+        "Path": Path,
         "build_generation_stack": build_generation_stack,
         "REFERENCE_IMAGE_CACHE_DIR": REFERENCE_IMAGE_CACHE_DIR,
         "RateLimiterQuota": RateLimiterQuota,

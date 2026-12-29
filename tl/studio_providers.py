@@ -9,6 +9,7 @@ import json
 import math
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -742,7 +743,9 @@ class ProviderConfigService:
 
     async def _persist(self, settings: dict) -> Any:
         update = {"provider_settings": copy.deepcopy(settings)}
-        save_async = getattr(self.raw_config, "save_config_async", None)
+        save_async: Callable[..., Any] | None = getattr(
+            self.raw_config, "save_config_async", None
+        )
         if callable(save_async):
             return await save_async(update)
         return await asyncio.to_thread(self.raw_config.save_config, update)

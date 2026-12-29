@@ -957,10 +957,12 @@ class MiniMaxProvider:
             for item in _SUPPORTED_ASPECT_RATIO_VALUES
             if not (item == "21:9" and model == "image-01-live")
         ]
-        return min(
-            candidates,
-            key=lambda item: abs(MiniMaxProvider._ratio_value(item) - ratio),
-        )
+
+        def _diff(item: str) -> float:
+            val = MiniMaxProvider._ratio_value(item)
+            return abs(val - ratio) if val is not None else float("inf")
+
+        return min(candidates, key=_diff)
 
     @staticmethod
     def _ratio_value(value: Any) -> float | None:
@@ -1093,6 +1095,8 @@ class MiniMaxProvider:
             return
 
         status_code = base_resp.get("status_code")
+        if status_code is None:
+            return
         try:
             status_code_int = int(status_code)
         except (TypeError, ValueError):

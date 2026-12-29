@@ -26,6 +26,7 @@ from .tl_utils import is_valid_base64_image_str as util_is_valid_base64_image_st
 
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
+    from astrbot.api.message_components import BaseMessageComponent
 
 # 本地图片 base64 编码的默认大小阈值（2MB）
 DEFAULT_MAX_INLINE_IMAGE_SIZE_BYTES = 2 * 1024 * 1024
@@ -152,7 +153,9 @@ class MessageSender:
             return await self._send_slice_archive(event, files, preview_path)
 
         try:
-            images = [AstrImage.fromFileSystem(path) for path in files]
+            images: list[BaseMessageComponent] = [
+                AstrImage.fromFileSystem(path) for path in files
+            ]
             if onebot:
                 sender = getattr(getattr(event, "message_obj", None), "self_id", "0")
                 name = "Gemini表情包" if preview_path else "Gemini切图"
@@ -225,7 +228,8 @@ class MessageSender:
         if util_is_valid_base64_image_str(image):
             return None
 
-        candidate = file_uri_to_path(image) or image
+        candidate_path = file_uri_to_path(image)
+        candidate = str(candidate_path) if candidate_path is not None else image
         if not os.path.isfile(candidate):
             return None
 
@@ -509,7 +513,9 @@ class MessageSender:
         if not ref_str:
             return ""
 
-        ref_str = file_uri_to_path(ref_str) or ref_str
+        file_path = file_uri_to_path(ref_str)
+        if file_path is not None:
+            ref_str = str(file_path)
 
         if os.path.exists(ref_str):
             return os.path.realpath(ref_str)

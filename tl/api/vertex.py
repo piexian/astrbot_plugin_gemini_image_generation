@@ -109,7 +109,7 @@ class VertexProvider(GoogleProvider):
         # 凭证指纹 -> (access_token, 过期时间戳)
         self._token_cache: dict[str, tuple[str, float]] = {}
         self._token_lock = asyncio.Lock()
-        self._sa_info_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._sa_info_cache: dict[str, tuple[float | None, dict[str, Any]]] = {}
 
     async def build_request(
         self,
@@ -324,6 +324,7 @@ class VertexProvider(GoogleProvider):
         try:
             from cryptography.hazmat.primitives import hashes, serialization
             from cryptography.hazmat.primitives.asymmetric import padding
+            from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
         except ImportError as exc:
             raise APIError(
                 "使用服务账号凭证需要安装 cryptography 依赖（pip install cryptography）",
@@ -353,6 +354,8 @@ class VertexProvider(GoogleProvider):
             key = serialization.load_pem_private_key(
                 private_key.encode("utf-8"), password=None
             )
+            if not isinstance(key, RSAPrivateKey):
+                raise ValueError("私钥不是 RSA 格式")
             signature = key.sign(
                 signing_input.encode("ascii"), padding.PKCS1v15(), hashes.SHA256()
             )

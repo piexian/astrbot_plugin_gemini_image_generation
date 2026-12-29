@@ -393,8 +393,11 @@ class ModelScopeProvider:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise _timeout_error()
+            poll_total = _POLL_REQUEST_TIMEOUT.total
             get_timeout = aiohttp.ClientTimeout(
-                total=min(_POLL_REQUEST_TIMEOUT.total, remaining)
+                total=min(poll_total, remaining)
+                if poll_total is not None
+                else remaining
             )
             attempts += 1
             try:

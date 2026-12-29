@@ -242,11 +242,11 @@ class RemoteFetchService:
                     f"远端响应体超过 {self.max_body_bytes} 字节上限: {redact_url(url)}"
                 )
             chunks.append(chunk)
-            if not probed and size >= PROBE_BYTES:
+            if not probed and probe is not None and size >= PROBE_BYTES:
                 # 格式与尺寸都在文件头，先用已收字节提前判定，不合格就不再读下去。
                 probe(b"".join(chunks)[:PROBE_BYTES])
                 probed = True
-        if not probed and chunks:
+        if not probed and probe is not None and chunks:
             probe(b"".join(chunks)[:PROBE_BYTES])
         logger.debug(
             "远端抓取完成: %s (%s 字节 %s 块)", redact_url(url), size, len(chunks)

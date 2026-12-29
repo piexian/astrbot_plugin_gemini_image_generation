@@ -148,9 +148,9 @@ class GeminiImageGenerationPlugin(Star):
             self.cfg.webui_history_max_records,
             enabled=self.cfg.webui_history_enabled,
         )
-        self.prompt_templates = PromptTemplateStore(self._plugin_data_dir)
+        self.prompt_templates = PromptTemplateStore(Path(self._plugin_data_dir))
         self.reference_library = ReferenceLibrary(
-            self._plugin_data_dir,
+            Path(self._plugin_data_dir),
             validate_fn=WebStudioService._validate_image_bytes,
         )
         self.keyword_media = KeywordMediaService(
@@ -550,8 +550,9 @@ class GeminiImageGenerationPlugin(Star):
         await self.generation_scheduler.close()
         if self.studio_providers is not None:
             await self.studio_providers.close()
-        if getattr(self, "studio_templates", None) is not None:
-            await self.studio_templates.close()
+        studio_templates = getattr(self, "studio_templates", None)
+        if studio_templates is not None:
+            await studio_templates.close()
         # 已开始的配置事务先完成，避免关闭资源时仍在切换客户端。
         async with self.configuration_lock:
             pass
@@ -622,7 +623,7 @@ class GeminiImageGenerationPlugin(Star):
         allowed_roots = [REFERENCE_IMAGE_CACHE_DIR]
         if library is not None:
             allowed_roots.append(library.directory)
-        allowed_roots.append(os.path.join(self._plugin_data_dir, "files"))
+        allowed_roots.append(Path(self._plugin_data_dir) / "files")
         try:
             service = build_generation_stack(
                 client=lambda: self.api_client,

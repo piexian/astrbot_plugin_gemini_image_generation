@@ -195,6 +195,36 @@ jobs:
       - name: Ruff format check
         run: ruff format --check .
 
+  pyright:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: Type Check (Pyright)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install dependencies and Pyright
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt 'astrbot==4.30.4' \
+            aiohttp Pillow "pydantic>=2" jsonschema starlette python-multipart
+          npm install -g pyright@1.1.411
+
+      - name: Pyright type check
+        run: pyright --pythonpath "$(which python)"
+
   syntax:
     needs: changes
     if: needs.changes.outputs.code == 'true'

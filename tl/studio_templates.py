@@ -7,6 +7,7 @@ import copy
 import re
 import shutil
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -257,8 +258,8 @@ class StudioTemplateService:
                 "当前宿主不提供配置保存接口，密钥只能填写在插件配置里",
                 status_code=503,
             )
-        save_async = getattr(raw, "save_config_async", None)
-        save_sync = getattr(raw, "save_config", None)
+        save_async: Callable[..., Any] | None = getattr(raw, "save_config_async", None)
+        save_sync: Callable[..., Any] | None = getattr(raw, "save_config", None)
         if not callable(save_async) and not callable(save_sync):
             raise StudioServiceError(
                 "当前宿主不提供配置保存接口，密钥只能填写在插件配置里",
@@ -289,8 +290,10 @@ class StudioTemplateService:
                     raw.pop("template_hub_key", None)
                 if callable(save_async):
                     committed = await save_async(config_update)
-                else:
+                elif callable(save_sync):
                     committed = await asyncio.to_thread(save_sync, config_update)
+                else:
+                    committed = False
             except Exception as exc:
                 if isinstance(raw, dict):
                     if has_settings:

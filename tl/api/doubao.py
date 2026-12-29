@@ -268,11 +268,12 @@ class DoubaoProvider:
         is_retry: bool = False,
     ) -> dict[str, Any]:  # noqa: ANN401
         if doubao_settings is None:
-            doubao_settings = (
+            raw_settings = (
                 getattr(config, "provider_settings", None)
                 or getattr(client, "doubao_settings", None)
                 or {}
             )
+            doubao_settings = raw_settings if isinstance(raw_settings, dict) else {}
 
         logger.debug(
             "[doubao] _prepare_payload: doubao_settings keys=%s size=%s size_mode=%s",

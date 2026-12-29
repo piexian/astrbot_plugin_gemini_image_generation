@@ -235,7 +235,7 @@ async def record_generation_success(
         image_files: list[str] = []
         archive_note = ""
         archive_attempted = bool(delivered) and archive_images_fn is not None
-        if archive_attempted:
+        if archive_attempted and archive_images_fn is not None:
             try:
                 archive_options = {"candidate_id": candidate_id, "job_id": job_id}
                 if candidate_ids:

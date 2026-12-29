@@ -190,8 +190,9 @@ class RateLimiter:
     def get_group_id_from_event(self, event: AstrMessageEvent) -> str | None:
         """裸群号仅用于保留原有群黑白名单。"""
         try:
-            if getattr(event, "group_id", None):
-                return str(event.group_id)
+            group_id = getattr(event, "group_id", None)
+            if group_id:
+                return str(group_id)
             message_obj = getattr(event, "message_obj", None)
             if message_obj and getattr(message_obj, "group_id", ""):
                 return str(message_obj.group_id)
