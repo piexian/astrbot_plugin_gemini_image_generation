@@ -15,6 +15,7 @@ interface GalleryItem {
   created_at?: string;
   reference_names?: unknown[];
   source_urls?: unknown[];
+  batch_parent?: boolean;
   status?: string;
   duration_ms?: number;
 }
@@ -633,7 +634,7 @@ defineExpose({ fetchGallery });
             <span class="btn-icon" aria-hidden="true" v-html="icons.download"></span>
           </button>
           <button
-            v-if="sourceUrls(item).length"
+            v-if="!item.batch_parent && item.source !== 'keyword' && sourceUrls(item).length"
             type="button"
             class="comic-btn comic-btn--outline"
             :title="t('再次归档')"

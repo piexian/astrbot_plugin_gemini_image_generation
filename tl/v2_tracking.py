@@ -73,6 +73,7 @@ class TrackerProjection:
             "requested_images": request.image_count,
             "caller": metadata.get("caller"),
             "reference_names": metadata.get("reference_names"),
+            "batch_parent": self._is_batch_parent(job),
         }
         if "requested_candidate_id" in metadata:
             begin_kwargs["params"]["candidate_id"] = metadata["requested_candidate_id"]
@@ -133,6 +134,7 @@ class TrackerProjection:
         completion_policy = metadata.get("completion_policy")
         if completion_policy == "studio":
             stats = {
+                "candidate_id": result.candidate_id,
                 "provider": result.provider,
                 "model": result.model,
                 "alias": stats_source.get("successful_model_alias"),

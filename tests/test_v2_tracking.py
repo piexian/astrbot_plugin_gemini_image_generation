@@ -216,6 +216,7 @@ async def test_projection_job_result_uses_split_artifacts_and_stats(tmp_path):
             "provider": "doubao",
             "model": "seedream",
             "alias": "别名",
+            "candidate_id": "cand-1",
             "retry_count": 2,
         }
     finally:
@@ -614,6 +615,7 @@ async def test_studio_batch_parent_uses_child_archive_status_and_sources(tmp_pat
 
         assert tracker.get(child.job_id)["status"] == "failed"
         parent_record = tracker.get(parent.job_id)
+        assert parent_record["batch_parent"] is True
         assert parent_record["status"] == "partial_success"
         assert parent_record["generated_images"] == 1
         assert parent_record["source_urls"] == ["https://img.test/a.png"]

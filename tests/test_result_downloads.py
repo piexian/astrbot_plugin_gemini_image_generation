@@ -18,11 +18,12 @@ from PIL import Image
 from tl.core.requests import GenerationRequest
 from tl.core.stack import build_generation_stack
 from tl.core.states import JobState
-from tl.generation_tracker import GenerationTracker
+from tl.generation_tracker import GenerationTracker, record_generation_success
 from tl.plugin_config import PluginConfig, ProviderCandidate
+from tl.reference_library import ReferenceLibrary
 from tl.tl_api import GeminiAPIClient
 from tl.v2_tracking import TrackerProjection
-from tl.web_studio_service import WebStudioService
+from tl.web_studio_service import StudioServiceError, WebStudioService
 
 
 @pytest_asyncio.fixture
@@ -65,7 +66,13 @@ async def downloads(tmp_path, monkeypatch):
             {"data": [{"url": str(server.make_url(path))} for path in files]}
         )
 
+    first_request = True
+
     async def download(request):
+        nonlocal first_request
+        if request.path == "/retry.png" and first_request:
+            first_request = False
+            return web.Response(status=403)
         if request.path == "/slow.png":
             await asyncio.sleep(0.4)
         if request.path == "/invalid.png":
@@ -75,6 +82,7 @@ async def downloads(tmp_path, monkeypatch):
     app = web.Application()
     app.router.add_post("/{name}/v1/images/generations", generate)
     app.router.add_get("/{file}", download)
+    app.router.add_get("/temp/image/{file}", download)
     async with TestServer(app) as server:
         candidates = [
             ProviderCandidate(
@@ -127,6 +135,8 @@ async def test_fill_uses_first_successful_candidate_for_each_url(downloads, tmp_
     assert calls == ["a", "a", "b"]
     record = tracker.get(handle.job_id)
     assert len(record["images"]) == 4
+    assert {item["candidate_id"] for item in record["source_images"]} == {"a", "b"}
+    assert record["stats"]["candidate_id"] == "b"
     assert all((tmp_path / "gallery" / name).is_file() for name in record["images"])
     assert "signature=" not in json.dumps(record)
     assert "signature=" not in json.dumps(job.result.to_storage_dict())
@@ -137,6 +147,15 @@ async def test_fill_uses_first_successful_candidate_for_each_url(downloads, tmp_
         "b.png": pytest.approx(3, abs=0.1),
         "public-b.png": pytest.approx(3, abs=0.1),
     }
+    timeouts.clear()
+    result = await studio.rearchive_history(handle.job_id)
+    assert result["replaced"] == 2
+    assert result["added"] == 0
+    assert dict(timeouts) == {
+        "public-a.png": pytest.approx(2, abs=0.1),
+        "public-b.png": pytest.approx(3, abs=0.1),
+    }
+    assert calls == ["a", "a", "b"]
 
 
 @pytest.mark.asyncio
@@ -190,6 +209,9 @@ async def test_rearchive_overwrites_existing_images_and_adds_missing_images(
         text_content=None,
         stats={},
         source_urls=[f"{base_url}/a.png", f"{base_url}/public-b.png"],
+        source_images=[
+            {"url": f"{base_url}/a.png", "image": existing_name, "candidate_id": "a"}
+        ],
     )
 
     result = await studio.rearchive_history(record["job_id"])
@@ -228,6 +250,7 @@ async def test_rearchive_keeps_existing_image_when_redownload_fails(
         text_content=None,
         stats={},
         source_urls=[f"{base_url}/invalid.png"],
+        source_images=[{"url": f"{base_url}/invalid.png", "image": existing_name}],
     )
 
     result = await studio.rearchive_history(record["job_id"])
@@ -237,3 +260,207 @@ async def test_rearchive_keeps_existing_image_when_redownload_fails(
     assert len(result["failed"]) == 1
     assert existing_path.read_bytes() == b"keep-me"
     assert tracker.get(record["job_id"])["images"] == [existing_name]
+
+
+@pytest.mark.asyncio
+async def test_partial_archive_keeps_source_and_candidate_across_restart(
+    downloads, tmp_path
+):
+    _, tracker, studio, _, timeouts = downloads
+    base = studio.config.provider_candidates[0].settings["api_base"].removesuffix("/a")
+    retry, temp, public = (
+        f"{base}/{name}.png" for name in ("retry", "temp/image/t", "ok")
+    )
+    local = tmp_path / "local.png"
+    Image.new("RGB", (8, 8), "red").save(local)
+    job = await tracker.begin(
+        source="webui", prompt="partial", params={"candidate_id": "slow"}, requester={}
+    )
+    job_id = job["job_id"]
+    await record_generation_success(
+        tracker,
+        job_id,
+        image_urls=[retry, temp, public, public],
+        image_paths=[str(local)],
+        text_content=None,
+        stats={"candidate_id": "b"},
+        archive_images_fn=studio.archive_images,
+        candidate_id="b",
+        candidate_ids={retry: "a"},
+    )
+    before = tracker.get(job_id)
+    assert before["status"] == "partial_success"
+    assert before["source_urls"] == [retry, public]
+    temp_name, public_name, local_name = before["images"]
+    gallery = studio.gallery_dir
+    (gallery / temp_name).write_bytes(b"temp")
+    (gallery / public_name).write_bytes(b"old")
+    await tracker.close()
+    restored = GenerationTracker(tmp_path, 20)
+    studio = WebStudioService(None, restored, studio.config, tmp_path)
+    try:
+        timeouts.clear()
+        result = await studio.rearchive_history(job_id)
+        assert (result["added"], result["replaced"], result["failed"]) == (1, 1, [])
+        assert dict(timeouts) == {
+            "retry.png": pytest.approx(2, abs=0.1),
+            "ok.png": pytest.approx(3, abs=0.1),
+        }
+        assert (gallery / temp_name).read_bytes() == b"temp"
+        assert (gallery / local_name).read_bytes() == local.read_bytes()
+        assert (gallery / public_name).read_bytes().startswith(b"\x89PNG")
+        names = restored.get(job_id)["images"]
+        assert names[:3] == before["images"] and len(names) == 4
+        (gallery / public_name).unlink()
+        result = await studio.rearchive_history(job_id)
+        assert (result["added"], result["replaced"]) == (1, 1)
+        updated = restored.get(job_id)
+        assert len(updated["images"]) == 4
+        assert updated["images"][1] == updated["source_images"][1]["image"]
+        assert all((gallery / name).is_file() for name in updated["images"])
+    finally:
+        await restored.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_record_only_overwrites_after_binding(downloads):
+    _, tracker, studio, _, timeouts = downloads
+    base = studio.config.provider_candidates[0].settings["api_base"]
+    record = await tracker.begin(
+        source="plugin", prompt="legacy", params={"candidate_id": "slow"}, requester={}
+    )
+    job_id = record["job_id"]
+    studio.gallery_dir.mkdir(exist_ok=True)
+    original = studio.gallery_dir / "original.png"
+    original.write_bytes(b"unrelated")
+    await tracker.complete(
+        job_id,
+        image_files=[original.name],
+        text_content=None,
+        stats={"successful_candidate_id": "a"},
+        source_urls=[base.removesuffix("/a") + "/legacy.png"],
+    )
+    assert (await studio.rearchive_history(job_id))["added"] == 1
+    assert (await studio.rearchive_history(job_id))["replaced"] == 1
+    assert len(tracker.get(job_id)["images"]) == 2
+    assert original.read_bytes() == b"unrelated"
+    assert [timeout for _, timeout in timeouts] == pytest.approx([2, 2], abs=0.1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_rearchive_rejects_batch_parent(downloads, explicit):
+    _, tracker, studio, _, timeouts = downloads
+    parent = await tracker.begin(
+        source="webui", prompt="batch", params={}, requester={}, batch_parent=explicit
+    )
+    job_id = parent["job_id"]
+    if not explicit:
+        await tracker.begin(
+            source="webui",
+            prompt="child",
+            params={},
+            requester={},
+            parent_job_id=job_id,
+        )
+    await tracker.complete(
+        job_id,
+        image_files=[],
+        text_content=None,
+        stats={},
+        source_urls=["https://example.test/parent.png"],
+    )
+    with pytest.raises(StudioServiceError, match="批量父任务") as exc:
+        await studio.rearchive_history(job_id)
+    assert exc.value.status_code == 409
+    assert not timeouts
+    assert not tracker.get(job_id)["images"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_download", [False, True])
+async def test_rearchive_keeps_promoted_reference_handle(
+    downloads, tmp_path, monkeypatch, during_download
+):
+    _, tracker, studio, _, timeouts = downloads
+    library = ReferenceLibrary(tmp_path, validate_fn=studio._validate_image_bytes)
+    studio.reference_library = library
+    base = studio.config.provider_candidates[0].settings["api_base"].removesuffix("/a")
+    job = await tracker.begin(
+        source="plugin", prompt="promote", params={}, requester={}
+    )
+    job_id = job["job_id"]
+    await record_generation_success(
+        tracker,
+        job_id,
+        image_urls=[f"{base}/promoted.png"],
+        image_paths=[],
+        text_content=None,
+        stats={},
+        archive_images_fn=studio.archive_images,
+    )
+    name = tracker.get(job_id)["images"][0]
+    timeouts.clear()
+    started, resume = asyncio.Event(), asyncio.Event()
+    download = studio._download_remote_image
+
+    async def delayed(*args, **kwargs):
+        data = await download(*args, **kwargs)
+        started.set()
+        await resume.wait()
+        return data
+
+    pending = None
+    if during_download:
+        monkeypatch.setattr(studio, "_download_remote_image", delayed)
+        pending = asyncio.create_task(studio.rearchive_history(job_id))
+        await asyncio.wait_for(started.wait(), timeout=3)
+    entry = await studio.save_reference_from_payload(
+        {"gallery_name": name, "label": "原图"}
+    )
+    resume.set()
+    if pending is None:
+        result = await studio.rearchive_history(job_id)
+    else:
+        result = await pending
+    assert result["replaced"] == result["added"] == 0
+    assert "参考图库" in result["failed"][0]["error"]
+    assert len(timeouts) == int(during_download)
+    assert tracker.get(job_id)["images"] == [entry["file"]]
+    assert tracker.get(job_id)["source_images"][0]["image"] == entry["file"]
+    assert library.file_path(entry["file"]).is_file()
+    assert not (studio.gallery_dir / name).exists()
+    library.file_path(entry["file"]).unlink()
+    timeouts.clear()
+    missing = await studio.rearchive_history(job_id)
+    assert "参考图库" in missing["failed"][0]["error"]
+    assert not timeouts
+    assert tracker.get(job_id)["images"] == [entry["file"]]
+    await library.close()
+
+
+@pytest.mark.asyncio
+async def test_rearchive_quota_failure_preserves_mapped_file_and_record(downloads):
+    _, tracker, studio, _, _ = downloads
+    base = studio.config.provider_candidates[0].settings["api_base"].removesuffix("/a")
+    job = await tracker.begin(source="command", prompt="quota", params={}, requester={})
+    job_id = job["job_id"]
+    await record_generation_success(
+        tracker,
+        job_id,
+        image_urls=[f"{base}/old.png"],
+        image_paths=[],
+        text_content=None,
+        stats={},
+        archive_images_fn=studio.archive_images,
+    )
+    before = tracker.get(job_id)
+    path = studio.gallery_dir / before["images"][0]
+    path.write_bytes(b"old")
+    studio.config.webui_gallery_max_size_mb = 3 / 1024**2
+    result = await studio.rearchive_history(job_id)
+    assert result["replaced"] == result["added"] == 0
+    assert "空间不足" in result["failed"][0]["error"]
+    assert tracker.get(job_id) == before
+    assert path.read_bytes() == b"old"
+    assert list(studio.gallery_dir.iterdir()) == [path]

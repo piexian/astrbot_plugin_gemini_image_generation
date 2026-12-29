@@ -14,6 +14,7 @@ interface JobRecord {
   preview?: string;
   images?: unknown[];
   source_urls?: unknown[];
+  batch_parent?: boolean;
   params?: Record<string, unknown>;
   stats?: Record<string, unknown>;
   caller?: Record<string, unknown>;
@@ -229,6 +230,10 @@ function copyJobId(jobId: string) {
 
 function copySourceUrl(url: string) {
   void props.clipboard.copy(url, props.t("源链接已复制"));
+}
+
+function canRearchive(record: JobRecord): boolean {
+  return !record.batch_parent && record.source !== "keyword" && sourceUrls(record).length > 0;
 }
 
 async function rearchive(record: JobRecord) {
@@ -470,6 +475,7 @@ defineExpose({
             <div class="job-source-urls-title">
               <span>{{ t("源图片链接") }}</span>
               <button
+                v-if="canRearchive(group.parent)"
                 type="button"
                 class="comic-btn comic-btn--sm comic-btn--outline"
                 :title="t('再次归档')"
@@ -643,6 +649,15 @@ defineExpose({
                 </div>
                 <div v-if="child.error" class="job-error-box">{{ child.error }}</div>
                 <div class="job-child-actions">
+                  <button
+                    v-if="canRearchive(child)"
+                    type="button"
+                    class="comic-btn comic-btn--sm comic-btn--outline"
+                    :disabled="child.status === 'running' || child.status === 'queued'"
+                    @click="rearchive(child)"
+                  >
+                    {{ t("再次归档") }}
+                  </button>
                   <button
                     v-if="safeImages(child).length"
                     type="button"

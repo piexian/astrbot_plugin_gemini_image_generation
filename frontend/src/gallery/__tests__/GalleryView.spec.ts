@@ -175,6 +175,23 @@ describe("GalleryView", () => {
     wrapper.unmount();
   });
 
+  it("批量父任务不显示再次归档入口", async () => {
+    historyPayload = {
+      items: [
+        item("parent", { batch_parent: true, source_urls: ["https://example.test/child.png"] }),
+      ],
+      page: 1,
+      size: 20,
+      total: 1,
+    };
+    const wrapper = mountView();
+    await (wrapper.vm as unknown as { fetchGallery: () => Promise<void> }).fetchGallery();
+    await flushPromises();
+
+    expect(document.querySelector('[aria-label="再次归档"]')).toBeNull();
+    wrapper.unmount();
+  });
+
   it("有公网源链接时可以再次归档", async () => {
     historyPayload = {
       items: [item("public", { source_urls: ["https://example.test/image.png"] })],

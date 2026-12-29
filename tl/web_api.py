@@ -144,6 +144,7 @@ def _redact_source_urls(value: Any) -> Any:
                 else _redact_source_urls(item_value)
             )
             for key, item_value in value.items()
+            if key != "source_images"
         }
     if isinstance(value, list):
         return [_redact_source_urls(item) for item in value]
