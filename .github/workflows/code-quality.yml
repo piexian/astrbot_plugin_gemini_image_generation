@@ -187,21 +187,13 @@ jobs:
       - name: Install tools
         run: |
           python -m pip install --upgrade pip
-          pip install ruff
+          pip install "ruff>=0.15,<0.16"
 
-      # py312 新增的现代化改写另行分批处理，本次只提升运行基线。
       - name: Ruff lint
-        run: |
-          ruff check . \
-            --line-length 88 \
-            --target-version py312 \
-            --extend-exclude plans,docs,templates \
-            --select F,W,E,ASYNC,C4,Q,I,UP \
-            --ignore F403,F405,E501,ASYNC230,ASYNC240,UP017,UP041,UP042,UP047,ASYNC109 \
-            --per-file-ignores "__init__.py:F401"
+        run: ruff check .
 
       - name: Ruff format check
-        run: ruff format --check . --line-length 88 --exclude plans,docs,templates
+        run: ruff format --check .
 
   syntax:
     needs: changes

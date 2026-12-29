@@ -38,22 +38,11 @@ pytest --noconftest -q tests/native_image_service_probe.py
 
 该用例启动真实宿主，在临时数据目录安装 ZIP 和消费插件，通过本地 HTTP 服务返回测试图片。
 
-Ruff lint 参数与 `.github/workflows/code-quality.yml` 保持一致：
+Ruff 规则固化在根目录 `ruff.toml` 中，本地与 CI 直接运行相同命令：
 
 ```bash
-ruff check . \
-  --line-length 88 \
-  --target-version py312 \
-  --extend-exclude plans,docs,templates \
-  --select F,W,E,ASYNC,C4,Q,I,UP \
-  --ignore F403,F405,E501,ASYNC230,ASYNC240,UP017,UP041,UP042,UP047,ASYNC109 \
-  --per-file-ignores "__init__.py:F401"
-```
-
-格式化检查：
-
-```bash
-ruff format --check . --line-length 88 --exclude plans,docs,templates
+ruff check .
+ruff format --check .
 ```
 
 
