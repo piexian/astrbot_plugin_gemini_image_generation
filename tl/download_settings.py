@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-DEFAULT_DOWNLOAD_ATTEMPT_TIMEOUT = 30.0
-DEFAULT_DOWNLOAD_TOTAL_TIMEOUT = 45.0
+DEFAULT_DOWNLOAD_ATTEMPT_TIMEOUT = 60.0
+DEFAULT_DOWNLOAD_TOTAL_TIMEOUT = 120.0
 
 
 def _positive_timeout(value: Any, default: float) -> float:

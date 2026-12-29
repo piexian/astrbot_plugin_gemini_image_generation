@@ -107,14 +107,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -242,14 +242,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -403,14 +403,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -550,14 +550,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -669,14 +669,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -792,14 +792,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -951,14 +951,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -1157,14 +1157,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -1419,14 +1419,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -1647,6 +1647,18 @@
                 "hint": "填写即启用代理，留空使用全局代理或环境变量。",
                 "default": ""
               },
+              "download_attempt_timeout": {
+                "description": "单次公网图片下载超时",
+                "type": "int",
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
+              },
+              "download_total_timeout": {
+                "description": "公网图片下载总超时",
+                "type": "int",
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
+              },
               "max_reference_images": {
                 "description": "最大参考图片数量",
                 "type": "int",
@@ -1817,14 +1829,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率",
@@ -1965,14 +1977,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率档位",
@@ -2118,14 +2130,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率档位",
@@ -2292,14 +2304,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率档位",
@@ -2434,14 +2446,14 @@
               "download_attempt_timeout": {
                 "description": "单次公网图片下载超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时单次下载尝试的超时时间，单位秒；默认 30 秒。",
-                "default": 30
+                "hint": "从此供应商返回的 URL 下载生成图时，每次尝试默认最多等待 60 秒。",
+                "default": 60
               },
               "download_total_timeout": {
                 "description": "公网图片下载总超时",
                 "type": "int",
-                "hint": "供应商返回图片 URL 时包含重试在内的单张图片下载总预算，单位秒；默认 45 秒。",
-                "default": 45
+                "hint": "从此供应商返回的 URL 下载单张生成图时，含重试在内默认最多等待 120 秒。",
+                "default": 120
               },
               "resolution": {
                 "description": "图像分辨率档位",
