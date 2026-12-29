@@ -436,7 +436,7 @@ async def test_stack_cancel_running_job_frees_slot_without_refund(tmp_path):
         @scheduled_generation
         async def generate_image(self, config=None, **kwargs):
             started.set()
-            await asyncio.sleep(30)
+            await asyncio.Event().wait()
 
     service = make_stack(tmp_path, HangingClient(fifo), limiter, fifo)
     try:

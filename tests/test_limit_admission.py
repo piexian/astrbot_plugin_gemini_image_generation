@@ -706,7 +706,7 @@ async def test_terminate_cancels_media_task_before_closing_library(command_plugi
 
     async def slow_register():
         started.set()
-        await asyncio.sleep(30)
+        await asyncio.Event().wait()
 
     plugin._keyword_media_task = asyncio.create_task(slow_register())
     await started.wait()

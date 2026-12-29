@@ -126,3 +126,16 @@ except ModuleNotFoundError as exc:
     mcp_module.types.CallToolResult = _CallToolResult
     sys.modules["mcp"] = mcp_module
     sys.modules["mcp.types"] = mcp_module.types
+
+
+def pytest_sessionstart(session) -> None:
+    """测试进程关闭 SQLite 磁盘 fsync，保持 WAL 与权限语义不变以消除无谓 I/O 等待。"""
+    from tl.core.job_store import SQLiteJobStore
+
+    original_configure = SQLiteJobStore._configure_connection
+
+    def _fast_configure(self: SQLiteJobStore) -> None:
+        original_configure(self)
+        self._connection.execute("PRAGMA synchronous=OFF")
+
+    SQLiteJobStore._configure_connection = _fast_configure

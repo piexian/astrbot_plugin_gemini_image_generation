@@ -242,12 +242,12 @@ async def test_cancel_after_deadline_is_reported_as_timeout(tmp_path):
     provider = _BlockingExecuteProvider()
     scheduler, _ = make_scheduler(tmp_path, provider)
     try:
-        req = request(timeout=0.5)
+        req = request(timeout=0.06)
         handle = await scheduler.submit(req)
         await asyncio.wait_for(provider.started.wait(), timeout=2.0)
         # 截止时间已过但路由器宽限期仍在运行时，内部取消必须按超时收尾。
         remaining = (req.deadline_at - datetime.now(timezone.utc)).total_seconds()
-        await asyncio.sleep(max(0.0, remaining) + 0.05)
+        await asyncio.sleep(max(0.0, remaining) + 0.02)
         assert not scheduler._tasks[handle.job_id].done()
         scheduler._tasks[handle.job_id].cancel()
         result = await scheduler.wait(handle.job_id)
@@ -263,11 +263,11 @@ async def test_user_cancel_after_deadline_stays_cancelled(tmp_path):
     provider = _BlockingExecuteProvider()
     scheduler, _ = make_scheduler(tmp_path, provider)
     try:
-        req = request(timeout=0.5)
+        req = request(timeout=0.06)
         handle = await scheduler.submit(req)
         await asyncio.wait_for(provider.started.wait(), timeout=2.0)
         remaining = (req.deadline_at - datetime.now(timezone.utc)).total_seconds()
-        await asyncio.sleep(max(0.0, remaining) + 0.05)
+        await asyncio.sleep(max(0.0, remaining) + 0.02)
         snapshot = await scheduler.cancel(handle.job_id)
         assert snapshot.state is JobState.CANCELLED
         result = await scheduler.wait(handle.job_id)
@@ -283,11 +283,11 @@ async def test_shutdown_after_deadline_reports_interrupted(tmp_path):
     provider = _BlockingExecuteProvider()
     scheduler, _ = make_scheduler(tmp_path, provider, observers=[observer])
     try:
-        req = request(timeout=0.5)
+        req = request(timeout=0.06)
         await scheduler.submit(req)
         await asyncio.wait_for(provider.started.wait(), timeout=2.0)
         remaining = (req.deadline_at - datetime.now(timezone.utc)).total_seconds()
-        await asyncio.sleep(max(0.0, remaining) + 0.05)
+        await asyncio.sleep(max(0.0, remaining) + 0.02)
         # 关闭导致的取消即便已经过了截止时间，也算中断，不能误报成超时失败。
         await scheduler.close()
         assert observer.events[-1][2] is JobState.INTERRUPTED
@@ -300,13 +300,13 @@ async def test_shutdown_after_deadline_reports_interrupted(tmp_path):
 async def test_lease_write_timeout_reports_deadline_exceeded(tmp_path):
     class SlowLeaseStore(SQLiteJobStore):
         async def add_lease(self, lease):
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.15)
             return await super().add_lease(lease)
 
     store = SlowLeaseStore(tmp_path)
     scheduler = JobScheduler(store, provider=FakeProvider())
     try:
-        handle = await scheduler.submit(request(timeout=0.05))
+        handle = await scheduler.submit(request(timeout=0.03))
         result = await scheduler.wait(handle.job_id)
         # 写库等待被截止时间打断时记超时失败，并留下运行时错误事件。
         assert result.state is JobState.FAILED
@@ -390,14 +390,14 @@ async def test_heartbeat_keeps_long_provider_owner_live(tmp_path):
     scheduler, store = make_scheduler(
         tmp_path,
         provider,
-        heartbeat_interval=0.05,
+        heartbeat_interval=0.02,
     )
     second = None
     try:
         handle = await scheduler.submit(request(timeout=2.0))
         await provider.started.wait()
-        await asyncio.sleep(0.3)
-        second = SQLiteJobStore(tmp_path, stale_owner_timeout=0.2)
+        await asyncio.sleep(0.09)
+        second = SQLiteJobStore(tmp_path, stale_owner_timeout=0.06)
         snapshot = await second.get(handle.job_id)
         assert snapshot is not None
         assert snapshot.state is JobState.RUNNING
@@ -437,7 +437,7 @@ class RouterCandidateProvider:
     async def send(self, request, attempt, *, url, headers, body_factory):
         self.send_count += 1
         if self.hang:
-            await asyncio.sleep(30)
+            await asyncio.Event().wait()
         if self.send_error is not None:
             raise self.send_error
         return {"attempt": body_factory()["attempt"]}
@@ -973,7 +973,7 @@ class RecordingObserver:
         if hook == self._raise_in:
             raise RuntimeError(f"{hook} broken")
         if hook == self._hang_in:
-            await asyncio.sleep(5)
+            await asyncio.Event().wait()
 
     async def job_accepted(self, job):
         self.events.append(("accepted", job.job_id, job.state))
@@ -1063,7 +1063,7 @@ async def test_observer_failure_does_not_affect_job_or_other_observers(tmp_path,
     )
     healthy = RecordingObserver("healthy")
     scheduler, _ = make_scheduler(
-        tmp_path, FakeProvider(), observers=[broken, healthy], observer_timeout=0.3
+        tmp_path, FakeProvider(), observers=[broken, healthy], observer_timeout=0.05
     )
     try:
         handle = await scheduler.submit(request())
@@ -1761,7 +1761,7 @@ class AcceptHangObserver:
 
     async def job_accepted(self, job):
         self.entered.set()
-        await asyncio.sleep(30)
+        await asyncio.Event().wait()
 
     async def job_finished(self, job):
         self.finished.append(job.state)
@@ -1943,7 +1943,7 @@ async def test_deadline_preserves_committed_lease_write_outcome(tmp_path):
 
                 def delayed_operation():
                     result = operation()
-                    time.sleep(0.5)
+                    time.sleep(0.08)
                     return result
 
                 return await super()._run_write(delayed_operation)
@@ -1952,7 +1952,7 @@ async def test_deadline_preserves_committed_lease_write_outcome(tmp_path):
     store = SlowAddLeaseStore(tmp_path)
     scheduler = JobScheduler(store, provider=FakeProvider())
     try:
-        handle = await scheduler.submit(request(timeout=0.2))
+        handle = await scheduler.submit(request(timeout=0.03))
         result = await scheduler.wait(handle.job_id)
         # 截止时间到期引发的取消按超时收尾，仍是失败终态。
         assert result.state is JobState.FAILED

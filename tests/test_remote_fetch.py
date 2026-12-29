@@ -54,7 +54,7 @@ def _app() -> web.Application:
         raise web.HTTPFound("/img.png")
 
     async def slow(request: web.Request) -> web.Response:
-        await asyncio.sleep(1)
+        await asyncio.sleep(0.5)
         return web.Response(body=b"late")
 
     async def missing(request: web.Request) -> web.Response:
@@ -155,7 +155,7 @@ async def test_deadline_in_past_rejected() -> None:
 async def test_deadline_truncates_slow_response() -> None:
     server = await _start(_app())
     try:
-        deadline = datetime.now(timezone.utc) + timedelta(seconds=1)
+        deadline = datetime.now(timezone.utc) + timedelta(milliseconds=50)
         with pytest.raises(RemoteFetchTimeoutError):
             await _service().fetch(str(server.make_url("/slow")), deadline_at=deadline)
     finally:

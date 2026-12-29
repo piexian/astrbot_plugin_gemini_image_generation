@@ -381,7 +381,9 @@ async def test_poll_transport_error_continues_same_task(exc) -> None:
 @pytest.mark.asyncio
 async def test_rebuild_accepts_is_retry_and_poll_uses_current_key() -> None:
     provider = XAIProvider()
-    config = _make_config()
+    config = _make_config(
+        provider_settings={"model": "grok-imagine-image-2.0", "poll_interval": 0.001}
+    )
     # tl_api 重建分支同步后的状态：config.api_key 为轮换后的 Key
     config.api_key = "key-B"
     request = await provider.build_request(

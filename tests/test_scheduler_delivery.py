@@ -178,7 +178,7 @@ async def test_delivery_failure_ends_partial_and_keeps_result(tmp_path, failure)
         tmp_path,
         StaticArtifactsProvider(("/tmp/runtime/out.png",)),
         observers=[LogObserver(log)],
-        delivery_timeout=0.3,
+        delivery_timeout=0.05,
     )
     delivery = RecordingDelivery(
         store,
@@ -674,7 +674,7 @@ async def test_deliver_failure_errors_are_only_logged(tmp_path, failure):
         FakeProvider(failures=100),
         observers=[LogObserver(log)],
         retry_backoff=0.01,
-        delivery_timeout=0.3,
+        delivery_timeout=0.05,
     )
     delivery = RecordingDelivery(
         store,
