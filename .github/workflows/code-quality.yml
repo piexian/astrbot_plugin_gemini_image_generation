@@ -67,7 +67,6 @@ jobs:
                 docs/*|*.md|LICENSE|.gitignore|plans/*) ;;
                 frontend/*|views/*|.astrbot-plugin/*)
                   frontend=true
-                  code=true
                   ;;
                 metadata.yaml)
                   metadata=true
@@ -127,7 +126,7 @@ jobs:
         run: |
           python -m pip install 'astrbot==4.30.4'
           python scripts/package_plugin.py "$GEMINI_PLUGIN_ZIP"
-          pytest --noconftest -q tests/native_image_service_probe.py
+          pytest --noconftest -q scripts/native_image_service_probe.py
 
   frontend:
     needs: changes
