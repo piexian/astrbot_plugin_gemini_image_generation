@@ -63,7 +63,7 @@ pyright --pythonpath "$(which python)"
 
 - 纯文档改动（`docs/**`、`*.md`、`LICENSE`、`plans/**`）：五个检查全部以跳过状态通过，等同成功。
 - Python、`_conf_schema.json`、`templates/**` 或本工作流自身改动：运行 `Pytest`、`Lint & Format`、`Type Check (Pyright)`、`Syntax Check`。
-- `frontend/**`、`views/**`、`.astrbot-plugin/**` 改动：运行 `Frontend (Vue & Vite+)`（i18n 守门与沙箱验证已并入前端 Vitest 套件，不再触发 Python `Pytest`）。
+- `frontend/**`、`views/**`、`.astrbot-plugin/**` 改动：运行 `Frontend (Vue & Vite+)`（i18n 与图片加载边界守门已并入前端 Vitest 套件；发布包沙箱探针仍由 Python `Pytest` 任务单独执行）。
 - `metadata.yaml`、`_conf_schema.json` 改动：运行 `Metadata Check`。
 - `workflow_dispatch` 手动触发：全部运行。
 
