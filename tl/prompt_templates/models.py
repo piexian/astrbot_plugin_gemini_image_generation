@@ -11,7 +11,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from ipaddress import ip_address
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import quote, urlsplit
 
 _ID_RE = re.compile(r"^[a-z0-9_-]{1,48}$")
@@ -84,7 +84,7 @@ def _has_forbidden_control(value: str) -> bool:
     return any(_is_control(char) and char not in "\n\r\t" for char in value)
 
 
-def _fail(field_name: str, message: str) -> None:
+def _fail(field_name: str, message: str) -> NoReturn:
     raise TemplateValidationError(field_name, message)
 
 

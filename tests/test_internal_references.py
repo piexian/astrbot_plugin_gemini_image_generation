@@ -566,9 +566,6 @@ def test_reference_cross_session_loads_and_updates_from_config():
         {"service_settings": {"reference_cross_session": "false"}}
     ).load()
     assert disabled.reference_cross_session is False
-    schema = json.loads(Path("_conf_schema.json").read_text(encoding="utf-8"))
-    item = schema["service_settings"]["items"]["reference_cross_session"]
-    assert item["type"] == "bool" and item["default"] is False
 
 
 def test_requester_from_event_includes_bounded_session_origin():

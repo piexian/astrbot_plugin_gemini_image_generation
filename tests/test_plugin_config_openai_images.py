@@ -3,6 +3,9 @@ from __future__ import annotations
 import pytest
 
 from tl import plugin_config
+from tl.api_types import ApiRequestConfig
+from tl.openai_image_size import validate_custom_size
+from tl.tl_api import GeminiAPIClient
 
 
 class _DummyLogger:
@@ -164,3 +167,89 @@ def test_retired_stepfun_provider_silently_ignored(logger) -> None:
     assert not any("未知供应商" in m for m in cfg.provider_config_errors)
     assert logger.errors == []
     assert any("已下线" in m for m in logger.infos)
+
+
+def test_validate_custom_size_reports_real_constraint_after_normalization() -> None:
+    with pytest.raises(ValueError, match="16 的倍数"):
+        validate_custom_size("2048×1080")
+
+
+def test_build_candidate_config_drops_reference_images_when_disabled() -> None:
+    candidate = type(
+        "Candidate",
+        (),
+        {
+            "id": "google#1",
+            "api_type": "google",
+            "model": "gemini-3-pro-image-preview",
+            "api_base": "",
+            "settings": {"max_reference_images": 0},
+        },
+    )()
+    client = GeminiAPIClient(["key"])
+    config = ApiRequestConfig(
+        model="",
+        prompt="test",
+        api_type="",
+        reference_images=["a", "b"],
+    )
+
+    candidate_config = client._build_candidate_config(config, candidate)
+
+    assert candidate_config.reference_images is None
+
+
+def test_all_entries_disabled_produces_no_candidates() -> None:
+    raw = {
+        "provider_settings": {
+            "provider_overrides": [
+                {
+                    "__template_key": "google",
+                    "priority": 0,
+                    "api_keys": ["test-key"],
+                    "model": "gemini-3-pro-image-preview",
+                    "enabled": False,
+                },
+                {
+                    "__template_key": "google",
+                    "priority": 0,
+                    "api_keys": ["test-key"],
+                    "model": "another",
+                    "enabled": False,
+                },
+            ]
+        }
+    }
+    config = plugin_config.ConfigLoader(raw).load()
+
+    assert config.provider_candidates == []
+    assert any("未找到任何有效供应商配置" in e for e in config.provider_config_errors)
+
+
+def test_disabled_entry_same_provider_type_keeps_channel_active() -> None:
+    """同渠道下禁用一条不影响另一条。"""
+    raw = {
+        "provider_settings": {
+            "provider_overrides": [
+                {
+                    "__template_key": "google",
+                    "priority": 10,
+                    "api_keys": ["test-key"],
+                    "model": "high-prio-disabled",
+                    "enabled": False,
+                },
+                {
+                    "__template_key": "google",
+                    "priority": 0,
+                    "api_keys": ["test-key"],
+                    "model": "low-prio-enabled",
+                    "enabled": True,
+                },
+            ]
+        }
+    }
+    config = plugin_config.ConfigLoader(raw).load()
+
+    assert len(config.provider_candidates) == 1
+    assert config.provider_candidates[0].model == "low-prio-enabled"
+    assert "google" in config.provider_polling

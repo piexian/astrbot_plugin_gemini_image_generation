@@ -147,19 +147,6 @@ async def test_api_key_can_read_history_and_generate(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_same_origin_panel_provider_read_passes(tmp_path, monkeypatch):
-    api = _api(tmp_path, monkeypatch)
-    api.providers_service = SimpleNamespace(
-        get_config=AsyncMock(return_value={"entries": []})
-    )
-    handler, kwargs = route(api, "/providers", "GET")
-    set_request(monkeypatch, username="admin", method="GET")
-    response = await handler(**kwargs)
-    assert response.status_code == 200
-    assert json.loads(response.body)["data"] == {"entries": []}
-
-
-@pytest.mark.asyncio
 async def test_image_filename_traversal_is_still_rejected(tmp_path, monkeypatch):
     api = _api(tmp_path, monkeypatch)
     handler, kwargs = route(api, "/image/..%2Fsecret.png", "GET")

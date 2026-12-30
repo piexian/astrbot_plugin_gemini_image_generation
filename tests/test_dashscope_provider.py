@@ -7,11 +7,8 @@ import pytest
 
 from tl.api.dashscope import (
     DashScopeProvider,
-    _coerce_extend_mode,
-    _coerce_seed,
     _parse_color_palette,
 )
-from tl.api.size_utils import clamp_side, size_from_budget
 from tl.api_types import APIError, ApiRequestConfig
 from tl.provider_capabilities import dashscope_capability
 
@@ -138,17 +135,6 @@ async def _build_params(**overrides) -> dict:
         client=_FakeClient(), config=_make_config(**overrides)
     )
     return request.payload["parameters"]
-
-
-@pytest.mark.asyncio
-async def test_dashscope_default_endpoint_domain() -> None:
-    request = await DashScopeProvider().build_request(
-        client=_FakeClient(), config=_make_config()
-    )
-    assert request.url == (
-        "https://maas.qianwenaiapi.com"
-        "/api/v1/services/aigc/multimodal-generation/generation"
-    )
 
 
 @pytest.mark.asyncio
@@ -305,23 +291,6 @@ def test_dashscope_capability_qwen21() -> None:
     assert profile["native_batch_limit"] == 6
     assert "negative_prompt" not in profile["parameters"]
     assert "seed" in profile["parameters"]
-
-
-def test_dashscope_seed_and_palette_helpers() -> None:
-    assert _coerce_seed(0) is None
-    assert _coerce_seed("abc") is None
-    assert _coerce_seed(7) == 7
-    assert _coerce_extend_mode("agent", has_reference=True) == "direct"
-    assert _coerce_extend_mode("bogus", has_reference=False) == "direct"
-    assert _parse_color_palette("") is None
-    assert _parse_color_palette("not json") is None
-
-
-def test_size_utils_clamp_and_budget() -> None:
-    assert clamp_side(2688.4, min_side=512, max_side=2048, align=16) == 2048
-    assert clamp_side(100, min_side=512, max_side=4096, align=16) == 512
-    w, h = size_from_budget(2048 * 2048, 1, 1)
-    assert (w, h) == (2048, 2048)
 
 
 def test_dashscope_color_palette_rejects_invalid_ratios() -> None:

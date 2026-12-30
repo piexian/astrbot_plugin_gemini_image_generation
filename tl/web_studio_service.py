@@ -159,6 +159,7 @@ class WebStudioService:
     ) -> None:
         self.api_client = api_client
         self.rate_limiter = rate_limiter
+        self.provider_runtime: Any = None
         self._v2_service_provider = v2_service_provider
         self.reference_library = reference_library
         self.tracker = tracker
@@ -478,7 +479,7 @@ class WebStudioService:
         record = self.tracker.get(reuse_job_id)
         if record is None or record.get("status") not in TERMINAL_STATUSES:
             raise StudioServiceError("reuse_job_id 不存在或尚未结束")
-        defaults = {"prompt": record.get("prompt") or ""}
+        defaults: dict[str, Any] = {"prompt": record.get("prompt") or ""}
         defaults.update(record.get("params") or {})
         merged = defaults
         for key, value in payload.items():
@@ -527,9 +528,12 @@ class WebStudioService:
                             if all(
                                 not isinstance(bound, int)
                                 or (
-                                    value >= bound
-                                    if key == "minimum"
-                                    else value <= bound
+                                    isinstance(value, int)
+                                    and (
+                                        value >= bound
+                                        if key == "minimum"
+                                        else value <= bound
+                                    )
                                 )
                                 for key, bound in candidate_capability(candidate)
                                 .get("parameters", {})
@@ -558,7 +562,7 @@ class WebStudioService:
             )
             inherited = merged["generation_settings"]
             retained = {}
-            if candidates:
+            if candidates and isinstance(inherited, dict):
                 for name, value in inherited.items():
                     try:
                         retained.update(
@@ -1284,7 +1288,9 @@ class WebStudioService:
             async with self.tracker.edit_archive(job_id) as record:
                 images = record["images"]
                 entries = record["source_images"]
-                entry = next((item for item in entries if item["url"] == source), None)
+                entry: dict[str, Any] | None = next(
+                    (item for item in entries if item["url"] == source), None
+                )
                 old_name = entry["image"] if entry else None
                 if old_name not in images:
                     old_name = None

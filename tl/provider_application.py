@@ -170,7 +170,7 @@ class ProviderApplication:
             raise StudioServiceError(
                 "供应商参数校验失败，请检查模型及相关配置字段"
             ) from exc
-        names = set(_PROVIDER_FIELDS)
+        names: set[str] = set(_PROVIDER_FIELDS)
         names.update(
             spec.settings_attr for spec in iter_provider_specs() if spec.settings_attr
         )

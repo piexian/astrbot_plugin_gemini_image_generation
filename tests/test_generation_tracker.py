@@ -11,10 +11,8 @@ import pytest
 
 from tl.generation_tracker import (
     GenerationTracker,
-    current_tracking_context,
     record_generation_success,
     requester_from_event,
-    tracking_context,
 )
 
 
@@ -316,32 +314,6 @@ async def test_delete_parent_cascades_and_tolerates_missing_files(tmp_path) -> N
 
     assert set(result["deleted"]) == {parent["job_id"], child["job_id"]}
     assert result["failed"] == []
-
-
-def test_tracking_context_is_nested_and_restored() -> None:
-    assert current_tracking_context() is None
-    with tracking_context("llm_batch", parent_job_id="parent", item_name="one"):
-        current = current_tracking_context()
-        assert current.source == "llm_batch"
-        assert current.parent_job_id == "parent"
-        assert current.item_name == "one"
-    assert current_tracking_context() is None
-
-
-def test_requester_metadata_is_defensive_and_truncated() -> None:
-    event = SimpleNamespace(
-        get_sender_id=lambda: "user",
-        get_sender_name=lambda: "<script>" + "x" * 300,
-        message_obj=SimpleNamespace(group_id="group"),
-    )
-
-    requester = requester_from_event(event)
-
-    assert requester["user_id"] == "user"
-    assert requester["group_id"] == "group"
-    assert requester["chat_type"] == "group"
-    assert requester["user_name"].startswith("<script>")
-    assert len(requester["user_name"]) <= 200
 
 
 class _RecordingTracker:

@@ -7,14 +7,17 @@ from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
+from typing import Any
 
 from .api_types import APIError
 
-_PROGRESS = ContextVar("generation_progress", default=None)
-_PREVIEW = ContextVar("generation_preview", default=None)
-_COUNT = ContextVar("generation_count", default=None)
-_RESERVATION = ContextVar("generation_reservation", default=None)
-_RESERVATION_PERSISTENT = ContextVar("generation_reservation_persistent", default=False)
+_PROGRESS: ContextVar[Any] = ContextVar("generation_progress", default=None)
+_PREVIEW: ContextVar[Any] = ContextVar("generation_preview", default=None)
+_COUNT: ContextVar[Any] = ContextVar("generation_count", default=None)
+_RESERVATION: ContextVar[Any] = ContextVar("generation_reservation", default=None)
+_RESERVATION_PERSISTENT: ContextVar[bool] = ContextVar(
+    "generation_reservation_persistent", default=False
+)
 
 
 @contextmanager

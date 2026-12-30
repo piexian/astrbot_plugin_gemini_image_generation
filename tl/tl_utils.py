@@ -11,6 +11,7 @@ import urllib.parse
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import aiohttp
@@ -225,6 +226,8 @@ def _build_qq_official_avatar_url(event, user_id: str) -> str | None:
         return None
 
     if platform_name in _QQ_OFFICIAL_V2_PLATFORMS:
+        if bot is None:
+            return None
         url = bot.qq.avatar_url(openid, 640)
         return str(url or "") or None
 
@@ -315,7 +318,7 @@ class _LRUCache(OrderedDict):
             raise ValueError(f"maxsize 必须为非负整数，当前值为: {maxsize}")
         self.maxsize = maxsize
 
-    def get(self, key: str, default: str | None = None) -> str | None:
+    def get(self, key: str, default: Any = None) -> Any:
         if key in self:
             self.move_to_end(key)
             return self[key]
@@ -674,7 +677,8 @@ async def collect_image_sources(event, log_debug=logger.debug) -> list[str]:
                     file_val = getattr(comp, "file_", None) or getattr(
                         comp, "url", None
                     )
-                    add_source(file_val, origin)
+                    if isinstance(file_val, str) and file_val:
+                        add_source(file_val, origin)
                     continue
 
                 # 引用消息

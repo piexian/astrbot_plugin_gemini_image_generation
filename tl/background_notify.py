@@ -24,7 +24,7 @@ def _event_stopped(event: Any) -> bool:
         try:
             if get_extra("agent_stop_requested") is True:
                 return True
-            signal = get_extra("_background_stop_signal")
+            signal: Any = get_extra("_background_stop_signal")
             if signal is not None and signal.is_set():
                 return True
         except Exception:
@@ -51,7 +51,7 @@ def _mark_event_stopped(event: Any) -> None:
     get_extra = getattr(event, "get_extra", None)
     if callable(get_extra):
         try:
-            signal = get_extra("_background_stop_signal")
+            signal: Any = get_extra("_background_stop_signal")
             if signal is not None:
                 signal.set()
         except Exception:
@@ -63,7 +63,8 @@ async def cancel_unsettled_job(service: Any, job_id: str) -> bool:
     get_status = getattr(service, "get_status", None)
     if callable(get_status):
         try:
-            snapshot = await asyncio.shield(get_status(job_id))
+            status_awaitable: Any = get_status(job_id)
+            snapshot = await asyncio.shield(status_awaitable)
         except Exception:
             return False
         if snapshot is None:
@@ -83,7 +84,8 @@ async def cancel_unsettled_job(service: Any, job_id: str) -> bool:
         else {}
     )
     try:
-        result = await asyncio.shield(cancel(job_id, **kwargs))
+        cancel_awaitable: Any = cancel(job_id, **kwargs)
+        result = await asyncio.shield(cancel_awaitable)
     except (JobNotFoundError, StaleJobError):
         return False
     result_state = getattr(result, "state", None)

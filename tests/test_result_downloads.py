@@ -7,6 +7,7 @@ import importlib.util
 import json
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import aiohttp
 import pytest
@@ -18,6 +19,7 @@ from PIL import Image
 from tl.core.requests import GenerationRequest
 from tl.core.stack import build_generation_stack
 from tl.core.states import JobState
+from tl.download_settings import resolve_download_timeouts
 from tl.generation_tracker import GenerationTracker, record_generation_success
 from tl.plugin_config import PluginConfig, ProviderCandidate
 from tl.reference_library import ReferenceLibrary
@@ -26,20 +28,32 @@ from tl.v2_tracking import TrackerProjection
 from tl.web_studio_service import StudioServiceError, WebStudioService
 
 
-@pytest_asyncio.fixture
-async def downloads(tmp_path, monkeypatch):
-    # conftest 替换了 tl_utils，这里用真实的流式保存函数写入测试目录。
+def _load_real_tl_utils():
     source = Path(__file__).resolve().parents[1] / "tl" / "tl_utils.py"
     spec = importlib.util.spec_from_file_location("tl._download_utils", source)
     utils = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(utils)
-    monkeypatch.setattr(utils, "get_plugin_data_dir", lambda: tmp_path)
-    monkeypatch.setattr("tl.tl_api.save_image_stream", utils.save_image_stream)
+    return utils
+
+
+def _make_blue_png() -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(buf, "PNG")
+    return buf.getvalue()
+
+
+_REAL_TL_UTILS = _load_real_tl_utils()
+_BLUE_PNG_BYTES = _make_blue_png()
+
+
+@pytest_asyncio.fixture
+async def downloads(tmp_path, monkeypatch):
+    # conftest 替换了 tl_utils，这里用真实的流式保存函数写入测试目录。
+    monkeypatch.setattr(_REAL_TL_UTILS, "get_plugin_data_dir", lambda: tmp_path)
+    monkeypatch.setattr("tl.tl_api.save_image_stream", _REAL_TL_UTILS.save_image_stream)
     for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
         monkeypatch.delenv(key, raising=False)
 
-    image = BytesIO()
-    Image.new("RGB", (8, 8), "blue").save(image, "PNG")
     calls = []
     timeouts = []
     get = aiohttp.ClientSession.get
@@ -74,10 +88,10 @@ async def downloads(tmp_path, monkeypatch):
             first_request = False
             return web.Response(status=403)
         if request.path == "/slow.png":
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.15)
         if request.path == "/invalid.png":
             return web.Response(body=b"not-an-image", content_type="text/plain")
-        return web.Response(body=image.getvalue(), content_type="image/png")
+        return web.Response(body=_BLUE_PNG_BYTES, content_type="image/png")
 
     app = web.Application()
     app.router.add_post("/{name}/v1/images/generations", generate)
@@ -96,7 +110,7 @@ async def downloads(tmp_path, monkeypatch):
                     "download_total_timeout": total,
                 },
             )
-            for name, attempt, total in [("a", 2, 8), ("b", 8, 3), ("slow", 5, 0.1)]
+            for name, attempt, total in [("a", 2, 8), ("b", 8, 3), ("slow", 5, 0.05)]
         ]
         config = PluginConfig(
             provider_candidates=candidates[:2], provider_candidates_all=candidates
@@ -105,23 +119,33 @@ async def downloads(tmp_path, monkeypatch):
         client.set_provider_candidates(config.provider_candidates, candidates)
         tracker = GenerationTracker(tmp_path, 20)
         studio = WebStudioService(client, tracker, config, tmp_path)
-        service = build_generation_stack(
-            client,
-            [{"provider": "legacy", "model": "auto"}],
-            tmp_path / "store",
-            observers=[TrackerProjection(tracker, studio.archive_images)],
-        )
+        service_holder: list[object] = []
+
+        def get_service():
+            if not service_holder:
+                service_holder.append(
+                    build_generation_stack(
+                        client,
+                        [{"provider": "legacy", "model": "auto"}],
+                        tmp_path / "store",
+                        observers=[TrackerProjection(tracker, studio.archive_images)],
+                    )
+                )
+            return service_holder[0]
+
         try:
-            yield service, tracker, studio, calls, timeouts
+            yield get_service, tracker, studio, calls, timeouts
         finally:
-            await service.close()
+            if service_holder:
+                await service_holder[0].close()
             await tracker.close()
             await client.close()
 
 
 @pytest.mark.asyncio
 async def test_fill_uses_first_successful_candidate_for_each_url(downloads, tmp_path):
-    service, tracker, studio, calls, timeouts = downloads
+    get_service, tracker, studio, calls, timeouts = downloads
+    service = get_service()
     handle = await service.submit(
         GenerationRequest(
             prompt="fill",
@@ -160,7 +184,8 @@ async def test_fill_uses_first_successful_candidate_for_each_url(downloads, tmp_
 
 @pytest.mark.asyncio
 async def test_concurrent_signed_downloads_honor_studio_selection(downloads):
-    service, tracker, studio, calls, timeouts = downloads
+    get_service, tracker, studio, calls, timeouts = downloads
+    service = get_service()
 
     async def run(name):
         handle = await service.submit(
@@ -182,7 +207,7 @@ async def test_concurrent_signed_downloads_honor_studio_selection(downloads):
     assert fast.state is JobState.SUCCEEDED
     assert len(tracker.get(fast.job_id)["images"]) == 1
     assert not tracker.get(slow.job_id)["source_urls"]
-    assert dict(timeouts)["slow.png"] == pytest.approx(0.1, abs=0.01)
+    assert dict(timeouts)["slow.png"] == pytest.approx(0.05, abs=0.01)
 
 
 @pytest.mark.asyncio
@@ -464,3 +489,51 @@ async def test_rearchive_quota_failure_preserves_mapped_file_and_record(download
     assert tracker.get(job_id) == before
     assert path.read_bytes() == b"old"
     assert list(studio.gallery_dir.iterdir()) == [path]
+
+
+def test_resolve_download_timeouts_caps_attempt_to_total() -> None:
+    assert resolve_download_timeouts(
+        {"download_attempt_timeout": 60, "download_total_timeout": 10}
+    ) == (10.0, 10.0)
+
+
+@pytest.mark.asyncio
+async def test_legacy_image_download_uses_candidate_attempt_timeout() -> None:
+    seen: dict[str, object] = {}
+
+    class Response:
+        status = 503
+        reason = "busy"
+        headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def text(self):
+            return "busy"
+
+    class Session:
+        def get(self, _url, **kwargs):
+            seen.update(kwargs)
+            return Response()
+
+    client = GeminiAPIClient([])
+    request_config = SimpleNamespace(
+        provider_settings={
+            "download_attempt_timeout": 7,
+            "download_total_timeout": 20,
+        }
+    )
+
+    result = await client._download_image(
+        "https://example.test/image.png",
+        Session(),
+        request_config=request_config,
+    )
+
+    assert result == (None, None)
+    timeout = seen["timeout"]
+    assert timeout.total == 7.0

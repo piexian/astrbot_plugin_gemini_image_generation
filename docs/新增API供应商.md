@@ -251,7 +251,7 @@ ProviderSpec(
 |------|----------------|
 | `tl/provider_metadata.py` | `_PROVIDER_SPECS` 中新增 `ProviderSpec` |
 | `_conf_schema.json` | `provider_settings.provider_overrides.templates` 中新增模板 |
-| `tests/test_provider_registry.py` | spec、schema、provider path、hook path 一致性会自动覆盖；必要时补专属行为测试 |
+| `tests/test_provider_contracts.py` | 懒加载、provider path、hook path 与最小请求体契约会自动覆盖；必要时补专属行为测试 |
 | `docs/config.md` | 配置项说明、默认值、供应商行为差异 |
 | `README.md` | 多供应商列表和最小配置说明 |
 | `CHANGELOG.md` | 新增供应商、行为变更和兼容性说明 |
@@ -299,8 +299,8 @@ v2 通过 `LegacyClientAdapter` 包装现有 provider，不要求新增供应商
 - 返回 `url`、`b64_json`、本地路径等格式时不会重复发送同一图片。
 - 临时 URL、相对 URL、需要代理下载的 URL 已处理。
 - 配置模板能在 AstrBot WebUI 正常显示和保存。
-- `tests/test_provider_registry.py` 中的 spec/schema/path 一致性测试通过。
-- 运行 `ruff format .`、`ruff check .`、`python -m pytest`。
+- `tests/test_provider_contracts.py` 中的懒加载、spec 路径加载与最小请求体契约测试通过。
+- 运行 `ruff format .`、`ruff check .`、`pyright`、`python -m pytest`。
 
 ## 常见坑位
 

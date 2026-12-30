@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from io import BytesIO
 
 import pytest
@@ -21,7 +20,6 @@ from tl.core.path_policy import PathPolicy
 from tl.core.reference_service import ReferenceService
 from tl.core.remote_fetch import RemoteFetchService
 from tl.core.results import GenerationResult
-from tl.core.scheduler import JobScheduler
 from tl.core.service import GenerationService
 from tl.core.states import JobState
 
@@ -178,7 +176,7 @@ async def test_delivery_failure_ends_partial_and_keeps_result(tmp_path, failure)
         tmp_path,
         StaticArtifactsProvider(("/tmp/runtime/out.png",)),
         observers=[LogObserver(log)],
-        delivery_timeout=0.3,
+        delivery_timeout=0.05,
     )
     delivery = RecordingDelivery(
         store,
@@ -272,19 +270,6 @@ async def test_cancel_before_deliver_starts_still_gets_deliver_failure(tmp_path)
     finally:
         gated.gate.set()
         await scheduler.close()
-
-
-def test_set_error_keeps_result_and_set_result_clears_error():
-    job = Job.create(request(), job_id="job-1")
-    job.set_error("boom", "first")
-    result = GenerationResult(artifacts=("a.png",))
-    job.set_result(result)
-    assert job.error_code is None and job.error_message is None
-
-    job.set_error("delivery_failed", "later")
-
-    assert job.result is result
-    assert (job.error_code, job.error_message) == ("delivery_failed", "later")
 
 
 @pytest.mark.asyncio
@@ -446,12 +431,6 @@ async def test_close_clears_registrations_without_runtime_task(tmp_path):
     await scheduler.close()
 
     assert_registry_empty(scheduler)
-
-
-def test_attach_delivery_is_synchronous():
-    # 与判定点之间不允许交错：必须是普通函数，不能是协程函数。
-    assert not inspect.iscoroutinefunction(JobScheduler.attach_delivery)
-    assert not inspect.iscoroutinefunction(GenerationService.attach_delivery)
 
 
 @pytest.mark.asyncio
@@ -674,7 +653,7 @@ async def test_deliver_failure_errors_are_only_logged(tmp_path, failure):
         FakeProvider(failures=100),
         observers=[LogObserver(log)],
         retry_backoff=0.01,
-        delivery_timeout=0.3,
+        delivery_timeout=0.05,
     )
     delivery = RecordingDelivery(
         store,

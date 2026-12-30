@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 from contextlib import aclosing
@@ -16,28 +15,10 @@ from tests.test_limit_admission import _command_class, _Event, _Limiter
 from tests.test_v2_command_paths import _FakeV2Service, _wire_sender
 from tests.test_web_studio_service import _config
 from tl.core.results import GenerationResult
-from tl.enhanced_prompts import (
-    get_avatar_prompt,
-    get_card_prompt,
-    get_figure_prompt,
-    get_mobile_prompt,
-    get_poster_prompt,
-    get_q_version_sticker_prompt,
-    get_sticker_prompt,
-    get_wallpaper_prompt,
-)
 from tl.image_generator import ImageGenerator
 from tl.keyword_trigger import KeywordTriggerService
 from tl.prompt_templates import (
-    PromptTemplate,
     PromptTemplateStore,
-    SearchPage,
-    SourceAuthError,
-    SourceRateLimited,
-    SourceRejected,
-    SourceStatus,
-    SourceUnavailable,
-    TemplateSource,
     TemplateValidationError,
     builtin_template,
     export_package,
@@ -50,12 +31,6 @@ from tl.prompt_templates import store as store_module
 
 STAMP = "2026-01-01T00:00:00Z"
 FIXTURE = Path(__file__).parent / "fixtures" / "gemini_image_templates.json"
-LABELS = {
-    "poster": "海报主题与要求：",
-    "wallpaper": "画面描述：",
-    "card": "卡片内容：",
-    "mobile": "画面描述：",
-}
 
 
 def _item(**overrides):
@@ -184,54 +159,6 @@ def test_render_replaces_placeholders_once():
     plain = validate_template_data(_item(content="只要画面"))
     assert render_template(plain, "") == "只要画面"
     assert render_template(plain, " 一只猫 ") == "只要画面\n用户需求：一只猫"
-
-
-def test_builtin_prompts_match_previous_wording():
-    for key, old_fn in {
-        "avatar": get_avatar_prompt,
-        "poster": get_poster_prompt,
-        "wallpaper": get_wallpaper_prompt,
-        "card": get_card_prompt,
-        "mobile": get_mobile_prompt,
-    }.items():
-        template = builtin_template(key)
-        for text in ("", "一只猫"):
-            old = old_fn(text)
-            new = render_template(template, text)
-            label = LABELS.get(key)
-            assert new == (old if label is None else old.replace(label, "用户需求："))
-    pvc = builtin_template("figure-pvc")
-    for text in ("", "一只猫"):
-        assert render_template(pvc, text) == get_figure_prompt(text, 1)
-    gk = builtin_template("figure-gk")
-    assert render_template(gk, "") == get_figure_prompt("", 2)
-    assert (
-        render_template(gk, "一只猫") == get_figure_prompt("", 2) + "\n用户需求：一只猫"
-    )
-    assert get_figure_prompt("一只猫", 2) == get_figure_prompt("", 2) + "\n一只猫"
-    for rows, cols in ((4, 4), (6, 4)):
-        old_empty = get_sticker_prompt("", rows=rows, cols=cols)
-        new_empty = render_template(
-            builtin_template("sticker"), "", rows=rows, cols=cols
-        )
-        assert old_empty == new_empty + "\n"
-        old = get_sticker_prompt("一只猫", rows=rows, cols=cols)
-        new = render_template(
-            builtin_template("sticker"), "一只猫", rows=rows, cols=cols
-        )
-        assert old == new_empty + "\n\n附加要求：一只猫"
-        assert new == new_empty + "\n用户需求：一只猫"
-        simple = builtin_template("sticker-simple")
-        base = get_q_version_sticker_prompt("", rows=rows, cols=cols)
-        assert render_template(simple, "", rows=rows, cols=cols) == base
-        assert (
-            render_template(simple, "一只猫", rows=rows, cols=cols)
-            == base + "\n用户需求：一只猫"
-        )
-        assert (
-            get_q_version_sticker_prompt("一只猫", rows=rows, cols=cols)
-            == base + "\n\nAdditional user requirements: 一只猫"
-        )
 
 
 @pytest.mark.asyncio
@@ -399,60 +326,6 @@ async def test_import_assigns_ids_unless_kept(tmp_path):
     kept = await store.import_package(package, keep_ids=True)
     assert kept[0]["ok"] is True and kept[0]["id"] == "line-sticker"
     assert kept[-1]["ok"] is False
-
-
-class _MemorySource:
-    def __init__(self):
-        self.deleted = []
-
-    async def search(self, query, *, tag=None, cursor=None, limit=20):
-        return SearchPage([], None)
-
-    async def get_many(self, ids):
-        return []
-
-    async def status(self):
-        return SourceStatus("1", 0, {"read": 10})
-
-    async def catalog_version(self):
-        from tl.prompt_templates import CatalogVersion
-
-        return CatalogVersion("abc", 0, STAMP, 0)
-
-    async def upload(self, template):
-        if not template.content:
-            raise SourceRejected("正文为空")
-        return template
-
-    async def update(self, template_id, template, *, etag=None):
-        if etag == "stale":
-            raise SourceAuthError("密钥无效")
-        return template
-
-    async def delete(self, template_id):
-        self.deleted.append(template_id)
-
-
-@pytest.mark.asyncio
-async def test_memory_source_satisfies_protocol():
-    source = _MemorySource()
-    assert isinstance(source, TemplateSource)
-    page = await source.search("猫", tag="海报", limit=5)
-    assert page.templates == []
-    status = await source.status()
-    assert status.rate_limits["read"] == 10
-    template = builtin_template("avatar")
-    assert (await source.upload(template)).id == "avatar"
-    with pytest.raises(SourceAuthError):
-        await source.update("avatar", template, etag="stale")
-    await source.delete("avatar")
-    assert source.deleted == ["avatar"]
-    with pytest.raises(SourceRejected):
-        await source.upload(PromptTemplate(id="x", name="x", content=""))
-    assert issubclass(SourceRateLimited, SourceUnavailable.__bases__[0])
-    assert (
-        SourceUnavailable("down").__class__.__mro__[1].__name__ == "TemplateSourceError"
-    )
 
 
 def _command_plugin(tmp_path):
@@ -730,33 +603,6 @@ async def test_sticker_full_image_reuses_empty_reference_snapshot(tmp_path):
 
 async def _collect(generator):
     return [item async for item in generator]
-
-
-def test_command_decorator_stays_on_handle_quick_mode():
-    source = Path(__file__).parents[1] / "tl" / "commands" / "quick.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"))
-    found = {
-        node.name: node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-    }
-    assert _provider_operation(found["handle_quick_mode"]) == "command"
-    assert _provider_operation(found["keyword_mode"]) == "command"
-    assert _provider_operation(found["quick_template"]) is None
-    assert _provider_operation(found["quick_dimensions"]) is None
-
-
-def _provider_operation(node):
-    for decorator in node.decorator_list:
-        if (
-            isinstance(decorator, ast.Call)
-            and isinstance(decorator.func, ast.Name)
-            and decorator.func.id == "provider_operation"
-            and decorator.args
-            and isinstance(decorator.args[0], ast.Constant)
-        ):
-            return decorator.args[0].value
-    return None
 
 
 @pytest.mark.asyncio

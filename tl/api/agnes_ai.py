@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+from collections.abc import Callable
 from typing import Any
 
 import aiohttp
@@ -428,7 +429,7 @@ class AgnesAIProvider:
         session: aiohttp.ClientSession,
         request_config: ApiRequestConfig | None,
     ) -> str | None:
-        downloader = getattr(client, "_download_image", None)
+        downloader: Callable[..., Any] | None = getattr(client, "_download_image", None)
         if not callable(downloader):
             return None
         proxy_getter = getattr(client, "_request_http_proxy", None)

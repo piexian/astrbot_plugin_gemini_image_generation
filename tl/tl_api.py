@@ -65,7 +65,8 @@ def _header_value(headers: Any, name: str) -> str:
     items = getattr(headers, "items", None)
     if not callable(items):
         return ""
-    for key, value in items():
+    raw_items: Any = items()
+    for key, value in raw_items:
         if str(key).lower() == wanted and value is not None:
             return str(value)
     return ""
@@ -220,11 +221,11 @@ except ImportError:
     async def normalize_reference_image_input(
         image_input: Any,
         *,
-        image_cache_dir=None,
-        image_input_mode="force_base64",
-        session=None,
-        proxy=None,
-    ):
+        image_cache_dir: Path | None = None,
+        image_input_mode: str = "force_base64",
+        session: aiohttp.ClientSession | None = None,
+        proxy: str | None = None,
+    ) -> tuple[str | None, str | None]:
         return None, None
 
 
@@ -253,8 +254,22 @@ except ImportError:
         return None
 
     async def save_image_stream(
-        stream_reader, image_format: str = "png", target_path=None
-    ):
+        stream_reader: Any,
+        image_format: str = "png",
+        target_path: Path | None = None,
+    ) -> str | None:
+        return None
+
+    async def resolve_image_source_to_path(
+        source: str,
+        *,
+        image_input_mode: str = "force_base64",
+        api_client: Any = None,
+        download_qq_image_fn: Any = None,
+        event: Any = None,
+        is_valid_checker: Any = None,
+        logger_obj: Any = None,
+    ) -> str | None:
         return None
 
     def encode_file_to_base64(file_path, chunk_size: int = 65536) -> str:
@@ -306,6 +321,8 @@ class GeminiAPIClient:
 
         # KeyManager 实例（由主插件注入，用于多 Key 轮换和每日限额）
         self._key_manager = None
+        self.provider_runtime: Any = None
+        self.generation_scheduler: Any = None
         self.provider_candidates: list[Any] = []
         # 全部启用候选（含未入轮询表条目），仅供 route_all_candidates 的工作台请求路由
         self.provider_candidates_all: list[Any] = []
@@ -871,8 +888,8 @@ class GeminiAPIClient:
         config: ApiRequestConfig,
         max_retries: int = 3,
         total_timeout: int = 120,
-        per_retry_timeout: int = None,
-        max_total_time: int = None,
+        per_retry_timeout: int | None = None,
+        max_total_time: int | None = None,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         """
         生成图像
@@ -916,8 +933,8 @@ class GeminiAPIClient:
         config: ApiRequestConfig,
         max_retries: int = 3,
         total_timeout: int = 120,
-        per_retry_timeout: int = None,
-        max_total_time: int = None,
+        per_retry_timeout: int | None = None,
+        max_total_time: int | None = None,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         has_reference_images = bool(config.reference_images)
         last_error: APIError | None = None
@@ -1086,8 +1103,8 @@ class GeminiAPIClient:
         config: ApiRequestConfig,
         max_retries: int = 3,
         total_timeout: int = 120,
-        per_retry_timeout: int = None,
-        max_total_time: int = None,
+        per_retry_timeout: int | None = None,
+        max_total_time: int | None = None,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         # 单并发渠道：同一候选串行执行完整请求生命周期（含重试与轮询），
         # 不同候选（独立凭证）互不阻塞；成功/失败/超时/取消均经 async with 释放
@@ -1114,8 +1131,8 @@ class GeminiAPIClient:
         config: ApiRequestConfig,
         max_retries: int = 3,
         total_timeout: int = 120,
-        per_retry_timeout: int = None,
-        max_total_time: int = None,
+        per_retry_timeout: int | None = None,
+        max_total_time: int | None = None,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         keyless_candidate = candidate_is_keyless(
             config.api_type, config.provider_settings
@@ -1187,7 +1204,7 @@ class GeminiAPIClient:
         model: str,
         max_retries: int,
         total_timeout: int = 120,
-        api_base: str = None,
+        api_base: str | None = None,
         enable_smart_retry: bool = True,
         per_retry_timeout: int | None = None,
         max_total_time: int | None = None,
@@ -1272,6 +1289,9 @@ class GeminiAPIClient:
                     "轮换 API Key 失败，将继续使用当前 Key: %s",
                     redact_text(str(e))[:240],
                 )
+                return None
+
+            if not new_key:
                 return None
 
             updated = False
@@ -1539,8 +1559,8 @@ class GeminiAPIClient:
             return True
 
         # HTTP 状态码判断
-        if hasattr(exception, "status"):
-            status = exception.status
+        status = getattr(exception, "status", None)
+        if status is not None:
             # 可重试：408, 500, 502, 503, 504
             # 不可重试：401, 402, 403, 422, 429（速率限制）
             if status in [408, 500, 502, 503, 504]:
@@ -1560,7 +1580,7 @@ class GeminiAPIClient:
         model: str,
         *,
         timeout: aiohttp.ClientTimeout | None = None,
-        api_base: str = None,
+        api_base: str | None = None,
         request_config: ApiRequestConfig | None = None,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         """执行实际的HTTP请求"""
@@ -1802,6 +1822,8 @@ class GeminiAPIClient:
     def _first_usage_value(usage: dict[str, Any], keys: tuple[str, ...]) -> int:
         for key in keys:
             value = usage.get(key)
+            if value is None:
+                continue
             try:
                 token_count = int(value)
             except (TypeError, ValueError):
@@ -2010,14 +2032,14 @@ class GeminiAPIClient:
 
         appended = False
         download_proxy = self._request_http_proxy(request_config)
-        should_download_http = bool(session and self._request_has_proxy(request_config))
+        has_proxy = self._request_has_proxy(request_config)
         for text in texts:
             if not text:
                 continue
 
             http_urls = self._find_image_urls_in_text(text)
             for url in http_urls:
-                if should_download_http:
+                if session is not None and has_proxy:
                     _, image_path = await self._download_image(
                         url,
                         session,
@@ -2195,8 +2217,10 @@ class GeminiAPIClient:
                     max_retries,
                 )
 
-                request_proxy = (
-                    self._http_proxy if proxy is _DOWNLOAD_PROXY_DEFAULT else proxy
+                request_proxy: str | None = (
+                    self._http_proxy
+                    if proxy is _DOWNLOAD_PROXY_DEFAULT
+                    else (proxy if isinstance(proxy, str) else None)
                 )
 
                 async with session.get(

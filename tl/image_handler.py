@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import html
+import inspect
 import re
 import urllib.parse
 from pathlib import Path
@@ -254,9 +255,11 @@ class ImageHandler:
         except (TypeError, ValueError):
             normalized_message_id = message_id
         try:
-            response = await asyncio.wait_for(
-                call_action("get_msg", message_id=normalized_message_id), timeout=5.0
-            )
+            action_call = call_action("get_msg", message_id=normalized_message_id)
+            if inspect.isawaitable(action_call):
+                response = await asyncio.wait_for(action_call, timeout=5.0)
+            else:
+                response = action_call
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError as e:
@@ -424,9 +427,11 @@ class ImageHandler:
             return None
 
         try:
-            response = await asyncio.wait_for(
-                call_action("get_image", file=file_source), timeout=5.0
-            )
+            action_call = call_action("get_image", file=file_source)
+            if inspect.isawaitable(action_call):
+                response = await asyncio.wait_for(action_call, timeout=5.0)
+            else:
+                response = action_call
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError as e:
@@ -650,7 +655,7 @@ class ImageHandler:
             url = image_payload.get("url")
             if url:
                 before_url = len(message_images)
-                await handle_image_component(Image(url=str(url)), "引用消息")
+                await handle_image_component(Image(file=None, url=str(url)), "引用消息")
                 if len(message_images) > before_url:
                     return True
 
@@ -690,7 +695,7 @@ class ImageHandler:
                                 if url:
                                     before_url = len(message_images)
                                     await handle_image_component(
-                                        Image(url=str(url)), "引用消息"
+                                        Image(file=None, url=str(url)), "引用消息"
                                     )
                                     if len(message_images) > before_url:
                                         continue

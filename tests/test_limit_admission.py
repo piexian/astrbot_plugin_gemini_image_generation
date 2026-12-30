@@ -480,6 +480,7 @@ def _command_class():
         "v2_apply_result_to_config": v2_apply_result_to_config,
         # _ensure_v2_service 装配 v2 栈所需。
         "os": os,
+        "Path": Path,
         "build_generation_stack": build_generation_stack,
         "REFERENCE_IMAGE_CACHE_DIR": REFERENCE_IMAGE_CACHE_DIR,
         "RateLimiterQuota": RateLimiterQuota,
@@ -705,7 +706,7 @@ async def test_terminate_cancels_media_task_before_closing_library(command_plugi
 
     async def slow_register():
         started.set()
-        await asyncio.sleep(30)
+        await asyncio.Event().wait()
 
     plugin._keyword_media_task = asyncio.create_task(slow_register())
     await started.wait()

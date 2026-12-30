@@ -354,10 +354,10 @@ class ImageGenerationService:
 
         record = None
         task_id = None
+        manager = self.plugin.background_task_manager
         try:
             if self._state != "ready" or self.plugin.provider_runtime.closed:
                 raise PluginServiceError("service_closed", "服务正在关闭")
-            manager = self.plugin.background_task_manager
             record = await manager.create(
                 session_id=umo or "",
                 kind="plugin",

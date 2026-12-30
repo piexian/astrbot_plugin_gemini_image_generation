@@ -216,7 +216,7 @@ class StickerCutter:
             best_score = float("inf")
             for i, m_box in enumerate(main_boxes):
                 mx1, my1, mx2, my2 = m_box
-                dist = self._box_distance(a_box, tuple(m_box))
+                dist = self._box_distance(a_box, (mx1, my1, mx2, my2))
                 if dist > self.attach_max_gap:
                     continue
 
@@ -268,7 +268,7 @@ class StickerCutter:
 
                 main_boxes[best_idx] = [new_x1, new_y1, new_x2, new_y2]
 
-        return [tuple(b) for b in main_boxes]
+        return [(b[0], b[1], b[2], b[3]) for b in main_boxes]
 
     def _suppress_overlapping(
         self, boxes: list[Box], iou_threshold: float = 0.3

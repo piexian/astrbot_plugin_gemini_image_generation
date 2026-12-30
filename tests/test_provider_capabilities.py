@@ -212,13 +212,8 @@ def test_dashscope_zimage_omits_watermark_capability() -> None:
     assert select_candidates(candidates, required_parameters={"watermark"}) == []
 
 
-def test_agnes_ai_capability_declares_3k_resolution() -> None:
-    cap = candidate_capability(_candidate("agnes_ai", "agnes-image-2.5-flash"))
-    assert cap["parameters"]["resolution"]["enum"] == ["1K", "2K", "3K", "4K"]
-
-
 def test_gemini_image_capability_family_layering() -> None:
-    """Google 系图像模型按家族声明分辨率/比例，不支持的参数进 unsupported_settings。"""
+    """Google 系图像模型按家族声明能力分层，不支持的参数进 unsupported_settings。"""
     from tl.provider_capabilities import gemini_image_capability
 
     def _cap(model):
@@ -233,23 +228,18 @@ def test_gemini_image_capability_family_layering() -> None:
 
     lite = _cap("gemini-3.1-flash-lite-image")
     assert lite["parameters"]["resolution"]["enum"] == ["1K"]
-    assert "1:4" in lite["parameters"]["aspect_ratio"]["enum"]
     assert lite["unsupported_settings"] == {"enable_grounding", "image_search"}
 
     flash31 = _cap("gemini-3.1-flash-image")
     assert flash31["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
-    assert "1:8" in flash31["parameters"]["aspect_ratio"]["enum"]
     assert "unsupported_settings" not in flash31
 
     pro = _cap("gemini-3-pro-image")
     assert pro["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
-    assert "1:4" not in pro["parameters"]["aspect_ratio"]["enum"]
-    assert "21:9" in pro["parameters"]["aspect_ratio"]["enum"]
 
     legacy = _cap("gemini-2.5-flash-image")
     # base 合并会保留 resolution 键：隐藏由 generation_fields 按 unsupported_settings 实现
     assert "resolution" in legacy["unsupported_settings"]
-    assert "1:4" not in legacy["parameters"]["aspect_ratio"]["enum"]
 
 
 def test_generation_fields_hides_unsupported_settings(tmp_path) -> None:

@@ -1,0 +1,24 @@
+target-version = "py312"
+line-length = 88
+extend-exclude = ["plans", "docs", "templates"]
+
+[lint]
+select = ["F", "W", "E", "ASYNC", "C4", "Q", "I", "UP", "TID251"]
+ignore = [
+  "F403",
+  "F405",
+  "E501",
+  "ASYNC230",
+  "ASYNC240",
+  "ASYNC109",
+  "UP017",
+  "UP041",
+  "UP042",
+  "UP047",
+]
+
+[lint.per-file-ignores]
+"__init__.py" = ["F401"]
+
+[lint.flake8-tidy-imports.banned-api]
+"logging".msg = "禁止直接使用标准库 logging，请从 astrbot.api 导入 logger"

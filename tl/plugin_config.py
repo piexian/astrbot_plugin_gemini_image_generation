@@ -321,7 +321,7 @@ class ConfigLoader:
         import os
 
         marker_path = self._get_migration_marker_path()
-        if not marker_path:
+        if not marker_path or not self._data_dir:
             return
         try:
             os.makedirs(self._data_dir, exist_ok=True)

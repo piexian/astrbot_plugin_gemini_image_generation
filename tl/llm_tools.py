@@ -725,8 +725,11 @@ async def _prepare_batch_tasks(
         prompt = str(item.get("prompt") or "").strip()
         if not prompt and not str(item.get("template") or "").strip():
             return None, f"批量任务 {name} 缺少 prompt 或 template"
+        raw_image_count = item.get("image_count")
         try:
-            image_count = int(item.get("image_count"))
+            if raw_image_count is None:
+                raise TypeError
+            image_count = int(raw_image_count)
         except (TypeError, ValueError):
             return None, f"批量任务 {name} 的 image_count 必须是整数"
         if not 1 <= image_count <= int(plugin.cfg.batch_max_images_per_task):
@@ -972,7 +975,7 @@ async def _run_single_native(
             message=record_message,
             after_bind=_finalize_record,
         )
-    task_id = record["task_id"]
+    task_id = record["task_id"] if record is not None else None
     if (
         job_result.state not in (JobState.SUCCEEDED, JobState.PARTIAL)
         or job_result.result is None
@@ -1534,8 +1537,8 @@ async def _prepare_single_request(
     if not isinstance(raw_references, list):
         return None, "❌ references 必须是字符串数组"
     references, error = await _resolve_tool_references(plugin, event, raw_references)
-    if error:
-        return None, error
+    if error or references is None:
+        return None, error or "❌ 参考图解析失败"
     # 关键词 auto 注入先于模板缺图判断：命中绑定可满足 requires=required。
     references, keyword_append, keyword_notice = _expand_tool_keywords(
         plugin, raw_prompt, references
@@ -1641,7 +1644,7 @@ class GeminiImageBatchTool(FunctionTool[AstrAgentContext]):
     """Run named image-generation tasks in the background."""
 
     name: str = "gemini_image_batch"
-    handler_module_path: str = "astrbot_plugin_gemini_image_generation"
+    handler_module_path: str | None = "astrbot_plugin_gemini_image_generation"
     description: str = Field(
         default=(
             "后台批量生成多项图片。每项使用唯一 name、prompt、image_count；"
@@ -1691,7 +1694,7 @@ class GeminiImageGenerationTool(FunctionTool[AstrAgentContext]):
     """通过宿主原生后台任务生成或修改图片。"""
 
     name: str = "gemini_image_generation"
-    handler_module_path: str = "astrbot_plugin_gemini_image_generation"
+    handler_module_path: str | None = "astrbot_plugin_gemini_image_generation"
     description: str = Field(default_factory=str)
     parameters: dict = Field(default_factory=dict)
 
@@ -1724,8 +1727,8 @@ class GeminiImageGenerationTool(FunctionTool[AstrAgentContext]):
         if not prompt and not str(kwargs.get("template") or "").strip():
             return "❌ 缺少必填参数：单图模式的图像描述不能为空"
         single, error = await _prepare_single_request(plugin, event, kwargs, prompt)
-        if error:
-            return error
+        if error or single is None:
+            return error or "❌ 参数无效"
         prompt = single.prompt
         template_id = single.template_id
         provider = single.provider

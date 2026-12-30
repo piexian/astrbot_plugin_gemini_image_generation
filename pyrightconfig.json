@@ -1,0 +1,18 @@
+{
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "basic",
+  "include": [
+    "main.py",
+    "service_protocol.py",
+    "tl"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    "plans",
+    "docs",
+    "templates",
+    "tests",
+    "frontend",
+    "views"
+  ]
+}

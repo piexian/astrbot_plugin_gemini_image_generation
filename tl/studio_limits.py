@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -175,8 +176,12 @@ class StudioLimitsService:
                     "现有配置格式无效，请先在插件配置中修正，避免覆盖无法展示的规则",
                     status_code=409,
                 )
-            save_async = getattr(self.raw_config, "save_config_async", None)
-            save_sync = getattr(self.raw_config, "save_config", None)
+            save_async: Callable[..., Any] | None = getattr(
+                self.raw_config, "save_config_async", None
+            )
+            save_sync: Callable[..., Any] | None = getattr(
+                self.raw_config, "save_config", None
+            )
             if not callable(save_async) and not callable(save_sync):
                 raise StudioServiceError(
                     "当前宿主不提供配置保存接口，限流配置只读", status_code=503
@@ -199,8 +204,10 @@ class StudioLimitsService:
                 update = {"limit_settings": merged}
                 if callable(save_async):
                     committed = await save_async(update)
-                else:
+                elif callable(save_sync):
                     committed = await asyncio.to_thread(save_sync, update)
+                else:
+                    committed = False
             except Exception as exc:
                 if self.raw_config.get("limit_settings") == merged:
                     self.raw_config["limit_settings"] = previous
@@ -248,7 +255,7 @@ class StudioLimitsService:
         async with db.get_db() as session:
             result = await session.execute(select(ConversationV2.user_id).distinct())
             umos = {str(row[0]) for row in result.fetchall() if row[0]}
-        alias_getter = getattr(db, "get_umo_aliases", None)
+        alias_getter: Callable[..., Any] | None = getattr(db, "get_umo_aliases", None)
         aliases = await alias_getter() if callable(alias_getter) else []
         alias_map = {str(alias.umo): alias for alias in aliases if alias.umo}
         umos.update(alias_map)

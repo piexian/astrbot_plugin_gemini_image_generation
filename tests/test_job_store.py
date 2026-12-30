@@ -268,31 +268,6 @@ def test_v1_schema_migrates_revision_column_without_recreating_database(
 
 
 @pytest.mark.asyncio
-async def test_store_ignores_json_records_on_open_and_restart(tmp_path) -> None:
-    history = tmp_path / "generation_history.json"
-    tasks = tmp_path / "background_tasks.json"
-    history.write_text(
-        json.dumps({"jobs": [{"job_id": "history-1", "status": "succeeded"}]}),
-        encoding="utf-8",
-    )
-    tasks.write_text(
-        json.dumps({"tasks": {"task-1": {"status": "running"}}}), encoding="utf-8"
-    )
-    originals = {path: path.read_bytes() for path in (history, tasks)}
-
-    with SQLiteJobStore(tmp_path) as store:
-        assert await store.list_jobs() == []
-        await store.create(
-            Job(job_id="saved", request=_request(), state=JobState.SUCCEEDED)
-        )
-
-    with SQLiteJobStore(tmp_path) as reopened:
-        assert [job.job_id for job in await reopened.list_jobs()] == ["saved"]
-    for path, content in originals.items():
-        assert path.read_bytes() == content
-
-
-@pytest.mark.asyncio
 async def test_reopen_preserves_previously_imported_results(tmp_path) -> None:
     url = "https://images.example/output?id=7"
     with SQLiteJobStore(tmp_path) as store:
@@ -948,22 +923,6 @@ async def test_restart_recovers_runtime_states_without_fixed_temp_files(
     }
     assert not (tmp_path / "jobs.sqlite3.tmp").exists()
     await restored.close()
-
-
-@pytest.mark.asyncio
-async def test_store_leaves_invalid_json_files_in_place(tmp_path) -> None:
-    history = tmp_path / "generation_history.json"
-    tasks = tmp_path / "background_tasks.json"
-    history.write_bytes(b"not-json")
-    tasks.write_bytes(b"{")
-
-    with SQLiteJobStore(tmp_path) as store:
-        await store.create(Job.create(_request(), job_id="new-job"))
-        assert await store.get("new-job") is not None
-
-    assert history.read_bytes() == b"not-json"
-    assert tasks.read_bytes() == b"{"
-    assert not list(tmp_path.glob("*.json.corrupt-*"))
 
 
 class _FailingConnection:

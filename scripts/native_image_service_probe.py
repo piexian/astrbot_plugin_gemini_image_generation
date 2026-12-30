@@ -21,7 +21,7 @@ from PIL import Image, ImageOps
 PLUGIN = "astrbot_plugin_gemini_image_generation"
 PROVIDER = f"piexian/{PLUGIN}"
 CONSUMER = "image_service_consumer"
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / CONSUMER
+FIXTURE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / CONSUMER
 
 
 def _invoke_command(ctx, plugin_name, name, text, components):

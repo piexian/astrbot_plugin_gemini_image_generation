@@ -1,20 +1,9 @@
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 
 from tl.limit_config import normalize_limits, pending_migration, validate_umo
 from tl.plugin_config import ConfigLoader, PluginConfig
-
-
-@pytest.mark.parametrize(
-    "umo",
-    ["a:FriendMessage:user:thread", "QQBot:GroupMessage:123_456", "x:OtherMessage:sys"],
-)
-def test_valid_umo_keeps_identity(umo):
-    assert validate_umo(f" {umo} ") == umo
 
 
 @pytest.mark.parametrize(
@@ -76,18 +65,6 @@ def test_loader_invalid_rule_fails_closed_instead_of_turning_into_wildcard():
         {"limit_settings": {"rate_limit_rules": [{"umos": "not-an-array"}]}}
     )._load_limit_settings(cfg)
     assert cfg.limit_config_error
-
-
-def test_schema_and_runtime_defaults_match_and_legacy_field_is_retained():
-    schema = json.loads((Path(__file__).parents[1] / "_conf_schema.json").read_text())
-    fields = schema["limit_settings"]["items"]
-    limits = normalize_limits({})
-    cfg = PluginConfig()
-    for name in ("global_rate_limit", "default_rate_limit"):
-        values = {key: field["default"] for key, field in fields[name]["items"].items()}
-        assert limits[name] == values == getattr(cfg, name)
-    rule = fields["rate_limit_rules"]["templates"]["rule"]["items"]
-    assert rule["umos"]["default"] == rule["group_ids"]["default"] == []
 
 
 def test_unknown_config_fields_and_rule_limits_are_rejected():

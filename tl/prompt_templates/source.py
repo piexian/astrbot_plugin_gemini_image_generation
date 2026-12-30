@@ -70,23 +70,30 @@ class TemplateSource(Protocol):
         limit: int = 20,
     ) -> SearchPage:
         """按关键词和可选标签检索，游标分页。不需要密钥。"""
+        ...
 
     async def get_many(self, ids: list[str]) -> list[PromptTemplate]:
         """按 id 批量取模板详情。不需要密钥。"""
+        ...
 
     async def status(self) -> SourceStatus:
         """服务版本、模板数量和当前额度。不需要密钥。"""
+        ...
 
     async def catalog_version(self) -> CatalogVersion:
         """目录快照的版本。不需要密钥；下载快照时以响应自身的校验值为准。"""
+        ...
 
     async def upload(self, template: PromptTemplate) -> PromptTemplate:
         """上传一条本地模板。需要具备写入权限的密钥。"""
+        ...
 
     async def update(
         self, template_id: str, template: PromptTemplate, *, etag: str | None = None
     ) -> PromptTemplate:
         """修改自己上传的模板。需要写入密钥；``etag`` 用于避免覆盖他人的更新。"""
+        ...
 
     async def delete(self, template_id: str) -> None:
         """删除自己上传的模板。需要写入密钥。"""
+        ...

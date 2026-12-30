@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from .generation_tracker import _SAFE_FILE_NAME
 from .tool_path_guard import filter_reference_paths, raw_has_traversal
@@ -466,18 +466,17 @@ def _parse_one(value: str, position: int) -> ReferenceSpec:
 
     matched = _GEN_JOB.fullmatch(token)
     if token.startswith("gen:"):
-        if (
-            matched is None
-            or matched.group(1) == "last"
-            or not _SAFE_FILE_NAME.fullmatch(matched.group(1))
-        ):
+        if matched is None:
+            _fail(token, "invalid_request", _item(token, "生成引用不合法"))
+        job_id = matched.group(1)
+        if job_id == "last" or not _SAFE_FILE_NAME.fullmatch(job_id):
             _fail(token, "invalid_request", _item(token, "生成引用不合法"))
         index = int(matched.group(2) or "1")
         if index > _MAX_INDEX:
             _fail(
                 token, "invalid_request", _item(token, f"图片序号不能超过 {_MAX_INDEX}")
             )
-        return ReferenceSpec("gen_job", token, job_id=matched.group(1), index=index)
+        return ReferenceSpec("gen_job", token, job_id=job_id, index=index)
     if _is_windows_path(token) or token.startswith("/") or token.startswith("file://"):
         if raw_has_traversal(token) or token.startswith("~"):
             _fail(token, "invalid_request", _item(token, "本地路径不合法"))
@@ -590,7 +589,7 @@ def _display(token: str) -> str:
     return text[:_DISPLAY_LENGTH] + "…"
 
 
-def _unavailable(token: str) -> None:
+def _unavailable(token: str) -> NoReturn:
     _fail(
         token,
         "reference_image_unavailable",
@@ -598,5 +597,5 @@ def _unavailable(token: str) -> None:
     )
 
 
-def _fail(token: str, code: str, message: str) -> None:
+def _fail(token: str, code: str, message: str) -> NoReturn:
     raise InternalReferenceError(token, code, message)

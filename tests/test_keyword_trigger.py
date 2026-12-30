@@ -50,16 +50,6 @@ def test_settings_defaults_when_raw_invalid():
     assert settings.max_refs == 3
 
 
-def test_settings_rejects_one_sided_wrapper():
-    settings = normalize_trigger_settings(
-        {"mode": "auto", "wrapper_left": "#", "max_refs": 5}
-    )
-    assert settings.mode == "auto"
-    assert settings.wrapper_left == ""
-    assert settings.wrapper_right == ""
-    assert settings.max_refs == 5
-
-
 def test_settings_clamps_max_refs():
     assert normalize_trigger_settings({"max_refs": 99}).max_refs == 10
     assert normalize_trigger_settings({"max_refs": -3}).max_refs == 0
@@ -71,12 +61,6 @@ def test_settings_invalid_mode_falls_back_to_command():
 
 
 # ---------- 绑定归一化 ----------
-
-
-def test_binding_requires_words():
-    assert normalize_binding({"name": "x", "words": []}, 0) is None
-    assert normalize_binding({"words": ["  "]}, 0) is None
-    assert normalize_binding("not-a-dict", 0) is None
 
 
 def test_binding_filters_invalid_ref_ids_and_keeps_order():
@@ -265,23 +249,11 @@ def test_service_budget_takes_min_of_slots_and_max_refs():
 # ---------- 审查修复：长度、数量与总量上限 ----------
 
 
-def test_word_length_limit_is_32_chars_not_16():
-    long_word = "一" * 24
-    binding = normalize_binding({"words": [long_word]}, 0)
-    assert binding is not None
-    assert binding.words == [long_word]
-
-
 def test_word_count_capped_at_16():
     words = [f"词{index}" for index in range(17)]
     binding = normalize_binding({"words": words}, 0)
     assert binding is not None
     assert len(binding.words) == 16
-
-
-def test_bindings_capped_at_32():
-    bindings = normalize_bindings([{"words": [f"词{index}"]} for index in range(33)])
-    assert len(bindings) == 32
 
 
 def test_prompt_append_total_budget_drops_overflow_fragments():

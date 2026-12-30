@@ -335,7 +335,7 @@ class ModelCatalogService:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _fetch_vision(self, provider: Any) -> dict[str, Any]:
-        get_models = getattr(provider, "get_models", None)
+        get_models: Callable[..., Any] | None = getattr(provider, "get_models", None)
         if not callable(get_models):
             raise ModelCatalogError(
                 "此视觉提供商未提供模型目录，请手动填写。", reason="unsupported"

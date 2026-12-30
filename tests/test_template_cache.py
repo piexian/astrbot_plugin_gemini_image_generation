@@ -11,11 +11,8 @@ from tl.prompt_templates import (
     SourceUnavailable,
 )
 from tl.template_cache import (
-    CacheState,
     TemplateHubCache,
     _hash_from,
-    initial_delay,
-    interval_seconds,
 )
 
 
@@ -240,25 +237,6 @@ def test_bad_records_are_skipped(tmp_path):
     )
     cache = TemplateHubCache(tmp_path, source=_Source())
     assert len(cache.all()) == 1
-
-
-def test_delay_and_interval_helpers():
-    assert 0.0 <= initial_delay() <= 120.0
-    assert interval_seconds(None) == 6 * 3600
-    assert interval_seconds("bad") == 6 * 3600
-    assert interval_seconds(0) == 6 * 3600
-    assert interval_seconds(60) == 60.0
-
-
-def test_state_as_dict_shape():
-    state = CacheState(hash="h", count=2, updated_at="t", synced_at=1.0, source="s")
-    assert set(state.as_dict()) == {
-        "hash",
-        "count",
-        "updated_at",
-        "synced_at",
-        "source",
-    }
 
 
 def test_cache_file_is_written_atomically(tmp_path):

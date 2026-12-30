@@ -129,6 +129,8 @@ def test_url_scheme_host_and_userinfo_rejected(url) -> None:
         "https://[2606:4700::1111]/img.png",
         "HTTP://93.184.216.34/img.png",
         "https://example.com/img.png?token=secret",
+        "http://127.0.0.1:8080/img.png",
+        "http://169.254.169.254/latest/meta-data/",
     ],
 )
 def test_public_urls_allowed(url) -> None:
@@ -139,3 +141,51 @@ def test_remote_url_is_stripped() -> None:
     assert check_remote_url("  https://example.com/a.png  ") == (
         "https://example.com/a.png"
     )
+
+
+@pytest.mark.asyncio
+async def test_archive_redirect_to_non_http_is_not_followed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import tl.web_studio_service as module
+    from tests.test_web_studio_service import _config
+    from tl.generation_tracker import GenerationTracker
+    from tl.web_studio_service import WebStudioService
+
+    requested = []
+
+    class Response:
+        status = 302
+        headers = {"Location": "file:///etc/passwd"}
+        content_length = None
+        content = SimpleNamespace()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+    class Session:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        def get(self, url, **kwargs):
+            requested.append(url)
+            return Response()
+
+    monkeypatch.setattr(module.aiohttp, "ClientSession", Session)
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(None, tracker, _config(), tmp_path)
+    try:
+        with pytest.raises(PathPolicyError):
+            await service._download_remote_image("https://example.com/start.png")
+        assert requested == ["https://example.com/start.png"]
+    finally:
+        await tracker.close()

@@ -632,7 +632,7 @@ class AIMemeSplitter:
                 valid_gap = False
                 break
             idx = np.argmin(window)
-            pos = start + idx
+            pos = int(start + idx)
             val = window[idx]
             if val > safe_threshold * 1.5:
                 valid_gap = False
@@ -659,7 +659,7 @@ class AIMemeSplitter:
                     valid_struct = False
                     break
                 idx = np.argmax(window)
-                pos = start + idx
+                pos = int(start + idx)
                 val = window[idx]
                 if val < 0.2:
                     valid_struct = False

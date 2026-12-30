@@ -67,7 +67,6 @@ jobs:
                 docs/*|*.md|LICENSE|.gitignore|plans/*) ;;
                 frontend/*|views/*|.astrbot-plugin/*)
                   frontend=true
-                  code=true
                   ;;
                 metadata.yaml)
                   metadata=true
@@ -127,7 +126,7 @@ jobs:
         run: |
           python -m pip install 'astrbot==4.30.4'
           python scripts/package_plugin.py "$GEMINI_PLUGIN_ZIP"
-          pytest --noconftest -q tests/native_image_service_probe.py
+          pytest --noconftest -q scripts/native_image_service_probe.py
 
   frontend:
     needs: changes
@@ -187,21 +186,43 @@ jobs:
       - name: Install tools
         run: |
           python -m pip install --upgrade pip
-          pip install ruff
+          pip install "ruff>=0.15,<0.16"
 
-      # py312 新增的现代化改写另行分批处理，本次只提升运行基线。
       - name: Ruff lint
-        run: |
-          ruff check . \
-            --line-length 88 \
-            --target-version py312 \
-            --extend-exclude plans,docs,templates \
-            --select F,W,E,ASYNC,C4,Q,I,UP \
-            --ignore F403,F405,E501,ASYNC230,ASYNC240,UP017,UP041,UP042,UP047,ASYNC109 \
-            --per-file-ignores "__init__.py:F401"
+        run: ruff check .
 
       - name: Ruff format check
-        run: ruff format --check . --line-length 88 --exclude plans,docs,templates
+        run: ruff format --check .
+
+  pyright:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: Type Check (Pyright)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install dependencies and Pyright
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt 'astrbot==4.30.4' \
+            aiohttp Pillow "pydantic>=2" jsonschema starlette python-multipart
+          npm install -g pyright@1.1.411
+
+      - name: Pyright type check
+        run: pyright --pythonpath "$(which python)"
 
   syntax:
     needs: changes

@@ -84,6 +84,9 @@ def _bounded_request(maximum: int):
     # PluginRequest 的公共 files/json 会先完整解析；在 ASGI 接收层截断，
     # MultiPartException 让 Starlette 同时关闭已经创建的上传临时文件。
     raw_request = getattr(request, "_request", None)
+    if raw_request is None:
+        yield
+        return
     if len(getattr(raw_request, "_body", b"")) > maximum:
         raise StudioServiceError("请求体超过大小限制", status_code=413)
     receive = getattr(raw_request, "_receive", None)

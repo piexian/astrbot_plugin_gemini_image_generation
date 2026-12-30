@@ -716,9 +716,11 @@ class JobScheduler:
             if release_method is None:
                 raise TypeError(f"{kind.value} reservation 缺少 release")
 
-            async def release() -> Any:
+            async def _release_fallback() -> Any:
                 result = release_method(value)
                 return await result if inspect.isawaitable(result) else result
+
+            release = _release_fallback
 
         return Lease(token, kind, job.job_id, release)
 
@@ -1583,7 +1585,7 @@ class JobScheduler:
         """依次进入准入预留与观察者的 runtime_scope；失败只记日志并跳过。"""
 
         stack = contextlib.ExitStack()
-        owners = [
+        owners: list[tuple[str, Any, tuple[Any, ...], bool]] = [
             ("准入预留", reservation, (), True) for _kind, reservation in admissions
         ]
         owners.extend(

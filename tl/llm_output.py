@@ -6,7 +6,7 @@ import base64
 import os
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, overload
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 from astrbot.api import logger
@@ -67,7 +67,8 @@ def image_locations(
         if _is_inline_image_data(value):
             inline_data_count += 1
             continue
-        local_path = file_uri_to_path(value) or value
+        resolved_local = file_uri_to_path(value)
+        local_path = str(resolved_local) if resolved_local is not None else value
         if os.path.isfile(local_path):
             if local_path not in seen:
                 paths.append(local_path)
@@ -95,6 +96,14 @@ def image_location_list(
 
     paths, urls = image_locations(image_urls, image_paths)
     return [*paths, *urls]
+
+
+@overload
+def sanitize_text(value: str) -> str: ...
+
+
+@overload
+def sanitize_text(value: None) -> None: ...
 
 
 def sanitize_text(value: str | None) -> str | None:

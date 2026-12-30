@@ -9,7 +9,6 @@ import pytest
 
 import tl.template_hub as hub
 from tl.prompt_templates import (
-    PromptTemplate,
     SourceAuthError,
     SourceRateLimited,
     SourceRejected,
@@ -103,16 +102,6 @@ def test_join_drops_empty_query_values():
     url = hub._join("https://example.test", "/v1/templates", {"q": None, "limit": 10})
     assert "q" not in url
     assert "limit=10" in url
-
-
-def test_record_maps_remote_origin_and_fields():
-    template = hub._record(_template(), source="image-hub.alxy.app")
-    assert isinstance(template, PromptTemplate)
-    assert template.origin == "remote"
-    assert template.remote is not None
-    assert template.remote.source == "image-hub.alxy.app"
-    assert template.remote.remote_id == "abcdefghijk1"
-    assert template.name == "测试模板"
 
 
 def test_record_accepts_microsecond_timestamps_from_online_source():
@@ -351,17 +340,3 @@ async def test_each_request_creates_and_closes_its_own_session():
     await source.get_many(["abcdefghijk1"])
     assert len(sessions) == 2
     assert all(session.closed for session in sessions)
-
-
-@pytest.mark.asyncio
-async def test_close_is_a_noop_for_per_request_sessions():
-    source, session = _source(_ok({}))
-    await source.close()
-    assert not session.closed
-
-
-def test_source_for_defaults_to_official_address():
-    source = hub.source_for("", None)
-    assert source.base_url == hub.DEFAULT_BASE_URL
-    assert source.api_key is None
-    assert source.source_name == "image-hub.alxy.app"

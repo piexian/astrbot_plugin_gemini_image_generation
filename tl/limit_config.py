@@ -108,7 +108,7 @@ def normalize_limits(value: Any, *, strict: bool = True) -> dict[str, Any]:
     rules = value.get("rate_limit_rules", [])
     if not isinstance(rules, list) or len(rules) > MAX_RULES:
         raise ValueError(f"限流规则必须是最多 {MAX_RULES} 项的数组")
-    result = {
+    result: dict[str, Any] = {
         key: _policy(value.get(key, {}), strict=strict)
         for key in ("global_rate_limit", "default_rate_limit")
     }

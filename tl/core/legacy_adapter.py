@@ -359,8 +359,8 @@ class LegacyClientAdapter:
         self, value: str, *, config: ApiRequestConfig, candidate_id: str | None
     ) -> str | None:
         client = self._resolve_client()
-        session_getter = getattr(client, "_get_session", None)
-        downloader = getattr(client, "_download_image", None)
+        session_getter: Any = getattr(client, "_get_session", None)
+        downloader: Any = getattr(client, "_download_image", None)
         if not callable(session_getter) or not callable(downloader):
             raise RuntimeError("legacy client 不支持图片下载")
 
@@ -376,18 +376,20 @@ class LegacyClientAdapter:
                 or config.proxy,
             )
         request_proxy = getattr(config, "proxy", None) or self._proxy
-        session = await session_getter(request_proxy)
+        session_coro: Any = session_getter(request_proxy)
+        session = await session_coro
         proxy_getter = getattr(client, "_request_http_proxy", None)
         download_proxy = (
             proxy_getter(config) if callable(proxy_getter) else request_proxy
         )
-        downloaded = await downloader(
+        download_coro: Any = downloader(
             value,
             session,
             use_cache=False,
             request_config=config,
             proxy=download_proxy,
         )
+        downloaded = await download_coro
         local_path = (
             downloaded[1]
             if isinstance(downloaded, tuple) and len(downloaded) > 1

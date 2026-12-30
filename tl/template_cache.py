@@ -118,7 +118,7 @@ class TemplateHubCache:
         if isinstance(records, list):
             for item in records:
                 template = self._decode(item, source=self.state.source or "hub")
-                if template is not None:
+                if template is not None and template.remote is not None:
                     self._templates[template.remote.remote_id] = template
 
     @staticmethod
@@ -147,7 +147,11 @@ class TemplateHubCache:
             "state": self.state.as_dict(),
             "templates": [
                 {
-                    "remote_id": template.remote.remote_id,
+                    "remote_id": (
+                        template.remote.remote_id
+                        if template.remote is not None
+                        else template.id
+                    ),
                     "template": _record(template),
                 }
                 for template in self._templates.values()
@@ -170,6 +174,8 @@ class TemplateHubCache:
 
     def _sync_sync(self, force: bool) -> CacheState:
         with self._lock:
+            if not self.enabled or self.source is None:
+                return self.state
             known = self.state.hash
             if not force and known:
                 try:
@@ -193,7 +199,7 @@ class TemplateHubCache:
                     {"remote_id": str(item.get("id") or ""), "template": item},
                     source=getattr(self.source, "source_name", "") or "hub",
                 )
-                if template is not None:
+                if template is not None and template.remote is not None:
                     templates[template.remote.remote_id] = template
             self._templates = templates
             self.state = CacheState(

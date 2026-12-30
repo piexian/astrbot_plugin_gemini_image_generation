@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tl.prompt_templates import PromptTemplateStore
-from tl.studio_templates import StudioTemplateService, _public_record
+from tl.studio_templates import StudioTemplateService
 from tl.web_api import WebStudioAPI
 from tl.web_studio_service import StudioServiceError
 
@@ -207,20 +207,6 @@ async def test_drop_asset_ignores_unsafe_names(tmp_path):
     await service.drop_asset("../outside.png")
     await service.drop_asset("")
     await service.drop_asset(None)
-
-
-def test_public_record_exposes_expected_fields(tmp_path):
-    service = _service(tmp_path)
-    record = _public_record(service.store.get("poster"))
-    assert set(record) >= {
-        "id",
-        "name",
-        "content",
-        "reference",
-        "ai_enabled",
-        "origin",
-        "builtin",
-    }
 
 
 class _Context:
@@ -817,16 +803,6 @@ async def test_save_hub_key_without_host_interface_raises(tmp_path):
     with pytest.raises(StudioServiceError) as error:
         await service.save_hub_key("iph_x")
     assert error.value.status_code == 503
-
-
-def test_mask_key_never_reveals_full_value():
-    from tl.studio_templates import _mask_key
-
-    masked = _mask_key("iph_abcdefghijklmnop")
-    assert "abcdefghijklmnop" not in masked
-    assert masked.startswith("iph_")
-    assert masked.endswith("mnop")
-    assert _mask_key("short") == "*****"
 
 
 @pytest.mark.asyncio

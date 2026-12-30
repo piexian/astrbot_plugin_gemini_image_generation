@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 
 from tl.core.errors import ReferenceAccessDeniedError, ReferenceResolveError
 from tl.core.reference_store import TmpReferenceStore
+from tl.reference_library import ReferenceLibrary, ReferenceLibraryError
 
 
 def _write_cache(root: Path):
@@ -203,3 +205,16 @@ async def test_tmp_store_retained_handle_survives_capacity_and_ttl(tmp_path):
     store.release(handle)
     with pytest.raises(ReferenceResolveError):
         await store.resolve(handle, requester={"user_id": "a"})
+
+
+@pytest.mark.asyncio
+async def test_reference_library_close_rejects_late_writes(tmp_path):
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    library = ReferenceLibrary(tmp_path, validate_fn=lambda data: "png")
+    await library.add_bytes(png, label="原图")
+    await library.close()
+    with pytest.raises(ReferenceLibraryError) as exc:
+        await library.add_bytes(png, label="迟到写入")
+    assert exc.value.status_code == 503

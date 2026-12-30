@@ -262,7 +262,7 @@ async def test_cancelled_registration_writes_nothing(tmp_path, monkeypatch):
 
     async def hang_fetch(u, **kwargs):
         entered.set()
-        await asyncio.sleep(30)
+        await asyncio.Event().wait()
 
     monkeypatch.setattr(service._fetcher, "fetch", hang_fetch)
     task = asyncio.create_task(

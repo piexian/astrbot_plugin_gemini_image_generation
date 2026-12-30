@@ -33,27 +33,22 @@ pytest -q tests/test_provider_contracts.py
 python -m pip install 'astrbot==4.30.4' -r requirements.txt pytest pytest-asyncio
 export GEMINI_PLUGIN_ZIP="${TMPDIR:-/tmp}/image-generation.zip"
 python scripts/package_plugin.py "$GEMINI_PLUGIN_ZIP"
-pytest --noconftest -q tests/native_image_service_probe.py
+pytest --noconftest -q scripts/native_image_service_probe.py
 ```
 
 该用例启动真实宿主，在临时数据目录安装 ZIP 和消费插件，通过本地 HTTP 服务返回测试图片。
 
-Ruff lint 参数与 `.github/workflows/code-quality.yml` 保持一致：
+Ruff 规则固化在根目录 `ruff.toml` 中，本地与 CI 直接运行相同命令：
 
 ```bash
-ruff check . \
-  --line-length 88 \
-  --target-version py312 \
-  --extend-exclude plans,docs,templates \
-  --select F,W,E,ASYNC,C4,Q,I,UP \
-  --ignore F403,F405,E501,ASYNC230,ASYNC240,UP017,UP041,UP042,UP047,ASYNC109 \
-  --per-file-ignores "__init__.py:F401"
+ruff check .
+ruff format --check .
 ```
 
-格式化检查：
+静态类型检查规则固化在根目录 `pyrightconfig.json`（覆盖 `main.py`、`service_protocol.py` 与 `tl/`），在安装了 `astrbot==4.30.4` 的虚拟环境中运行：
 
 ```bash
-ruff format --check . --line-length 88 --exclude plans,docs,templates
+pyright --pythonpath "$(which python)"
 ```
 
 
@@ -67,8 +62,8 @@ ruff format --check . --line-length 88 --exclude plans,docs,templates
 工作流每次推送都会触发，先由 `Detect changes` 任务按改动文件判定要跑哪些检查：
 
 - 纯文档改动（`docs/**`、`*.md`、`LICENSE`、`plans/**`）：五个检查全部以跳过状态通过，等同成功。
-- Python、`_conf_schema.json`、`templates/**` 或本工作流自身改动：运行 `Pytest`、`Lint & Format`、`Syntax Check`。
-- `frontend/**`、`views/**`、`.astrbot-plugin/**` 改动：运行 `Frontend (Vue & Vite+)`；前端产物与 i18n 同时触发 pytest，因为 i18n 守门测试读取这些文件。
+- Python、`_conf_schema.json`、`templates/**` 或本工作流自身改动：运行 `Pytest`、`Lint & Format`、`Type Check (Pyright)`、`Syntax Check`。
+- `frontend/**`、`views/**`、`.astrbot-plugin/**` 改动：运行 `Frontend (Vue & Vite+)`（i18n 与图片加载边界守门已并入前端 Vitest 套件；发布包沙箱探针仍由 Python `Pytest` 任务单独执行）。
 - `metadata.yaml`、`_conf_schema.json` 改动：运行 `Metadata Check`。
 - `workflow_dispatch` 手动触发：全部运行。
 

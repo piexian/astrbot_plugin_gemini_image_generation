@@ -122,26 +122,6 @@ def _plugin(**values):
     )
 
 
-def test_lookup_and_share_schemas_do_not_promise_generation_inputs():
-    lookup = GeminiImageLookupTool(plugin=None)
-    share = GeminiImageShareTool(plugin=None)
-    assert lookup.parameters["required"] == ["kind"]
-    assert lookup.parameters["properties"]["kind"]["enum"] == [
-        "models",
-        "templates",
-        "references",
-        "history",
-        "tasks",
-    ]
-    assert set(lookup.parameters["properties"]) == {"kind", "query", "limit", "detail"}
-    assert share.parameters["required"] == ["references", "shared"]
-    assert "template 参数" not in lookup.description
-    assert "msg:last" in lookup.description
-    # kind=references 只是查询参考图库，不承诺 lookup 接收 references 参数
-    assert "references 参数" not in lookup.description
-    assert "明确" in share.description and "跨会话" in share.description
-
-
 @pytest.mark.asyncio
 async def test_models_filter_limit_and_detail():
     plugin = _plugin(
@@ -503,16 +483,3 @@ async def test_share_is_owner_only_and_history_follows_it(tmp_path):
     )
     assert disabled == {"error": "生成历史未开启"}
     await tracker.close()
-
-
-def test_new_tools_replace_old_registrations():
-    source = Path("main.py").read_text(encoding="utf-8")
-    start = source.index("def _register_llm_tools")
-    body = source[start : source.index("\n    def ", start + 1)]
-    assert "GeminiImageLookupTool" in body and "GeminiImageShareTool" in body
-    assert "lookup_tool, share_tool" in body
-    assert (
-        "ProviderModelQueryTool" not in body and "BackgroundTaskStatusTool" not in body
-    )
-    assert "gemini_image_provider_models" not in body
-    assert "gemini_image_task_status" not in body

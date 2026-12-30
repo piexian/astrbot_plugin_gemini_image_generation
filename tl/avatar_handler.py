@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable
 from typing import TYPE_CHECKING
 
 from astrbot.api import logger
@@ -68,12 +69,13 @@ class AvatarHandler:
             头像图片的 base64 字符串列表
         """
         avatar_images: list[str] = []
-        download_tasks: list[asyncio.Task | asyncio.Future] = []
+        download_tasks: list[Awaitable[str | None]] = []
 
         # 仅包裹群头像关键词解析，避免小错误影响后续头像获取
-        if hasattr(event, "group_id") and event.group_id:
+        group_id_val = getattr(event, "group_id", None)
+        if group_id_val:
             try:
-                group_id = str(event.group_id)
+                group_id = str(group_id_val)
                 prompt = (getattr(event, "message_str", "") or "").lower()
 
                 group_avatar_keywords = [
@@ -217,13 +219,12 @@ class AvatarHandler:
 
             for msg_component in messages:
                 # 检查是否是@组件
-                if hasattr(msg_component, "qq") and str(msg_component.qq) != str(
-                    event.get_self_id()
-                ):
-                    user_id = str(msg_component.qq)
+                qq = getattr(msg_component, "qq", None)
+                if qq is not None and str(qq) != str(event.get_self_id()):
+                    user_id = str(qq)
                     normalized_id = int(user_id) if user_id.isdigit() else user_id
                     mentioned_users.append(normalized_id)
-                    self._log_debug(f"解析到@用户: {msg_component.qq}")
+                    self._log_debug(f"解析到@用户: {qq}")
 
         except Exception as e:
             logger.warning(f"解析@用户失败: {e}")

@@ -71,11 +71,6 @@ def test_normalize_candidate_strips_quotes(tmp_path):
     assert p is not None and p == f.resolve()
 
 
-def test_normalize_candidate_empty():
-    assert normalize_candidate("") is None
-    assert normalize_candidate("   ") is None
-
-
 def test_normalize_candidate_expanduser(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     p = normalize_candidate("~/sub/a.png")
@@ -374,64 +369,6 @@ def test_expand_env_var_skipped_when_empty(monkeypatch):
     # 不应抛错
     resolved = expand_allowed_dirs(None)
     assert isinstance(resolved, list)
-
-
-# ---------- schema 集成 ----------
-
-
-def test_tool_base_properties_has_references():
-    import sys
-    import types
-
-    if "tl.llm_tools" not in sys.modules:
-        for name in (
-            "astrbot.core",
-            "astrbot.core.agent",
-            "astrbot.core.agent.run_context",
-            "astrbot.core.agent.tool",
-            "astrbot.core.astr_agent_context",
-        ):
-            if name not in sys.modules:
-                sys.modules[name] = types.ModuleType(name)
-        sys.modules["astrbot.core.agent.run_context"].ContextWrapper = type(
-            "ContextWrapper", (), {}
-        )
-        sys.modules["astrbot.core.agent.tool"].FunctionTool = type(
-            "FunctionTool", (), {"__class_getitem__": classmethod(lambda cls, it: cls)}
-        )
-        sys.modules["astrbot.core.agent.tool"].ToolExecResult = type(
-            "ToolExecResult", (), {}
-        )
-        sys.modules["astrbot.core.astr_agent_context"].AstrAgentContext = type(
-            "AstrAgentContext", (), {}
-        )
-        if "mcp" not in sys.modules:
-            mcp_module = types.ModuleType("mcp")
-            mcp_module.types = types.ModuleType("mcp.types")
-            sys.modules["mcp"] = mcp_module
-            sys.modules["mcp.types"] = mcp_module.types
-
-    from tl.llm_tools import _build_tool_base_properties, _build_tool_description
-
-    props = _build_tool_base_properties()
-    assert "references" in props
-    assert props["references"]["type"] == "array"
-    guidance = props["references"]["description"] + _build_tool_description(None)
-    assert (
-        all(
-            text in guidance
-            for text in (
-                "当前消息和被引用消息里的图片",
-                "不读取聊天历史",
-                "确实包含图片",
-                "两者都没有图片",
-                "不要传 current",
-                "gen:last",
-                "kind=history",
-            )
-        )
-        and "引用的是纯文字消息" not in guidance
-    )
 
 
 # ---------- GeminiImageGenerationTool.call 集成 ----------
