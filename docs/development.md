@@ -3,7 +3,7 @@
 ## 环境
 
 - Python 3.12+，与 CI 基线一致。
-- Node.js 24 + Vite+（`vp`），用于 Studio 前端 Vue 工程检查、构建与 i18n 测试。
+- Node.js 26 + Vite+（`vp`），用于 Studio 前端 Vue 工程检查、构建与 i18n 测试。
 - 在项目虚拟环境中安装依赖，不修改全局环境：
 
 ```bash
