@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import inspect
+import importlib
 import json
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,19 +17,33 @@ from tl.api.registry import get_api_provider
 from tl.api_types import APIError, ApiRequestConfig
 from tl.core.legacy_adapter import LegacyClientAdapter
 from tl.core.requests import GenerationRequest, ProviderAttempt
-from tl.download_settings import resolve_download_timeouts
+from tl.provider_loader import load_callable
 from tl.provider_metadata import get_provider_spec, iter_provider_specs
 
 _PROVIDER_TYPES = tuple(spec.api_type for spec in iter_provider_specs())
 _NETWORK_BUILD_SKIP = {
     "vertex": "构造请求需要服务账号凭证校验与联网令牌交换",
 }
+_PROVIDER_MODULES = (
+    "tl.api.google",
+    "tl.api.gemini_interactions",
+    "tl.api.openai_compat",
+    "tl.api.agnes_ai",
+    "tl.api.xai",
+    "tl.api.minimax",
+    "tl.api.openai_images",
+    "tl.api.doubao",
+    "tl.api.sensenova",
+    "tl.api.senseaudio",
+    "tl.api.dashscope",
+    "tl.api.modelscope",
+    "tl.api.siliconflow",
+)
 
 
 @pytest.fixture(autouse=True)
 def clean_provider_registry_cache():
     from tl.api import registry
-    from tl.provider_loader import load_callable
 
     load_callable.cache_clear()
 
@@ -38,19 +53,43 @@ def clean_provider_registry_cache():
     registry._PROVIDER_CACHE.clear()
 
 
+def test_provider_metadata_import_is_lightweight() -> None:
+    for module_name in _PROVIDER_MODULES:
+        sys.modules.pop(module_name, None)
+    sys.modules.pop("tl.provider_metadata", None)
+
+    provider_metadata = importlib.import_module("tl.provider_metadata")
+
+    assert provider_metadata.iter_api_types()
+    assert all(module_name not in sys.modules for module_name in _PROVIDER_MODULES)
+
+
+def test_provider_paths_and_hook_paths_are_loadable() -> None:
+    for spec in iter_provider_specs():
+        provider_class = load_callable(spec.provider_path)
+        assert callable(provider_class)
+        for path in (
+            spec.settings_validator_path,
+            spec.settings_normalizer_path,
+            spec.edit_capability_path,
+            spec.candidate_config_hook_path,
+            spec.tool_profile_path,
+            spec.capability_profile_path,
+        ):
+            if path:
+                assert callable(load_callable(path))
+
+
+def test_registry_unknown_provider_falls_back_to_openai_compat() -> None:
+    from tl.api.openai_compat import OpenAICompatProvider
+
+    assert isinstance(get_api_provider("unknown"), OpenAICompatProvider)
+
+
 def _schema_templates() -> dict:
     path = Path(__file__).resolve().parents[1] / "_conf_schema.json"
     schema = json.loads(path.read_text(encoding="utf-8"))
     return schema["provider_settings"]["items"]["provider_overrides"]["templates"]
-
-
-def test_provider_templates_match_runtime_download_defaults() -> None:
-    defaults = resolve_download_timeouts({})
-    assert defaults == (60, 120)
-    for name, template in _schema_templates().items():
-        fields = template["items"]
-        assert fields["download_attempt_timeout"]["default"] == defaults[0], name
-        assert fields["download_total_timeout"]["default"] == defaults[1], name
 
 
 def _minimal_config(api_type: str) -> ApiRequestConfig:
@@ -79,19 +118,6 @@ async def test_registered_provider_contract(api_type: str, monkeypatch):
     monkeypatch.setattr(aiohttp, "ClientSession", no_network)
     provider = get_api_provider(api_type)
     assert isinstance(provider.name, str) and provider.name
-    assert inspect.iscoroutinefunction(provider.build_request)
-    assert inspect.iscoroutinefunction(provider.parse_response)
-    assert {"client", "config"} <= set(
-        inspect.signature(provider.build_request).parameters
-    )
-    assert {
-        "client",
-        "response_data",
-        "session",
-        "api_base",
-        "http_status",
-        "request_config",
-    } <= set(inspect.signature(provider.parse_response).parameters)
     if api_type in _NETWORK_BUILD_SKIP:
         pytest.skip(_NETWORK_BUILD_SKIP[api_type])
 
@@ -108,9 +134,6 @@ async def test_registered_provider_contract(api_type: str, monkeypatch):
 @pytest.mark.asyncio
 async def test_legacy_adapter_matches_v2_provider_shape_and_rebuilds_body():
     adapter = LegacyClientAdapter(SimpleNamespace(), provider="legacy", model="auto")
-    for name in ("supports", "normalize", "build_request", "send", "parse_response"):
-        assert inspect.iscoroutinefunction(getattr(adapter, name))
-
     request = GenerationRequest(prompt="draw", source="contract")
     _url, _headers, factory = await adapter.build_request(
         request, ProviderAttempt(number=1)

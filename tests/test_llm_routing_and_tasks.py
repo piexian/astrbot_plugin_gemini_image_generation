@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from jsonschema import Draft202012Validator, ValidationError
 
 for module_name in (
     "astrbot.core",
@@ -39,7 +41,21 @@ from tl.background_tasks import BackgroundTaskManager  # noqa: E402
 from tl.core.models import Job  # noqa: E402
 from tl.core.requests import GenerationRequest  # noqa: E402
 from tl.core.states import JobState  # noqa: E402
+from tl.llm_output import (  # noqa: E402
+    image_locations,
+    sanitize_task_result,
+    sanitize_text,
+)
 from tl.llm_query_tools import GeminiImageLookupTool  # noqa: E402
+from tl.llm_tools import (  # noqa: E402
+    _build_batch_tool_parameters,
+    _build_tool_parameters,
+    _first_provider_candidate,
+    _is_custom_size_tool_mode,
+    _resolve_tool_size_params,
+)
+from tl.plugin_config import ProviderCandidate  # noqa: E402
+from tl.provider_settings import provider_tool_profile  # noqa: E402
 from tl.v2_tool_delivery import NativeToolBatchDelivery  # noqa: E402
 
 
@@ -164,3 +180,174 @@ def test_message_sender_prepare_text_content_strips_inline_data_images(monkeypat
         sender.prepare_text_content(f"- 前项\n\n{folded_data_uri}\n\n- 后项")
         == "- 前项\n\n- 后项"
     )
+
+
+def test_image_locations_prefers_paths_and_keeps_public_urls(tmp_path: Path) -> None:
+    local = tmp_path / "image.png"
+    local.write_bytes(b"png")
+
+    paths, urls = image_locations(
+        [
+            "https://public.example/image.png",
+            "https://private.example/image.png?token=secret",
+            "data:image/png;base64,iVBORw0KGgo=",
+        ],
+        [str(local)],
+    )
+
+    assert paths == [str(local)]
+    assert urls == ["https://public.example/image.png"]
+
+
+def test_sanitize_text_and_task_result_keep_only_safe_locations(
+    tmp_path: Path,
+) -> None:
+    cleaned = sanitize_text("data:image/png;base64,iVBORw0KGgo= and normal text")
+    assert "data:image" not in cleaned
+    assert "normal text" in cleaned
+
+    local = tmp_path / "image.png"
+    local.write_bytes(b"png")
+    result = sanitize_task_result(
+        {
+            "image_paths": [str(local)],
+            "image_urls": [
+                "https://public.example/image.png",
+                "https://private.example/image.png?sig=secret",
+            ],
+            "text_content": "data:image/png;base64,iVBORw0KGgo=",
+        }
+    )
+
+    assert result["image_paths"] == [str(local)]
+    assert result["image_urls"] == ["https://public.example/image.png"]
+    assert "data:image" not in result["text_content"]
+
+
+def _plugin_with_candidates(*candidates):
+    return SimpleNamespace(cfg=SimpleNamespace(provider_candidates=list(candidates)))
+
+
+def _candidate(api_type: str, settings: dict | None = None):
+    return SimpleNamespace(api_type=api_type, settings=settings or {})
+
+
+def test_optional_options_schema_validates_nullable_types() -> None:
+    candidates = [
+        ProviderCandidate(id=api_type, api_type=api_type, settings={"model": model})
+        for api_type, model in [
+            ("openai_images", "gpt-image-1"),
+            ("dashscope", "qwen-image-2.0"),
+            ("minimax", "image-01"),
+        ]
+    ]
+    plugin = _plugin_with_candidates(*candidates)
+    single_schema = _build_tool_parameters(plugin)
+    batch_schema = _build_batch_tool_parameters(plugin)
+    Draft202012Validator.check_schema(single_schema)
+    Draft202012Validator.check_schema(batch_schema)
+    single_validator = Draft202012Validator(single_schema)
+    batch_validator = Draft202012Validator(batch_schema)
+
+    cases = [
+        ({}, True),
+        (
+            {
+                "quality": "high",
+                "negative_prompt": "noise",
+                "watermark": True,
+                "output_format": "webp",
+            },
+            True,
+        ),
+        (
+            {
+                "quality": "",
+                "negative_prompt": "",
+                "watermark": False,
+                "output_format": "",
+            },
+            True,
+        ),
+        (
+            {
+                "quality": None,
+                "negative_prompt": None,
+                "watermark": None,
+                "output_format": None,
+            },
+            True,
+        ),
+        ({"quality": True}, False),
+        ({"quality": 1}, False),
+        ({"output_format": True}, False),
+        ({"negative_prompt": False}, False),
+        ({"watermark": "false"}, False),
+        ({"watermark": 0}, False),
+    ]
+    for options, valid in cases:
+        for validator, payload in (
+            (single_validator, {"prompt": "draw", "options": options}),
+            (
+                batch_validator,
+                {
+                    "tasks": [{"name": "one", "prompt": "draw", "image_count": 1}],
+                    "options": options,
+                },
+            ),
+            (
+                batch_validator,
+                {
+                    "tasks": [
+                        {
+                            "name": "one",
+                            "prompt": "draw",
+                            "image_count": 1,
+                            "options": options,
+                        }
+                    ]
+                },
+            ),
+        ):
+            if valid:
+                validator.validate(payload)
+            else:
+                with pytest.raises(ValidationError):
+                    validator.validate(payload)
+
+
+def test_tool_provider_mode_and_size_resolution() -> None:
+    plugin = _plugin_with_candidates(
+        _candidate("google", {"resolution": "2K"}),
+        _candidate(
+            "openai_images",
+            {"size_mode": "custom", "custom_size": "1536x1024"},
+        ),
+    )
+    assert _is_custom_size_tool_mode(plugin) is False
+    params = _build_tool_parameters(plugin)
+    assert "size" not in params["properties"]
+    assert {"resolution", "aspect_ratio"} <= set(params["properties"])
+
+    profile = provider_tool_profile(plugin, "openai_images")
+    assert profile["active"] is True
+    assert profile["custom_size_mode"] is True
+    assert profile["settings"]["custom_size"] == "1536x1024"
+
+    first = _candidate(
+        "openai_images",
+        {"size_mode": "custom", "custom_size": "1536x1024"},
+    )
+    custom_plugin = _plugin_with_candidates(first, _candidate("google"))
+    assert _first_provider_candidate(custom_plugin) is first
+    assert _first_provider_candidate(custom_plugin, provider="missing") is None
+    assert _first_provider_candidate(custom_plugin, model="missing") is None
+    assert _resolve_tool_size_params(custom_plugin, provider="missing") == (
+        None,
+        None,
+        None,
+    )
+    assert _resolve_tool_size_params(custom_plugin) == ("1536x1024", None, None)
+    assert _resolve_tool_size_params(
+        custom_plugin, resolution="2K", aspect_ratio="16:9"
+    ) == ("2K", "16:9", None)

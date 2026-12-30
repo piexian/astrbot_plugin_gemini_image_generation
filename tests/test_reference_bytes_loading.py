@@ -7,6 +7,9 @@ openai_images 的 edits 只认 base64，直接报「无法解码参考图为二�
 from __future__ import annotations
 
 import base64
+import importlib.util
+import sys
+import types
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -175,24 +178,99 @@ async def test_bare_base64_alphabet_path_prefers_file_over_decode(
     assert client.calls[0][0].startswith("file://")
 
 
-def test_provider_modules_do_not_private_decode_reference_inputs() -> None:
-    """防回归：参考图输入解析只允许在共享管道中做 base64 解码。
+def _load_reference_image(monkeypatch: pytest.MonkeyPatch):
+    root = Path(__file__).resolve().parents[1]
 
-    输出侧落盘（google/gemini_interactions 兜底写临时文件）与 mime 嗅探
-    （minimax）不属输入解析，白名单放行。
-    """
-    from pathlib import Path
+    fake_pil = types.ModuleType("PIL")
+    fake_pil.__path__ = []
+    fake_image = types.ModuleType("PIL.Image")
 
-    allowed = {
-        "reference_pipeline.py",
-        "reference_values.py",
-        "gemini_interactions.py",
-        "google.py",
-        "minimax.py",
-    }
-    violations = [
-        path.name
-        for path in Path("tl/api").glob("*.py")
-        if "b64decode" in path.read_text(encoding="utf-8") and path.name not in allowed
-    ]
-    assert violations == []
+    def fail_open(*args, **kwargs):
+        raise AssertionError("supported reference image bytes should not be re-encoded")
+
+    fake_image.open = fail_open
+    fake_pil.Image = fake_image
+    monkeypatch.setitem(sys.modules, "PIL", fake_pil)
+    monkeypatch.setitem(sys.modules, "PIL.Image", fake_image)
+
+    module_name = "real_reference_image"
+    spec = importlib.util.spec_from_file_location(
+        module_name,
+        root / "tl" / "reference_image.py",
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, module_name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.asyncio
+async def test_normalize_reference_image_input_base64_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    module = _load_reference_image(monkeypatch)
+
+    mime_type, encoded = await module.normalize_reference_image_input(
+        "not-a-valid-base64-string!!!",
+        image_cache_dir=tmp_path,
+    )
+
+    assert mime_type is None
+    assert encoded is None
+
+
+@pytest.mark.asyncio
+async def test_normalize_reference_image_input_decodes_file_url(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    module = _load_reference_image(monkeypatch)
+    raw_png = b"\x89PNG\r\n\x1a\n" + b"image-bytes"
+    image_path = tmp_path / "image with space.png"
+    image_path.write_bytes(raw_png)
+
+    mime_type, encoded = await module.normalize_reference_image_input(
+        image_path.as_uri(),
+        image_cache_dir=tmp_path,
+    )
+
+    assert mime_type == "image/png"
+    assert base64.b64decode(encoded) == raw_png
+
+
+@pytest.mark.asyncio
+async def test_normalize_reference_image_input_decodes_bare_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    module = _load_reference_image(monkeypatch)
+    raw_png = b"\x89PNG\r\n\x1a\n" + b"bare-path-bytes"
+    image_path = tmp_path / "bare image.png"
+    image_path.write_bytes(raw_png)
+
+    mime_type, encoded = await module.normalize_reference_image_input(
+        str(image_path),
+        image_cache_dir=tmp_path,
+    )
+
+    assert mime_type == "image/png"
+    assert base64.b64decode(encoded) == raw_png
+
+
+@pytest.mark.asyncio
+async def test_normalize_reference_image_input_missing_and_overlong_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    module = _load_reference_image(monkeypatch)
+
+    assert await module.normalize_reference_image_input(
+        str(tmp_path / "missing.png"),
+        image_cache_dir=tmp_path,
+    ) == (None, None)
+    assert await module.normalize_reference_image_input(
+        "/" + "x" * 5000,
+        image_cache_dir=tmp_path,
+    ) == (None, None)

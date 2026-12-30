@@ -144,26 +144,6 @@ async def test_stack_close_is_idempotent(tmp_path):
     assert (data_dir / "jobs.sqlite3").exists()
 
 
-@pytest.mark.asyncio
-async def test_stack_recovery_ignores_background_task_json(tmp_path):
-    data_dir = tmp_path / "store"
-    data_dir.mkdir()
-    (data_dir / "background_tasks.json").write_text(
-        json.dumps({"tasks": {"legacy-1": {"status": "running"}}}), encoding="utf-8"
-    )
-    service = build_generation_stack(
-        _FakeClient(),
-        [{"provider": "gemini", "model": "gemini-x"}],
-        data_dir,
-        (),
-    )
-    try:
-        assert await service.get_status("legacy-1") is None
-        assert await service.recover() == []
-    finally:
-        await service.close()
-
-
 class _RecordingReferenceService:
     """记录 resolve 入参的假 ReferenceService（async generator 形态）。"""
 

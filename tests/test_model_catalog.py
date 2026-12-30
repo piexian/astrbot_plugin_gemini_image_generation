@@ -151,3 +151,25 @@ async def test_http_proxy_auth_not_echoed(http):
     assert http.calls[0][1]["proxy"] == req.proxy
     assert http.sessions[0].closed
     await service.close()
+
+
+@pytest.mark.asyncio
+async def test_catalog_queue_is_bounded_and_rejection_does_not_open_another_session(
+    http,
+):
+    release = asyncio.Event()
+    responses = [FakeResponse({"data": []}, block=release) for _ in range(2)]
+    http.responses = responses.copy()
+    service = ModelCatalogService()
+    tasks = [asyncio.create_task(service.fetch(request())) for _ in range(4)]
+    await asyncio.wait_for(
+        asyncio.gather(*(response.started.wait() for response in responses)), 1
+    )
+    assert len(service._workers) == 4
+    with pytest.raises(ModelCatalogError) as error:
+        await service.fetch(request())
+    assert error.value.status_code == 429 and error.value.reason == "busy"
+    assert len(http.sessions) == 2
+    await service.close()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    assert not service._workers

@@ -24,10 +24,12 @@ from tl.core.errors import CoreError
 from tl.core.results import GenerationResult
 from tl.core.stack import build_generation_stack
 from tl.core.states import JobState
-from tl.generation_errors import api_failure_message
+from tl.generation_errors import IMAGE_FILE_MISSING_MESSAGE, api_failure_message
+from tl.generation_tracker import GenerationTracker
 from tl.image_generator import ImageGenerator, V2Submission
 from tl.reference_image import REFERENCE_IMAGE_CACHE_DIR
 from tl.v2_bridge import v2_failure_text
+from tl.v2_tracking import TrackerProjection
 
 # ===== 命令入口 v2 行为 =====
 
@@ -638,3 +640,93 @@ async def test_quick_generate_v2_wait_timeout_yields_message_and_cancels(
     assert ("cancel", "job-v2-1") in service.calls
     # 超时后直接结束，不再发送结果。
     plugin.generation_tracker.complete.assert_not_awaited()
+
+
+class _TextOnlyClient:
+    """供应商只返回文本、没有任何图片 URL/路径。"""
+
+    def __init__(self, text="只有文本"):
+        self.text = text
+        self.configs = []
+
+    async def generate_image(self, config, **kwargs):
+        self.configs.append(config)
+        return [], [], self.text, None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["只有文本", None])
+async def test_core_path_text_only_result_fails(tmp_path, text):
+    event = SimpleNamespace(unified_msg_origin="platform:FriendMessage:user-1")
+    tracker = GenerationTracker(tmp_path / "v2", 30)
+    client = _TextOnlyClient(text)
+
+    async def archive_nothing(urls, paths, **kwargs):
+        return []
+
+    service = build_generation_stack(
+        client,
+        [{"provider": "legacy", "model": "auto"}],
+        tmp_path / "store",
+        (REFERENCE_IMAGE_CACHE_DIR,),
+        observers=[TrackerProjection(tracker, archive_nothing)],
+    )
+    try:
+        generator = ImageGenerator(
+            context=None,
+            api_client=client,
+            filter_valid_fn=lambda images, source: images or [],
+        )
+        result = await generator.generate_image_core(
+            event=event,
+            prompt="draw",
+            reference_images=[],
+            avatar_reference=[],
+            v2_service=service,
+        )
+
+        # 入口声明 require_images：没有图片就是失败且不可重试。
+        assert result == (False, IMAGE_FILE_MISSING_MESSAGE)
+        (job,) = await service._scheduler.store.list_jobs()
+        assert job.state is JobState.FAILED
+        assert job.error_code == "provider_no_image"
+        assert job.request.metadata["require_images"] is True
+        assert len(client.configs) == 1
+        (record,) = tracker.records_snapshot()
+        assert record["status"] == "failed"
+        assert record["requester"]["umo"] == event.unified_msg_origin
+        assert record["error"] == "供应商未返回图片"
+        assert record["generated_images"] == 0 and record["images"] == []
+    finally:
+        await service.close()
+        await tracker.close()
+
+
+@pytest.mark.asyncio
+async def test_quick_command_path_keeps_text_only_result_as_success(tmp_path):
+    client = _TextOnlyClient("仅文本")
+    service = build_generation_stack(
+        client,
+        [{"provider": "legacy", "model": "auto"}],
+        tmp_path / "store",
+        (REFERENCE_IMAGE_CACHE_DIR,),
+    )
+    plugin = _make_plugin()
+    plugin._ensure_v2_service = lambda: service
+    plugin.api_client = SimpleNamespace(generate_image=client.generate_image)
+    plugin._ensure_api_client = lambda: True
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    sent = _wire_sender(plugin)
+    try:
+        outputs = await _run_quick(plugin)
+
+        # 快捷命令的请求不带 require_images：只有文本仍照常发送，不当失败。
+        assert len(sent) == 1
+        assert sent[0]["image_urls"] == [] and sent[0]["image_paths"] == []
+        assert sent[0]["text_content"] == "仅文本"
+        assert not any("图像文件未找到" in str(item) for item in outputs)
+        (job,) = await service._scheduler.store.list_jobs()
+        assert job.state is JobState.SUCCEEDED
+        assert "require_images" not in job.request.metadata
+    finally:
+        await service.close()

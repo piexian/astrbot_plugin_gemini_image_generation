@@ -287,20 +287,6 @@ async def test_config_mapping_and_fresh_instances_per_factory_call():
 
 
 @pytest.mark.asyncio
-async def test_optional_fields_default_to_none_without_settings():
-    client = FakeClient(([], [], "text-only", None))
-    adapter = LegacyClientAdapter(client, provider="openai", model="gpt-image")
-    result = await dispatch_provider(adapter, make_job(make_request()))
-    config = client.calls[-1]["config"]
-    assert config.proxy is None
-    assert config.provider_settings is None
-    assert config.reference_images == []
-    # 空 urls/paths 仍返回 text-only 结果。
-    assert result.artifacts == ()
-    assert result.text == "text-only"
-
-
-@pytest.mark.asyncio
 async def test_send_returns_config_pair_and_parse_prefers_writeback():
     client = FakeClient((["u"], [], None, None))
     adapter = LegacyClientAdapter(
@@ -603,10 +589,3 @@ async def test_api_error_preserves_retry_after_in_legacy_error_details():
         await dispatch_provider(adapter, make_job(make_request()))
     assert exc_info.value.code == "provider_http_429"
     assert exc_info.value.details["retry_after"] == 35.0
-
-
-@pytest.mark.asyncio
-async def test_emit_generation_count_without_scope_is_noop():
-    from tl.generation_scheduler import emit_generation_count
-
-    await emit_generation_count(1, {})

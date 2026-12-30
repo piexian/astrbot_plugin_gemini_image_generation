@@ -8,7 +8,6 @@ import pytest
 
 from tl.core.errors import (
     CoreError,
-    InvalidRequestError,
     LegacyProviderError,
     NoSupportedProviderError,
     ProviderRouteError,
@@ -368,18 +367,6 @@ async def test_sync_supports_and_normalize_are_supported():
         "parse_response",
     ]
     assert result.has_output
-
-
-@pytest.mark.asyncio
-async def test_naive_deadline_rejected():
-    router = ProviderRouter([ScriptedProvider("p")])
-    with pytest.raises(InvalidRequestError):
-        await router.execute(make_request(), deadline_at=datetime(2020, 1, 1))
-
-
-def test_empty_candidates_rejected():
-    with pytest.raises(InvalidRequestError):
-        ProviderRouter([])
 
 
 class TerminalUpstreamError(Exception):

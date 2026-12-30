@@ -7,6 +7,7 @@ import importlib.util
 import json
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import aiohttp
 import pytest
@@ -18,6 +19,7 @@ from PIL import Image
 from tl.core.requests import GenerationRequest
 from tl.core.stack import build_generation_stack
 from tl.core.states import JobState
+from tl.download_settings import resolve_download_timeouts
 from tl.generation_tracker import GenerationTracker, record_generation_success
 from tl.plugin_config import PluginConfig, ProviderCandidate
 from tl.reference_library import ReferenceLibrary
@@ -487,3 +489,51 @@ async def test_rearchive_quota_failure_preserves_mapped_file_and_record(download
     assert tracker.get(job_id) == before
     assert path.read_bytes() == b"old"
     assert list(studio.gallery_dir.iterdir()) == [path]
+
+
+def test_resolve_download_timeouts_caps_attempt_to_total() -> None:
+    assert resolve_download_timeouts(
+        {"download_attempt_timeout": 60, "download_total_timeout": 10}
+    ) == (10.0, 10.0)
+
+
+@pytest.mark.asyncio
+async def test_legacy_image_download_uses_candidate_attempt_timeout() -> None:
+    seen: dict[str, object] = {}
+
+    class Response:
+        status = 503
+        reason = "busy"
+        headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def text(self):
+            return "busy"
+
+    class Session:
+        def get(self, _url, **kwargs):
+            seen.update(kwargs)
+            return Response()
+
+    client = GeminiAPIClient([])
+    request_config = SimpleNamespace(
+        provider_settings={
+            "download_attempt_timeout": 7,
+            "download_total_timeout": 20,
+        }
+    )
+
+    result = await client._download_image(
+        "https://example.test/image.png",
+        Session(),
+        request_config=request_config,
+    )
+
+    assert result == (None, None)
+    timeout = seen["timeout"]
+    assert timeout.total == 7.0

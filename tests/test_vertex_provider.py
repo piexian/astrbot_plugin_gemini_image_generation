@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from tl.api.registry import get_api_provider
 from tl.api.vertex import VertexProvider
 from tl.api_types import APIError
 from tl.provider_hooks import validate_vertex_settings
@@ -12,12 +11,6 @@ from tl.provider_hooks import validate_vertex_settings
 
 def _make_provider() -> VertexProvider:
     return VertexProvider()
-
-
-def test_registry_resolves_vertex() -> None:
-    provider = get_api_provider("vertex")
-    assert isinstance(provider, VertexProvider)
-    assert provider.name == "vertex"
 
 
 @pytest.mark.asyncio

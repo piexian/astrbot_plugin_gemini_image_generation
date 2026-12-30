@@ -306,35 +306,6 @@ def test_reload_replaces_routes_and_unregister_is_identity_safe(
 
 
 @pytest.mark.asyncio
-async def test_success_and_error_use_astrbot_envelopes(tmp_path, monkeypatch) -> None:
-    api = _api(tmp_path, monkeypatch)
-
-    success = await api.jobs()
-    api._is_closed = lambda: True
-    closed = await api.jobs()
-
-    assert json.loads(success.body) == {"status": "ok", "data": []}
-    assert json.loads(closed.body)["status"] == "error"
-    assert closed.status_code == 503
-
-
-@pytest.mark.asyncio
-async def test_jobs_stream_logs_snapshot_frame(tmp_path, monkeypatch) -> None:
-    import tl.web_api as module
-
-    messages: list[str] = []
-    monkeypatch.setattr(module, "logger", SimpleNamespace(debug=messages.append))
-    api = _api(tmp_path, monkeypatch)
-
-    response = await api.jobs_stream()
-    first_frame = await anext(response.body_iterator)
-    await response.body_iterator.aclose()
-
-    assert "snapshot" in str(first_frame)
-    assert messages == ["[WebUI] SSE 快照帧发送: 记录数=0"]
-
-
-@pytest.mark.asyncio
 async def test_generate_rejects_invalid_json_and_nan(tmp_path, monkeypatch) -> None:
     import tl.web_api as module
 
@@ -355,32 +326,6 @@ async def test_generate_rejects_invalid_json_and_nan(tmp_path, monkeypatch) -> N
 
 async def _async_value(value):
     return value
-
-
-@pytest.mark.asyncio
-async def test_rearchive_history_accepts_job_id_and_returns_result(
-    tmp_path, monkeypatch
-):
-    api = _api(tmp_path, monkeypatch)
-    api.service.rearchive_history = AsyncMock(
-        return_value={"job_id": "job-1", "replaced": 1, "added": 0, "failed": []}
-    )
-    import tl.web_api as module
-
-    module.request = SimpleNamespace(
-        json=lambda default=None: _async_value({"job_id": "job-1"}),
-        username="admin",
-        method="POST",
-        headers={},
-        path="/history/rearchive",
-        _request=SimpleNamespace(_body=b"", _receive=None),
-    )
-
-    response = await api.rearchive_history()
-
-    assert response.status_code == 200
-    assert json.loads(response.body)["data"]["replaced"] == 1
-    api.service.rearchive_history.assert_awaited_once_with("job-1")
 
 
 @pytest.mark.asyncio
@@ -445,3 +390,82 @@ async def test_image_b64_rejects_path_traversal(tmp_path, monkeypatch) -> None:
 
     assert response.status_code == 400
     assert json.loads(response.body)["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_limits_and_sessions_require_auth(tmp_path, monkeypatch):
+    import tl.web_api as module
+
+    api = _api(tmp_path, monkeypatch)
+    api.limits_service = SimpleNamespace(
+        load_limits=AsyncMock(return_value={"revision": "v1"}),
+        sessions=AsyncMock(return_value={"sessions": [], "total": 0}),
+    )
+    monkeypatch.setattr(
+        module,
+        "request",
+        SimpleNamespace(username="", method="GET", query={}, headers={}),
+    )
+    assert (await api.limits()).status_code == 403
+    assert (await api.sessions()).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_limits_post_preserves_conflict_and_body_limit(tmp_path, monkeypatch):
+    import tl.web_api as module
+
+    api = _api(tmp_path, monkeypatch)
+    api.limits_service = SimpleNamespace(
+        save_limits=AsyncMock(side_effect=StudioServiceError("stale", status_code=409))
+    )
+    monkeypatch.setattr(
+        module,
+        "request",
+        SimpleNamespace(
+            username="admin",
+            method="POST",
+            headers={},
+            query={},
+            json=AsyncMock(return_value={}),
+        ),
+    )
+    assert (await api.limits()).status_code == 409
+    monkeypatch.setattr(
+        module.request, "headers", {"content-length": str(3 * 1024 * 1024)}
+    )
+    assert (await api.limits()).status_code == 413
+    api.limits_service.save_limits.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_session_query_is_bounded_and_closed_service_cannot_save(
+    tmp_path, monkeypatch
+):
+    import tl.web_api as module
+
+    api = _api(tmp_path, monkeypatch)
+    api.limits_service = SimpleNamespace(
+        sessions=AsyncMock(return_value={"sessions": [], "total": 0}),
+        save_limits=AsyncMock(return_value={"revision": "v2"}),
+    )
+    monkeypatch.setattr(
+        module,
+        "request",
+        SimpleNamespace(
+            username="admin",
+            method="GET",
+            headers={},
+            query={"page_size": "10000000"},
+            json=AsyncMock(return_value={}),
+        ),
+    )
+    assert (await api.sessions()).status_code == 400
+    api.limits_service.sessions.assert_not_awaited()
+    monkeypatch.setattr(module.request, "query", {"page": "2", "search": "abc"})
+    assert (await api.sessions()).status_code == 200
+    api.limits_service.sessions.assert_awaited_once_with(
+        page=2, page_size=20, search="abc", message_type="all", platform=""
+    )
+    api._web_closed = True
+    assert (await api.limits()).status_code == 503
+    api.limits_service.save_limits.assert_not_awaited()

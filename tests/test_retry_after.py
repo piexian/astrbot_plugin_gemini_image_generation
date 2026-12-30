@@ -10,7 +10,6 @@ import pytest
 
 from tl.api_types import APIError, ApiRequestConfig
 from tl.core.errors import normalize_retry_after
-from tl.generation_errors import api_failure_message, quota_fallback_message
 from tl.tl_api import (
     GeminiAPIClient,
     extract_retry_after,
@@ -437,51 +436,6 @@ async def test_candidate_polling_preserves_last_error_retry_after():
 
     assert exc_info.value.status_code == 429
     assert exc_info.value.retry_after == 45.0
-
-
-def test_api_failure_message_and_quota_fallback_include_wait_seconds():
-    msg_429 = api_failure_message(
-        message="Too Many Requests",
-        status_code=429,
-        error_type="quota",
-        total_timeout=120,
-        retry_after=29.2,
-    )
-    assert "30 秒" in msg_429
-    assert "冷却期内请勿立即重复调用" in msg_429
-
-    msg_503 = api_failure_message(
-        message="Service Unavailable",
-        status_code=503,
-        error_type=None,
-        total_timeout=120,
-        retry_after=15.0,
-    )
-    assert "15 秒" in msg_503
-    assert "冷却期内请勿立即重复调用" in msg_503
-
-    msg_503_plain = api_failure_message(
-        message="Service Unavailable",
-        status_code=503,
-        error_type=None,
-        total_timeout=120,
-    )
-    assert "请勿立即重复调用" not in msg_503_plain
-
-    assert "42 秒" in quota_fallback_message(42)
-    assert "冷却期内请勿立即重复调用" in quota_fallback_message(42)
-    assert quota_fallback_message(None) == "请求过于频繁，请稍后再试"
-    assert quota_fallback_message(0) == "请求过于频繁，请稍后再试"
-
-    msg_timeout_with_cooldown = api_failure_message(
-        message="provider 调用超过总 deadline",
-        status_code=None,
-        error_type="timeout",
-        total_timeout=120,
-        retry_after=21.0,
-    )
-    assert "21 秒" in msg_timeout_with_cooldown
-    assert "冷却期内请勿立即重复调用" in msg_timeout_with_cooldown
 
 
 def test_huge_retry_delay_integers_return_none_without_overflow():

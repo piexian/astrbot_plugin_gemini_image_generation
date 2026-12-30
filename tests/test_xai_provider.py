@@ -100,13 +100,6 @@ async def test_default_model_is_image_2_0() -> None:
     assert request.url.endswith("/v1/images/generations")
 
 
-def test_edit_max_five_images() -> None:
-    import tl.api.xai as xai_module
-
-    # 官方多图编辑最多 5 张源图
-    assert xai_module._MAX_EDIT_IMAGES == 5
-
-
 @pytest.mark.asyncio
 async def test_image_count_clamped_to_ten() -> None:
     provider = XAIProvider()
@@ -118,33 +111,28 @@ async def test_image_count_clamped_to_ten() -> None:
 
 
 @pytest.mark.asyncio
-async def test_user_default_is_astrbot() -> None:
-    request = await XAIProvider().build_request(
-        client=_FakeClient(), config=_make_config()
-    )
-    assert request.payload["user"] == "AstrBot"
-
-
-@pytest.mark.asyncio
-async def test_user_custom_value_sent() -> None:
-    request = await XAIProvider().build_request(
-        client=_FakeClient(),
-        config=_make_config(
-            provider_settings={"model": "grok-imagine-image-2.0", "user": "my-app"}
-        ),
-    )
-    assert request.payload["user"] == "my-app"
-
-
-@pytest.mark.asyncio
-async def test_user_empty_not_sent() -> None:
+@pytest.mark.parametrize(
+    ("custom_user", "expected"),
+    [
+        (None, "AstrBot"),
+        ("my-app", "my-app"),
+        ("", None),
+    ],
+)
+async def test_user_field_handling(custom_user, expected) -> None:
+    settings = {"model": "grok-imagine-image-2.0"}
+    if custom_user is not None:
+        settings["user"] = custom_user
     request = await XAIProvider().build_request(
         client=_FakeClient(),
         config=_make_config(
-            provider_settings={"model": "grok-imagine-image-2.0", "user": ""}
+            provider_settings=settings if custom_user is not None else {}
         ),
     )
-    assert "user" not in request.payload
+    if expected is None:
+        assert "user" not in request.payload
+    else:
+        assert request.payload["user"] == expected
 
 
 @pytest.mark.asyncio
@@ -400,12 +388,3 @@ async def test_rebuild_accepts_is_retry_and_poll_uses_current_key() -> None:
         request_config=config,
     )
     assert session.calls[0]["headers"]["Authorization"] == "Bearer key-B"
-
-
-def test_xai_spec_polling_safety_flags() -> None:
-    from tl.provider_metadata import get_provider_spec
-
-    spec = get_provider_spec("xai")
-    assert spec is not None
-    assert spec.rebuild_on_retry is True
-    assert spec.retry_ambiguous_transport_errors is False

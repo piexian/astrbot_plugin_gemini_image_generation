@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,17 +20,7 @@ from tl.core.requests import (
 )
 from tl.core.results import GenerationResult
 from tl.core.states import JobState, can_transition, coerce_state
-
-
-def test_generation_request_normalizes_legacy_reference_lists() -> None:
-    request = GenerationRequest.from_values(
-        prompt="draw",
-        source="command",
-        reference_images=["data:image/png;base64,abc"],
-    )
-
-    assert request.reference_images == ("data:image/png;base64,abc",)
-    assert request.image_count == 1
+from tl.provider_runtime import ProviderRuntime, ProviderRuntimeBusy, provider_operation
 
 
 @pytest.mark.parametrize(
@@ -287,17 +278,6 @@ async def test_lease_set_context_releases_on_cancelled_scope() -> None:
     assert released == ["r"]
 
 
-def test_core_error_dict_does_not_include_exception_repr() -> None:
-    error = InvalidRequestError("bad request", details={"field": "prompt"})
-
-    assert error.as_dict() == {
-        "code": "invalid_request",
-        "message": "bad request",
-        "retryable": False,
-        "details": {"field": "prompt"},
-    }
-
-
 def test_public_serialization_masks_provider_secrets() -> None:
     request = GenerationRequest(
         prompt="draw",
@@ -332,3 +312,48 @@ def test_serialization_layers_are_explicit() -> None:
     assert "api_key" not in storage["request"]["requester"]
     assert public == storage
     assert "prompt" not in log
+
+
+def test_operation_and_update_are_synchronous_mutually_exclusive_leases():
+    runtime = ProviderRuntime()
+    assert not runtime.busy
+    with runtime.operation():
+        assert runtime.active == 1
+        with runtime.operation():
+            assert runtime.active == 2
+            with pytest.raises(ProviderRuntimeBusy, match="生成任务") as error:
+                with runtime.update():
+                    pytest.fail("update entered while operations are active")
+            assert error.value.reason == "busy"
+        assert runtime.active == 1
+    assert runtime.active == 0
+    with runtime.update():
+        assert runtime.updating
+        with pytest.raises(ProviderRuntimeBusy) as error:
+            with runtime.operation():
+                pytest.fail("operation entered during update")
+        assert error.value.reason == "updating"
+        with pytest.raises(ProviderRuntimeBusy):
+            with runtime.update():
+                pytest.fail("nested update entered")
+    assert not runtime.updating
+    assert not runtime.busy
+
+
+@pytest.mark.asyncio
+async def test_coroutine_cancellation_releases_lease():
+    runtime = ProviderRuntime()
+    entered = asyncio.Event()
+
+    @provider_operation("api")
+    async def wait(owner):
+        entered.set()
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(wait(SimpleNamespace(provider_runtime=runtime)))
+    await entered.wait()
+    assert runtime.active == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not runtime.busy

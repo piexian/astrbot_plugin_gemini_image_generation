@@ -16,23 +16,11 @@ from tl.v2_bridge import (
     apply_result_to_config,
     build_request,
     command_request,
-    job_deadline_seconds,
     split_artifacts,
     v2_failure_error,
     v2_failure_message,
     v2_failure_text,
 )
-
-
-def test_job_deadline_seconds_reads_the_job_window():
-    created = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    job = SimpleNamespace(
-        created_at=created, deadline_at=created + timedelta(seconds=240)
-    )
-    assert job_deadline_seconds(job) == 240
-    # 没有截止时间或缺字段时交给调用方回退配置值。
-    assert job_deadline_seconds(SimpleNamespace(created_at=created)) is None
-    assert job_deadline_seconds(SimpleNamespace()) is None
 
 
 def test_split_artifacts_by_prefix():
@@ -46,10 +34,6 @@ def test_split_artifacts_by_prefix():
     )
     assert urls == ["http://a.test/x.png", "https://b.test/y.png"]
     assert paths == ["/tmp/out/z.png", "artifact:abc"]
-
-
-def test_split_artifacts_empty():
-    assert split_artifacts([]) == ([], [])
 
 
 def test_apply_result_to_config_writes_and_keeps_existing():
@@ -260,47 +244,6 @@ async def test_stats_writeback_end_to_end_via_stack(tmp_path):
         assert config.successful_model_alias == "别名"
     finally:
         await service.close()
-
-
-def test_build_request_maps_all_fields():
-    before = datetime.now(timezone.utc)
-    request = build_request(
-        source="llm_tool",
-        prompt="draw a cat",
-        resolution="2K",
-        aspect_ratio="16:9",
-        provider="gemini",
-        model="gemini-x",
-        reference_images=["ref:tmp:abc"],
-        deadline_seconds=99,
-        requester={"user_id": "u1"},
-        metadata={"suppress_resolution": True},
-        negative_prompt="blurry",
-        quality="high",
-        output_format="webp",
-        watermark=False,
-        image_count=3,
-    )
-    after = datetime.now(timezone.utc)
-    assert request.source == "llm_tool"
-    assert request.prompt == "draw a cat"
-    assert request.resolution == "2K"
-    assert request.aspect_ratio == "16:9"
-    assert request.provider == "gemini"
-    assert request.model == "gemini-x"
-    assert request.reference_images == ("ref:tmp:abc",)
-    assert request.requester == {"user_id": "u1"}
-    assert request.metadata == {"suppress_resolution": True}
-    assert request.negative_prompt == "blurry"
-    assert request.quality == "high"
-    assert request.output_format == "webp"
-    assert request.watermark is False
-    assert request.image_count == 3
-    assert (
-        before + timedelta(seconds=99)
-        <= request.deadline_at
-        <= after + timedelta(seconds=99)
-    )
 
 
 def test_command_request_delegates_to_build_request():

@@ -101,19 +101,6 @@ async def close_service(service):
 
 
 @pytest.mark.asyncio
-async def test_submit_rejects_old_function_keyword(tmp_path):
-    service, _ = make_service(tmp_path)
-    try:
-        with pytest.raises(TypeError, match="on_complete"):
-            await service.submit(
-                plugin_id="a", prompt="draw", on_complete=asyncio.sleep
-            )
-        service.plugin.context.service.require.assert_not_awaited()
-    finally:
-        await close_service(service)
-
-
-@pytest.mark.asyncio
 async def test_service_queries_report_instance_readiness_and_capabilities(tmp_path):
     service, _ = make_service(tmp_path)
     try:

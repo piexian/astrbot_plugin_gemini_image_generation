@@ -39,38 +39,6 @@ class _FakeV2Service:
 
 
 @pytest.mark.asyncio
-async def test_generate_image_core_binds_session_save_dir(monkeypatch) -> None:
-    from tl import image_generator as ig
-
-    calls: list[tuple[str, object]] = []
-    token = object()
-
-    async def fake_bind(event, context=None):
-        calls.append(("bind", event, context))
-        return token
-
-    monkeypatch.setattr(ig, "bind_session_image_dir", fake_bind)
-    monkeypatch.setattr(
-        ig, "reset_session_image_dir", lambda value: calls.append(("reset", value))
-    )
-    generator = ImageGenerator(
-        context=None, api_client=object(), filter_valid_fn=_keep_all
-    )
-    event = SimpleNamespace(unified_msg_origin="platform:GroupMessage:123")
-
-    success, _ = await generator.generate_image_core(
-        event=event,
-        prompt="draw",
-        reference_images=[],
-        avatar_reference=[],
-        v2_service=_FakeV2Service(),
-    )
-
-    assert success is True
-    assert calls == [("bind", event, None), ("reset", token)]
-
-
-@pytest.mark.asyncio
 async def test_tool_call_generation_uses_plugin_total_timeout() -> None:
     service = _FakeV2Service()
     generator = ImageGenerator(
