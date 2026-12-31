@@ -12,6 +12,7 @@ from __future__ import annotations
 import codecs
 import json
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 from astrbot.api import logger
@@ -439,6 +440,26 @@ class OpenAIImagesProvider:
             if image_item.get("url"):
                 image_url = image_item["url"]
                 if isinstance(image_url, str) and image_url:
+                    if urlsplit(image_url).scheme.lower() == "http":
+                        # http 图片链接先在本机落盘，避免把直连地址交给下游平台。
+                        _, image_path = await client._download_image(
+                            image_url,
+                            session,
+                            use_cache=False,
+                            request_config=request_config,
+                            proxy=client._request_http_proxy(request_config),
+                        )
+                        if image_path:
+                            image_urls.append(image_path)
+                            image_paths.append(image_path)
+                            continue
+                        raise APIError(
+                            "图片已生成但下载失败，已停止自动重试。",
+                            http_status,
+                            "outcome_unknown",
+                            retryable=False,
+                        )
+
                     if client._request_has_proxy(request_config):
                         _, image_path = await client._download_image(
                             image_url,

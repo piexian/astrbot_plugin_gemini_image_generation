@@ -1,13 +1,64 @@
 from __future__ import annotations
 
+import asyncio
+import importlib.util
 import json
+from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from PIL import Image
 
 from tl.api.openai_images import OpenAIImagesProvider, read_images_response
 from tl.api_types import APIError, ApiRequestConfig
+from tl.core.legacy_adapter import LegacyClientAdapter
+from tl.core.requests import GenerationRequest, ProviderAttempt
+from tl.plugin_config import ProviderCandidate
 from tl.provider_capabilities import candidate_reference_limit, openai_images_capability
+from tl.tl_api import GeminiAPIClient
+
+
+def _load_real_tl_utils():
+    source = Path(__file__).resolve().parents[1] / "tl" / "tl_utils.py"
+    spec = importlib.util.spec_from_file_location(
+        "tl._openai_images_test_utils", source
+    )
+    utils = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(utils)
+    return utils
+
+
+_REAL_TL_UTILS = _load_real_tl_utils()
+
+
+class _ImageClient:
+    def __init__(self, download_results):
+        self.download_results = list(download_results)
+        self.download_calls = []
+
+    @staticmethod
+    def _request_has_proxy(request_config):
+        return bool(request_config and request_config.proxy)
+
+    @staticmethod
+    def _request_http_proxy(request_config):
+        return request_config.proxy if request_config else None
+
+    async def _download_image(self, image_url, session, **kwargs):
+        self.download_calls.append((image_url, session, kwargs))
+        result = self.download_results.pop(0)
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+
+def _png_bytes() -> bytes:
+    buffer = BytesIO()
+    Image.new("RGB", (1, 1), "blue").save(buffer, "PNG")
+    return buffer.getvalue()
 
 
 class Response:
@@ -227,3 +278,269 @@ async def test_invalid_stream_batch_is_rejected():
     )
     fields = {field[0]["name"]: field[2] for field in form["_form_data"]._fields}
     assert fields["input_fidelity"] == "high"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", [None, "http://proxy.test:8080"])
+async def test_http_url_is_downloaded_with_or_without_proxy_and_legacy_deduplicates(
+    tmp_path, proxy
+):
+    local_path = tmp_path / "downloaded.png"
+    local_path.write_bytes(_png_bytes())
+    client = _ImageClient([(str(local_path), str(local_path))])
+    request_config = config(proxy=proxy)
+
+    urls, paths, _, _ = await OpenAIImagesProvider().parse_response(
+        client=client,
+        response_data={"data": [{"url": "http://image.test/generated.png"}]},
+        session=object(),
+        http_status=200,
+        request_config=request_config,
+    )
+
+    assert urls == [str(local_path)]
+    assert paths == [str(local_path)]
+    assert client.download_calls[0][0] == "http://image.test/generated.png"
+    assert client.download_calls[0][2] == {
+        "use_cache": False,
+        "request_config": request_config,
+        "proxy": proxy,
+    }
+
+    adapter = LegacyClientAdapter(
+        object(), provider="openai_images", model="gpt-image-2"
+    )
+    result = await adapter.parse_response(
+        ((urls, paths, None, None), request_config),
+        request=GenerationRequest(
+            prompt="draw",
+            source="test",
+            metadata={"require_images": True},
+        ),
+        attempt=ProviderAttempt(number=1),
+    )
+    assert result.artifacts == (str(local_path),)
+    assert result.archive_candidate_ids == {}
+
+
+@pytest.mark.asyncio
+async def test_https_url_without_proxy_keeps_direct_url():
+    client = _ImageClient([])
+    image_url = "https://image.test/generated.png"
+
+    urls, paths, _, _ = await OpenAIImagesProvider().parse_response(
+        client=client,
+        response_data={"data": [{"url": image_url}]},
+        session=object(),
+        http_status=200,
+        request_config=config(),
+    )
+
+    assert urls == [image_url]
+    assert paths == []
+    assert client.download_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("download_result", "expected"),
+    [
+        (
+            ("/tmp/downloaded.png", "/tmp/downloaded.png"),
+            (["/tmp/downloaded.png"], ["/tmp/downloaded.png"]),
+        ),
+        ((None, None), None),
+    ],
+)
+async def test_https_url_with_proxy_keeps_existing_download_behavior(
+    download_result, expected
+):
+    client = _ImageClient([download_result])
+    request_config = config(proxy="http://proxy.test:8080")
+    image_url = "https://image.test/generated.png"
+
+    if expected is None:
+        with pytest.raises(APIError) as error:
+            await OpenAIImagesProvider().parse_response(
+                client=client,
+                response_data={"data": [{"url": image_url}]},
+                session=object(),
+                http_status=200,
+                request_config=request_config,
+            )
+        assert error.value.error_type == "no_image"
+    else:
+        urls, paths, _, _ = await OpenAIImagesProvider().parse_response(
+            client=client,
+            response_data={"data": [{"url": image_url}]},
+            session=object(),
+            http_status=200,
+            request_config=request_config,
+        )
+        assert (urls, paths) == expected
+
+    assert client.download_calls[0][0] == image_url
+    assert client.download_calls[0][2]["proxy"] == "http://proxy.test:8080"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("download_result", [(None, None), ("", "")])
+async def test_http_download_failure_is_outcome_unknown_without_url_fallback(
+    download_result,
+):
+    client = _ImageClient([download_result])
+    image_url = "http://image.test/missing.png"
+
+    with pytest.raises(APIError) as error:
+        await OpenAIImagesProvider().parse_response(
+            client=client,
+            response_data={"data": [{"url": image_url}]},
+            session=object(),
+            http_status=200,
+            request_config=config(),
+        )
+
+    assert error.value.error_type == "outcome_unknown"
+    assert error.value.retryable is False
+    assert client.download_calls[0][0] == image_url
+
+
+@pytest.mark.asyncio
+async def test_http_download_propagates_cancellation():
+    client = _ImageClient([asyncio.CancelledError()])
+
+    with pytest.raises(asyncio.CancelledError):
+        await OpenAIImagesProvider().parse_response(
+            client=client,
+            response_data={"data": [{"url": "http://image.test/cancel.png"}]},
+            session=object(),
+            http_status=200,
+            request_config=config(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_http_download_failure_on_second_image_discards_partial_output(tmp_path):
+    first_path = tmp_path / "first.png"
+    first_path.write_bytes(_png_bytes())
+    client = _ImageClient([(str(first_path), str(first_path)), (None, None)])
+
+    with pytest.raises(APIError) as error:
+        await OpenAIImagesProvider().parse_response(
+            client=client,
+            response_data={
+                "data": [
+                    {"url": "http://image.test/first.png"},
+                    {"url": "http://image.test/second.png"},
+                ]
+            },
+            session=object(),
+            http_status=200,
+            request_config=config(),
+        )
+
+    assert error.value.error_type == "outcome_unknown"
+    assert error.value.retryable is False
+    assert [call[0] for call in client.download_calls] == [
+        "http://image.test/first.png",
+        "http://image.test/second.png",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_http_url_downloads_real_bytes_and_generation_posts_once(
+    tmp_path, monkeypatch
+):
+    for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(_REAL_TL_UTILS, "get_plugin_data_dir", lambda: tmp_path)
+    monkeypatch.setattr("tl.tl_api.save_image_stream", _REAL_TL_UTILS.save_image_stream)
+
+    png = _png_bytes()
+    counts = {"post": 0, "get": 0}
+
+    async def generate(_request):
+        counts["post"] += 1
+        return web.json_response(
+            {"data": [{"url": str(server.make_url("/generated.png"))}]}
+        )
+
+    async def download(_request):
+        counts["get"] += 1
+        return web.Response(body=png, content_type="image/png")
+
+    app = web.Application()
+    app.router.add_post("/v1/images/generations", generate)
+    app.router.add_get("/generated.png", download)
+
+    async with TestServer(app) as server:
+        client = GeminiAPIClient(["local-key"])
+        try:
+            urls, paths, _, _ = await client._generate_image_single(
+                config=config(api_base=str(server.make_url("/"))),
+                max_retries=3,
+                total_timeout=10,
+            )
+        finally:
+            await client.close()
+
+    assert counts == {"post": 1, "get": 1}
+    assert urls == paths
+    assert len(paths) == 1
+    saved = Path(paths[0])
+    assert saved.is_file()
+    assert saved.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert saved.stat().st_size > 0
+    assert not paths[0].startswith("http://")
+
+
+@pytest.mark.asyncio
+async def test_http_download_failure_stops_provider_polling_before_next_candidate(
+    monkeypatch,
+):
+    for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(key, raising=False)
+    counts = {"a_post": 0, "b_post": 0, "download": 0}
+
+    async def generate(request):
+        name = request.match_info["name"]
+        counts[f"{name}_post"] += 1
+        image_name = "missing.png" if name == "a" else "ok.png"
+        return web.json_response(
+            {"data": [{"url": str(server.make_url(f"/{image_name}"))}]}
+        )
+
+    async def download(request):
+        counts["download"] += 1
+        if request.path == "/missing.png":
+            return web.Response(status=404)
+        return web.Response(body=_png_bytes(), content_type="image/png")
+
+    app = web.Application()
+    app.router.add_post("/{name}/v1/images/generations", generate)
+    app.router.add_get("/{file}", download)
+
+    async with TestServer(app) as server:
+        candidates = [
+            ProviderCandidate(
+                id=name,
+                api_type="openai_images",
+                settings={
+                    "api_base": str(server.make_url(f"/{name}")),
+                    "api_keys": ["local-key"],
+                    "model": "gpt-image-1",
+                },
+            )
+            for name in ("a", "b")
+        ]
+        client = GeminiAPIClient(["local-key"])
+        client.set_provider_candidates(candidates)
+        try:
+            with pytest.raises(APIError) as error:
+                await client.generate_image(config(), max_retries=3, total_timeout=10)
+        finally:
+            await client.close()
+
+    assert error.value.error_type == "outcome_unknown"
+    assert error.value.retryable is False
+    assert counts == {"a_post": 1, "b_post": 0, "download": 1}
