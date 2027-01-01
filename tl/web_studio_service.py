@@ -1180,21 +1180,13 @@ class WebStudioService:
             )
             if item is not None
         ]
-        written: list[str] = []
-        committed_names: set[str] = set()
-        try:
-            async with self._gallery_lock:
-                return await self._archive_sources(
-                    ready_items,
-                    source_images,
-                    candidate_ids,
-                    job_id,
-                    written,
-                    committed_names,
-                )
-        finally:
-            for name in set(written) - committed_names:
-                (self.gallery_dir / name).unlink(missing_ok=True)
+        async with self._gallery_lock:
+            return await self._archive_sources(
+                ready_items,
+                source_images,
+                candidate_ids,
+                job_id,
+            )
 
     async def _archive_sources(
         self,
@@ -1202,121 +1194,115 @@ class WebStudioService:
         source_images: dict[str, dict[str, Any]],
         candidate_ids: dict[str, str | None],
         job_id: str | None,
-        written: list[str],
-        committed_names: set[str],
     ) -> list[str]:
         self.gallery_dir.mkdir(parents=True, exist_ok=True)
+        written: list[str] = []
         written_pairs: list[tuple[str, str, str | None]] = []
-        for source, candidate_id, data, extension in ready_items:
-            name = self._gallery_name(extension)
-            written.append(name)
-            try:
-                write = asyncio.create_task(
-                    asyncio.to_thread(self._write_atomic, self.gallery_dir / name, data)
-                )
+        keep_files = False
+        try:
+            for source, candidate_id, data, extension in ready_items:
+                name = self._gallery_name(extension)
+                written.append(name)
                 try:
-                    await asyncio.shield(write)
-                except asyncio.CancelledError:
-                    # 等写盘线程退出后再删除暂存文件，避免取消后留下孤儿文件。
-                    await write
-                    raise
-            except Exception as exc:
-                written.remove(name)
-                (self.gallery_dir / name).unlink(missing_ok=True)
-                logger.warning(
-                    f"[WebUI] gallery 归档失败: {type(exc).__name__}: {exc or '无详细信息'}"
-                )
-                continue
-            written_pairs.append((source, name, candidate_id))
-            if source in source_images:
-                source_images[source]["image"] = name
-
-        has_space = await self._enforce_gallery_quota_locked(set(written))
-        if not has_space:
-            await asyncio.to_thread(self.tracker._delete_gallery_files, set(written))
-            raise StudioServiceError("画廊空间不足以保存本次结果", status_code=507)
-
-        if job_id:
-
-            async def merge_record() -> None:
-                async with self.tracker.edit_archive(job_id) as record:
-                    images = record["images"]
-                    entries = record["source_images"]
-                    source_map = {
-                        item.get("url"): item
-                        for item in entries
-                        if isinstance(item, dict) and item.get("url")
-                    }
-
-                    def merge_success(
-                        source: str, name: str, candidate_id: str | None
-                    ) -> None:
-                        if name not in images:
-                            images.append(name)
-                        entry = source_map.get(source)
-                        if entry is None:
-                            entry = {
-                                "url": source,
-                                "image": name,
-                                "candidate_id": candidate_id,
-                            }
-                            entries.append(entry)
-                            source_map[source] = entry
-                        else:
-                            entry["image"] = name
-                            if candidate_id is not None:
-                                entry["candidate_id"] = candidate_id
-
-                    pending_successes = {
-                        source: (name, candidate_id)
-                        for source, name, candidate_id in written_pairs
-                    }
-                    for source in source_images:
-                        success = pending_successes.pop(source, None)
-                        if success is not None:
-                            merge_success(source, *success)
-                        elif source not in source_map:
-                            entries.append(
-                                {
-                                    "url": source,
-                                    "image": None,
-                                    "candidate_id": candidate_ids.get(source),
-                                }
-                            )
-                            source_map[source] = entries[-1]
-                    for source, (name, candidate_id) in pending_successes.items():
-                        merge_success(source, name, candidate_id)
-
-            merge = asyncio.create_task(merge_record())
-            try:
-                await asyncio.shield(merge)
-            except asyncio.CancelledError:
-                try:
-                    await merge
-                except ReferenceImageUnavailableError:
-                    # 记录已删除时沿用 update 的静默语义，保留已经落盘的结果供投递使用。
-                    committed_names.update(written)
+                    write = asyncio.create_task(
+                        asyncio.to_thread(
+                            self._write_atomic, self.gallery_dir / name, data
+                        )
+                    )
+                    try:
+                        await asyncio.shield(write)
+                    except asyncio.CancelledError:
+                        # 等写盘线程退出后再删除暂存文件，避免取消后留下孤儿文件。
+                        await write
+                        raise
                 except Exception as exc:
+                    written.remove(name)
+                    (self.gallery_dir / name).unlink(missing_ok=True)
                     logger.warning(
-                        f"[WebUI] gallery 记录合并失败: {type(exc).__name__}: "
+                        f"[WebUI] gallery 归档失败: {type(exc).__name__}: "
                         f"{exc or '无详细信息'}"
                     )
-                else:
-                    committed_names.update(written)
-                raise
-            except ReferenceImageUnavailableError:
-                # 记录已删除时沿用 update 的静默语义，保留已经落盘的结果供投递使用。
-                committed_names.update(written)
-            else:
-                committed_names.update(written)
-        else:
-            committed_names.update(written)
+                    continue
+                written_pairs.append((source, name, candidate_id))
+                if source in source_images:
+                    source_images[source]["image"] = name
 
-        archived = [name for _, name, _ in written_pairs]
-        logger.info(
-            f"[WebUI] gallery 归档完成: 张数={len(archived)}, 文件名列表={archived}"
-        )
-        return archived
+            has_space = await self._enforce_gallery_quota_locked(set(written))
+            if not has_space:
+                await asyncio.to_thread(
+                    self.tracker._delete_gallery_files, set(written)
+                )
+                written.clear()
+                raise StudioServiceError("画廊空间不足以保存本次结果", status_code=507)
+
+            if job_id:
+                try:
+                    async with self.tracker.edit_archive(job_id) as record:
+                        images = record["images"]
+                        entries = record["source_images"]
+                        source_map = {
+                            item.get("url"): item
+                            for item in entries
+                            if isinstance(item, dict) and item.get("url")
+                        }
+
+                        def merge_success(
+                            source: str, name: str, candidate_id: str | None
+                        ) -> None:
+                            if name not in images:
+                                images.append(name)
+                            entry = source_map.get(source)
+                            if entry is None:
+                                entry = {
+                                    "url": source,
+                                    "image": name,
+                                    "candidate_id": candidate_id,
+                                }
+                                entries.append(entry)
+                                source_map[source] = entry
+                            else:
+                                entry["image"] = name
+                                if candidate_id is not None:
+                                    entry["candidate_id"] = candidate_id
+
+                        pending_successes = {
+                            source: (name, candidate_id)
+                            for source, name, candidate_id in written_pairs
+                        }
+                        for source in source_images:
+                            success = pending_successes.pop(source, None)
+                            if success is not None:
+                                merge_success(source, *success)
+                            elif source not in source_map:
+                                entries.append(
+                                    {
+                                        "url": source,
+                                        "image": None,
+                                        "candidate_id": candidate_ids.get(source),
+                                    }
+                                )
+                                source_map[source] = entries[-1]
+                        for source, (name, candidate_id) in pending_successes.items():
+                            merge_success(source, name, candidate_id)
+                except ReferenceImageUnavailableError:
+                    # 记录已删除时沿用 update 的静默语义，保留已经落盘的结果供投递使用。
+                    pass
+
+            keep_files = True
+            archived = [name for _, name, _ in written_pairs]
+            logger.info(
+                f"[WebUI] gallery 归档完成: 张数={len(archived)}, 文件名列表={archived}"
+            )
+            return archived
+        finally:
+            if not keep_files and written:
+                referenced = (
+                    set((self.tracker.get(job_id) or {}).get("images") or [])
+                    if job_id
+                    else set()
+                )
+                for name in set(written) - referenced:
+                    (self.gallery_dir / name).unlink(missing_ok=True)
 
     async def rearchive_history(self, job_id: str) -> dict[str, Any]:
         """重新下载历史公网图，只有确认来源的画廊文件才允许覆盖。"""

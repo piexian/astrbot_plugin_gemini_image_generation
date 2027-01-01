@@ -261,6 +261,9 @@ async def record_generation_success(
                 logger.warning(
                     f"[生成追踪] 归档异常，不影响结果发送: {archive_note or '无详细信息'}"
                 )
+                recorded_images = (tracker.get(job_id) or {}).get("images")
+                if recorded_images:
+                    image_files = list(recorded_images)
         if archive_attempted and len(image_files) < len(delivered):
             archive_note = f"画廊归档不完整（{len(image_files)}/{len(delivered)}）" + (
                 f"：{archive_note}" if archive_note else ""

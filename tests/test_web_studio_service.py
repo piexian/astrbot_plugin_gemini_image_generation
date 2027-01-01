@@ -5,6 +5,7 @@ import base64
 import os
 import struct
 import threading
+import time
 import zlib
 from dataclasses import replace
 from pathlib import Path
@@ -563,6 +564,57 @@ async def test_archive_write_cancellation_removes_uncommitted_file(
 
     assert existing.is_file()
     assert sorted(path.name for path in service.gallery_dir.iterdir()) == before
+
+
+@pytest.mark.asyncio
+async def test_archive_second_cancel_preserves_recorded_files(tmp_path, monkeypatch):
+    data = _png(tmp_path / "source.png").read_bytes()
+    entered_save = threading.Event()
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(None, tracker, _config(), tmp_path)
+    job = await tracker.begin(source="webui", prompt="draw", params={}, requester={})
+    original_save = tracker._save_sync
+
+    def slow_save():
+        entered_save.set()
+        time.sleep(0.15)
+        original_save()
+
+    async def fake_download(url: str, *, candidate_id=None) -> bytes:
+        return data
+
+    monkeypatch.setattr(tracker, "_save_sync", slow_save)
+    monkeypatch.setattr(service, "_download_remote_image", fake_download)
+    task = asyncio.create_task(
+        service.archive_images(
+            ["https://example.test/a.png"], None, job_id=job["job_id"]
+        )
+    )
+
+    try:
+        assert await asyncio.wait_for(asyncio.to_thread(entered_save.wait), timeout=2.0)
+        task.cancel()
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2.0)
+
+        record = tracker.get(job["job_id"])
+        assert record is not None
+        assert len(record["images"]) >= 1
+        assert all((service.gallery_dir / name).is_file() for name in record["images"])
+        files = {
+            path.name
+            for path in service.gallery_dir.iterdir()
+            if path.is_file() and not path.name.startswith(".")
+        }
+        assert files == set(record["images"])
+    finally:
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        await tracker.close()
 
 
 @pytest.mark.asyncio

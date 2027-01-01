@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -324,12 +325,19 @@ class _RecordingTracker:
         self.completed = None
         self.updates: list[dict] = []
         self.failed = None
+        self.images: list[str] = []
+
+    def get(self, job_id):
+        return {"images": list(self.images)}
 
     async def complete(self, job_id, **kwargs):
         self.completed = (job_id, kwargs)
+        self.images = list(kwargs.get("image_files") or [])
 
     async def update(self, job_id, **changes):
         self.updates.append(changes)
+        if "images" in changes:
+            self.images = list(changes["images"] or [])
 
     async def fail(self, job_id, **kwargs):
         self.failed = (job_id, kwargs)
@@ -424,6 +432,55 @@ async def test_record_generation_success_archive_timeout_completes_partial(tmp_p
         assert "TimeoutError" in record["error"]
         assert record["images"] == []
         assert record["source_urls"] == ["https://cdn.example/a.png"]
+    finally:
+        await tracker.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("completion_policy", [None, "studio"])
+async def test_record_generation_success_preserves_archive_commit_on_timeout(
+    tmp_path, monkeypatch, completion_policy
+):
+    tracker = GenerationTracker(tmp_path, max_records=20)
+    started = await tracker.begin(
+        source="command", prompt="draw", params={}, requester={}
+    )
+    original_save = tracker._save_sync
+
+    def slow_save():
+        time.sleep(0.15)
+        original_save()
+
+    monkeypatch.setattr(tracker, "_save_sync", slow_save)
+
+    async def archive(urls, paths, **kwargs):
+        async with tracker.edit_archive(kwargs["job_id"]) as record:
+            record["images"].append("committed.png")
+        return ["committed.png"]
+
+    try:
+        await asyncio.wait_for(
+            record_generation_success(
+                tracker,
+                started["job_id"],
+                image_urls=["https://cdn.example/a.png"],
+                image_paths=[],
+                text_content=None,
+                stats={},
+                archive_images_fn=archive,
+                completion_policy=completion_policy,
+                archive_timeout_seconds=0.05,
+            ),
+            timeout=2.0,
+        )
+
+        record = tracker.get(started["job_id"])
+        assert record is not None
+        assert record["status"] in TERMINAL_STATUSES
+        assert record["images"] == ["committed.png"]
+        assert record.get("error")
+        if completion_policy == "studio":
+            assert record["status"] != "failed"
     finally:
         await tracker.close()
 
