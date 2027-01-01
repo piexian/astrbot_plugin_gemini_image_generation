@@ -144,8 +144,10 @@ async def read_images_response(*, response: aiohttp.ClientResponse) -> dict[str,
     decoder = codecs.getincrementaldecoder("utf-8")()
     pending = ""
     lines: list[str] = []
+    skipped_anomaly_logged = False
 
     async def consume():
+        nonlocal skipped_anomaly_logged
         if not lines:
             return None
         raw = "\n".join(lines)
@@ -153,9 +155,16 @@ async def read_images_response(*, response: aiohttp.ClientResponse) -> dict[str,
         if raw.strip() == "[DONE]":
             return None
         event = json.loads(raw)
-        if not isinstance(event, dict):
+        raw_kind = event.get("type") if isinstance(event, dict) else None
+        if not isinstance(event, dict) or (
+            raw_kind is not None and not isinstance(raw_kind, str)
+        ):
+            if not skipped_anomaly_logged:
+                skipped_anomaly_logged = True
+                logger.warning(
+                    f"[openai_images] 跳过非预期格式的图片流数据帧（本条流后续同类帧不再重复记录）: {raw[:60]!r}"
+                )
             return None
-        raw_kind = event.get("type")
         kind = raw_kind if isinstance(raw_kind, str) else ""
         if kind in {"image_generation.partial_image", "image_edit.partial_image"}:
             await emit_generation_preview(
