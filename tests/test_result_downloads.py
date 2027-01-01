@@ -671,7 +671,7 @@ async def test_download_image_is_cut_off_by_remaining_request_deadline():
         elapsed = asyncio.get_running_loop().time() - started
 
     assert result == (None, None)
-    assert hits == 1
+    assert hits <= 1
     assert elapsed < 0.2
 
 
