@@ -164,7 +164,7 @@ class LegacyClientAdapter:
             return await self._send_filling(request, attempt, body_factory)
         config = body_factory()
         remaining = _remaining(attempt.deadline_at, None)
-        response = await self._generate(request, config, remaining, attempt=attempt)
+        response, _ = await self._generate(request, config, remaining, attempt=attempt)
         # config 随返回值传出：client 在其上回写 successful_*，供 parse_response 标注。
         return response, config
 
@@ -176,8 +176,8 @@ class LegacyClientAdapter:
         *,
         attempt: ProviderAttempt,
         allow_router_failover: bool = True,
-    ) -> Any:
-        """按剩余 deadline 换算超时后调用 legacy client 一次；APIError 转不可重试错误。"""
+    ) -> tuple[Any, Any]:
+        """按剩余时限生成图片，并返回响应和本轮实际使用的客户端。"""
 
         configured_retries = int(
             (request.metadata or {}).get("max_attempts_per_key", _LEGACY_MAX_RETRIES)
@@ -200,7 +200,7 @@ class LegacyClientAdapter:
         )
         try:
             client = self._resolve_client()
-            return await client.generate_image(
+            response = await client.generate_image(
                 config,
                 max_retries=max_retries,
                 total_timeout=total_timeout,
@@ -215,6 +215,7 @@ class LegacyClientAdapter:
                     and bool(attempt.context.get("has_next_candidate", False))
                 ),
             )
+            return response, client
         except APIError as error:
             # legacy client 内部已按密钥重试并做过候选回退，这里转为不可
             # 重试错误：Router 不再重复一轮，直接 fallback 到下一候选。
@@ -263,7 +264,7 @@ class LegacyClientAdapter:
                 remaining,
             )
             if first_round:
-                response = await self._generate(
+                response, client = await self._generate(
                     request, round_config, remaining, attempt=attempt
                 )
             else:
@@ -273,7 +274,7 @@ class LegacyClientAdapter:
                         fill_error = "已临近总时限，未能补足张数"
                         break
                 try:
-                    response = await asyncio.wait_for(
+                    response, client = await asyncio.wait_for(
                         self._generate(
                             request,
                             round_config,
@@ -286,6 +287,9 @@ class LegacyClientAdapter:
                 except Exception as error:
                     fill_error = self._fill_error_text(error)
                     break
+            source_map = getattr(client, "_http_download_source_urls", None)
+            if not isinstance(source_map, dict):
+                source_map = {}
             round_urls, round_paths, round_text, _signature = response
             round_items = list(
                 dict.fromkeys(
@@ -294,25 +298,26 @@ class LegacyClientAdapter:
                     if item
                 )
             )
-            source_keys = getattr(round_config, "last_delivery_source_keys", None)
-            if (
-                isinstance(source_keys, list)
-                and len(source_keys) == len(round_items)
-                and all(isinstance(key, str) and key for key in source_keys)
-            ):
-                returned = list(zip(round_items, source_keys))
-            else:
-                returned = [(item, item) for item in round_items]
-
             fresh: list[tuple[str, str]] = []
             round_sources: set[str] = set()
-            for item, source_key in returned:
-                if source_key in collected_sources or source_key in round_sources:
+            for item in round_items:
+                if item in collected:
                     continue
-                round_sources.add(source_key)
-                fresh.append((item, source_key))
-                if len(fresh) >= target - len(collected):
-                    break
+                source_key = source_map.get(item, item)
+                if source_key in collected_sources or source_key in round_sources:
+                    if item in source_map and not item.startswith(
+                        ("http://", "https://")
+                    ):
+                        try:
+                            Path(item).unlink(missing_ok=True)
+                        except OSError as exc:
+                            logger.debug(
+                                "清理重复下载的图片失败: path=%s error=%s", item, exc
+                            )
+                    continue
+                if len(fresh) < target - len(collected):
+                    round_sources.add(source_key)
+                    fresh.append((item, source_key))
             if not fresh:
                 if first_round:
                     # 首轮就没有图：交回原始响应，由 parse_response 按单次调用判定。

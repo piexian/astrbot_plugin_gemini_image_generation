@@ -356,9 +356,9 @@ async def test_http_url_is_downloaded_with_or_without_proxy_and_legacy_deduplica
 
     assert urls == [str(local_path)]
     assert paths == [str(local_path)]
-    assert request_config.last_delivery_source_keys == [
-        "http://image.test/generated.png"
-    ]
+    assert client._http_download_source_urls == {
+        str(local_path): "http://image.test/generated.png"
+    }
     assert client.download_calls[0][0] == "http://image.test/generated.png"
     assert client.download_calls[0][2] == {
         "use_cache": False,
@@ -385,7 +385,7 @@ async def test_http_url_is_downloaded_with_or_without_proxy_and_legacy_deduplica
 @pytest.mark.asyncio
 async def test_https_url_without_proxy_keeps_direct_url():
     client = _ImageClient([])
-    image_url = "https://image.test/generated.png"
+    image_url = "https://image.test/generated.png?a=1&amp;b=2"
 
     urls, paths, _, _ = await OpenAIImagesProvider().parse_response(
         client=client,
@@ -508,16 +508,56 @@ async def test_http_download_failure_on_second_image_discards_partial_output(tmp
 
 
 @pytest.mark.asyncio
-async def test_http_url_is_downloaded_only_once_when_response_repeats_it(tmp_path):
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
+async def test_http_download_cleanup_on_parse_error_or_cancellation(
+    tmp_path, monkeypatch, error_type
+):
+    first = tmp_path / "first.png"
+    first.write_bytes(_png_bytes())
+    previous = tmp_path / "previous.png"
+    previous.write_bytes(b"keep")
+    client = _ImageClient([(str(first), str(first))])
+    client._http_download_source_urls = {str(previous): "http://img/previous.png"}
+    failure = error_type("save interrupted")
+
+    async def fail_save(*args):
+        raise failure
+
+    monkeypatch.setitem(
+        OpenAIImagesProvider.parse_response.__globals__, "save_base64_image", fail_save
+    )
+    with pytest.raises(error_type) as exc:
+        await OpenAIImagesProvider().parse_response(
+            client=client,
+            response_data={
+                "data": [{"url": "http://img/first.png"}, {"b64_json": PNG_B64}]
+            },
+            session=object(),
+            request_config=config(),
+        )
+
+    assert exc.value is failure
+    assert not first.exists()
+    assert previous.read_bytes() == b"keep"
+    assert client._http_download_source_urls == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first_url", ["http://img.test/pic?a=1&b=2", " http://img.test/pic?a=1&amp;b=2 "]
+)
+async def test_http_url_is_downloaded_only_once_when_response_repeats_it(
+    tmp_path, first_url
+):
     local_path = tmp_path / "downloaded.png"
     local_path.write_bytes(_png_bytes())
-    image_url = "http://image.test/repeated.png"
+    image_url = "http://img.test/pic?a=1&b=2"
     client = _ImageClient([(str(local_path), str(local_path))])
     request_config = config()
 
     urls, paths, _, _ = await OpenAIImagesProvider().parse_response(
         client=client,
-        response_data={"data": [{"url": image_url}, {"url": image_url}]},
+        response_data={"data": [{"url": first_url}, {"url": image_url}]},
         session=object(),
         http_status=200,
         request_config=request_config,
@@ -526,7 +566,43 @@ async def test_http_url_is_downloaded_only_once_when_response_repeats_it(tmp_pat
     assert urls == [str(local_path)]
     assert paths == [str(local_path)]
     assert [call[0] for call in client.download_calls] == [image_url]
-    assert request_config.last_delivery_source_keys == [image_url]
+    assert client._http_download_source_urls == {str(local_path): image_url}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_http_downloads_keep_separate_source_maps(
+    tmp_path, monkeypatch
+):
+    client = GeminiAPIClient([])
+    client._http_download_source_urls = {"previous.png": "http://img/previous.png"}
+    both_downloading = asyncio.Barrier(2)
+
+    async def download(url, session, **kwargs):
+        await both_downloading.wait()
+        path = tmp_path / url.rsplit("/", 1)[-1]
+        path.write_bytes(_png_bytes())
+        return str(path), str(path)
+
+    async def generate_single(config, **kwargs):
+        return await OpenAIImagesProvider().parse_response(
+            client=client,
+            response_data={"data": [{"url": f"http://img/{config.prompt}.png"}]},
+            session=object(),
+            request_config=config,
+        )
+
+    async def run(name):
+        request = config()
+        request.prompt = name
+        _, paths, _, _ = await client.generate_image(request)
+        assert client._http_download_source_urls == {paths[0]: f"http://img/{name}.png"}
+
+    monkeypatch.setattr(client, "_download_image", download)
+    monkeypatch.setattr(client, "_generate_image_single", generate_single)
+    await asyncio.wait_for(asyncio.gather(run("a"), run("b")), timeout=3)
+    assert client._http_download_source_urls == {
+        "previous.png": "http://img/previous.png"
+    }
 
 
 @pytest.mark.asyncio
@@ -536,7 +612,7 @@ async def test_http_url_downloads_real_bytes_and_generation_posts_once(
     for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(_REAL_TL_UTILS, "get_plugin_data_dir", lambda: tmp_path)
-    monkeypatch.setattr("tl.tl_api.save_image_data", _REAL_TL_UTILS.save_image_data)
+    monkeypatch.setattr("tl.tl_api.save_image_stream", _REAL_TL_UTILS.save_image_stream)
     # 内网 http:// 本机落盘是 openai_images 的预期能力。
 
     png = _png_bytes()

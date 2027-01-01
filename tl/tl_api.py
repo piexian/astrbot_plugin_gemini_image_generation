@@ -15,6 +15,7 @@ import re
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -50,6 +51,21 @@ _DURATION_SECONDS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s\s*$", re.IGNORECASE)
 _DURATION_MILLIS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*ms\s*$", re.IGNORECASE)
 _DURATION_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
 _MAX_DOWNLOAD_IMAGE_BYTES = 50 * 1024 * 1024
+_MAX_ERROR_BODY_PREVIEW_BYTES = 4096
+
+
+async def _read_download_error_preview(response: aiohttp.ClientResponse) -> str:
+    """从下载失败的响应中最多读取 4 KiB 供诊断。"""
+    preview = bytearray()
+    chunk_size = 1024
+    async for chunk in response.content.iter_chunked(chunk_size):
+        preview.extend(chunk[: _MAX_ERROR_BODY_PREVIEW_BYTES - len(preview)])
+        # 分块可能不足 1 KiB，剩余空间放不下下一整块时就停止读取。
+        if len(preview) + chunk_size > _MAX_ERROR_BODY_PREVIEW_BYTES:
+            break
+    return preview.decode(
+        getattr(response, "charset", None) or "utf-8", errors="replace"
+    )
 
 
 def _can_failover_after_http_failure(error: APIError | None) -> bool:
@@ -247,7 +263,7 @@ try:
         get_plugin_data_dir,
         resolve_image_source_to_path,
         save_base64_image,
-        save_image_data,
+        save_image_stream,
     )
 except ImportError:
     from pathlib import Path
@@ -258,8 +274,12 @@ except ImportError:
         """占位符函数"""
         return None
 
-    async def save_image_data(
-        image_data: bytes, image_format: str = "png"
+    async def save_image_stream(
+        stream_reader: Any,
+        image_format: str = "png",
+        target_path: Path | None = None,
+        *,
+        max_bytes: int | None = None,
     ) -> str | None:
         """占位符函数"""
         return None
@@ -322,6 +342,9 @@ class GeminiAPIClient:
         self._session: aiohttp.ClientSession | None = None
         self._proxy_sessions: dict[str, aiohttp.ClientSession] = {}
         self._session_lock = asyncio.Lock()
+        self._http_download_sources: ContextVar[dict[str, str] | None] = ContextVar(
+            "http_download_source_urls", default=None
+        )
 
         # KeyManager 实例（由主插件注入，用于多 Key 轮换和每日限额）
         self._key_manager = None
@@ -367,6 +390,14 @@ class GeminiAPIClient:
                 return self._session
             self._session = aiohttp.ClientSession()
             return self._session
+
+    @property
+    def _http_download_source_urls(self) -> dict[str, str] | None:
+        return self._http_download_sources.get()
+
+    @_http_download_source_urls.setter
+    def _http_download_source_urls(self, sources: dict[str, str] | None) -> None:
+        self._http_download_sources.set(sources)
 
     @property
     def _http_proxy(self) -> str | None:
@@ -923,6 +954,8 @@ class GeminiAPIClient:
         Returns:
             (image_urls, image_paths, text_content, thought_signature)，如果失败则返回空列表和None
         """
+        # 子任务会继承父任务的上下文，生成前先解除对上一轮来源字典的引用。
+        self._http_download_source_urls = None
         if self.provider_candidates:
             config.routing_mode = routing_mode(
                 config.requested_provider,
@@ -2367,8 +2400,11 @@ class GeminiAPIClient:
                 ) as response:
                     if response.status != 200:
                         try:
-                            err_text = await response.text()
-                        except Exception:
+                            err_text = await _read_download_error_preview(response)
+                        except Exception as exc:
+                            logger.debug(
+                                "读取下载错误摘要失败: %s", redact_text(str(exc))[:240]
+                            )
                             err_text = ""
 
                         response_reason = response.reason or ""
@@ -2471,18 +2507,6 @@ class GeminiAPIClient:
                         )
                         return None, None
 
-                    body = bytearray()
-                    async for chunk in response.content.iter_chunked(64 * 1024):
-                        body.extend(chunk)
-                        if len(body) > _MAX_DOWNLOAD_IMAGE_BYTES:
-                            logger.debug(
-                                "下载图像超过大小上限: url=%s bytes=%s limit=%s",
-                                redact_url(cleaned_url),
-                                len(body),
-                                _MAX_DOWNLOAD_IMAGE_BYTES,
-                            )
-                            return None, None
-
                     content_type = response.headers.get("Content-Type", "")
 
                     if "/" in content_type:
@@ -2490,11 +2514,13 @@ class GeminiAPIClient:
                     else:
                         image_format = "png"
 
-                    image_path = await save_image_data(bytes(body), image_format)
+                    image_path = await save_image_stream(
+                        response.content,
+                        image_format,
+                        max_bytes=_MAX_DOWNLOAD_IMAGE_BYTES,
+                    )
                     if image_path:
-                        # 直接使用文件路径，不使用 file:// URI（根据 AstrBot 文档要求）
-                        image_url_local = image_path
-                        return image_url_local, image_path
+                        return image_path, image_path
             except aiohttp.ClientError as e:
                 logger.error("下载图像发生网络异常: %s", redact_text(str(e))[:240])
             except Exception as e:

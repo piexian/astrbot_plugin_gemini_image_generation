@@ -269,38 +269,50 @@ def encode_file_to_base64(file_path: str | Path, chunk_size: int = 65536) -> str
     return _encode_file_to_base64(Path(file_path), chunk_size)
 
 
+def _remove_partial_image(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.debug("清理未写完的图片失败: path=%s error=%s", path, exc)
+
+
 async def save_image_stream(
     stream_reader,
     image_format: str = "png",
     target_path: Path | None = None,
+    *,
+    max_bytes: int | None = None,
 ) -> str | None:
-    """
-    将异步流式读取到的图片保存到文件，避免一次性加载到内存
-
-    Args:
-        stream_reader: aiohttp.StreamReader 或任意异步可迭代的字节流
-        image_format: 图片格式
-        target_path: 指定文件路径，便于缓存复用
-
-    Raises:
-        APIError: 会话工作区不可用时抛出（不落盘）
-    """
+    """分块保存图片，在写入会超出字节上限的分块前停止并清理文件。"""
     file_path = target_path or _build_image_path(image_format)
+    partial_path = None
     try:
         file_path.parent.mkdir(parents=True, exist_ok=True)
         with open(file_path, "wb") as f:
-            if hasattr(stream_reader, "iter_chunked"):
-                async for chunk in stream_reader.iter_chunked(8192):
-                    if chunk:
-                        f.write(chunk)
-            else:
-                async for chunk in stream_reader:
-                    if chunk:
-                        f.write(chunk)
+            partial_path = file_path
+            chunks = (
+                stream_reader.iter_chunked(8192)
+                if hasattr(stream_reader, "iter_chunked")
+                else stream_reader
+            )
+            written = 0
+            async for chunk in chunks:
+                if not chunk:
+                    continue
+                if max_bytes is not None and written + len(chunk) > max_bytes:
+                    raise ValueError("image exceeds max_bytes")
+                f.write(chunk)
+                written += len(chunk)
 
         logger.debug(f"图像已流式保存: {file_path}")
         return str(file_path)
+    except asyncio.CancelledError:
+        _remove_partial_image(partial_path)
+        raise
     except Exception as e:
+        _remove_partial_image(partial_path)
         logger.error(f"流式保存图像失败: {e}")
         return None
 
@@ -415,9 +427,11 @@ async def save_image_data(image_data: bytes, image_format: str = "png") -> str |
     Raises:
         APIError: 会话工作区不可用时抛出（不落盘）
     """
+    partial_path = None
     try:
         file_path = _build_image_path(image_format)
         with open(file_path, "wb") as f:
+            partial_path = file_path
             f.write(image_data)
 
         logger.debug(f"图像已保存: {file_path}")
@@ -426,6 +440,7 @@ async def save_image_data(image_data: bytes, image_format: str = "png") -> str |
     except APIError:
         raise
     except Exception as e:
+        _remove_partial_image(partial_path)
         logger.error(f"保存图像失败: {e}")
         return None
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tl.api.openai_images import OpenAIImagesProvider
 from tl.api_types import APIError
 from tl.core.dispatch import dispatch_provider
 from tl.core.errors import LegacyProviderError, ProviderRouteError
@@ -468,17 +470,17 @@ async def test_fallback_candidate_gets_its_own_route_values():
 class SequenceClient:
     """按轮次返回不同结果，记录每轮请求张数。"""
 
-    def __init__(self, responses, source_keys=None):
+    def __init__(self, responses, source_maps=None):
         self.responses = list(responses)
-        self.source_keys = list(source_keys or [])
+        self.source_maps = list(source_maps or [])
         self.counts = []
         self.failover_flags = []
 
     async def generate_image(self, config, **kwargs):
         self.counts.append(config.image_count)
         self.failover_flags.append(kwargs.get("allow_candidate_failover"))
-        if self.source_keys:
-            config.last_delivery_source_keys = self.source_keys.pop(0)
+        if self.source_maps:
+            self._http_download_source_urls = self.source_maps.pop(0)
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
@@ -589,31 +591,70 @@ async def test_fill_image_count_deduplicates_and_truncates():
 
 
 @pytest.mark.asyncio
-async def test_fill_image_count_deduplicates_http_source_across_rounds():
+async def test_fill_image_count_deduplicates_http_source_across_rounds(
+    tmp_path, monkeypatch
+):
+    client = GeminiAPIClient([])
+    a, b = "http://img/a.png", "http://img/b.png"
+    rounds = iter([[a], [a, b]])
+    first, duplicate, new = (tmp_path / name for name in ("p1.png", "p2.png", "p3.png"))
+    targets = iter([first, duplicate, new])
+    counts = []
+    downloaded = []
+
+    async def download(url, session, **kwargs):
+        path = next(targets)
+        path.write_text(url)
+        downloaded.append(path)
+        return str(path), str(path)
+
+    async def generate(config, **kwargs):
+        counts.append(config.image_count)
+        # 候选使用配置副本解析响应，外层配置只能拿到显式回写的字段。
+        return await OpenAIImagesProvider().parse_response(
+            client=client,
+            response_data={"data": [{"url": url} for url in next(rounds)]},
+            session=object(),
+            request_config=replace(config),
+        )
+
+    monkeypatch.setattr(client, "_download_image", download)
+    monkeypatch.setattr(client, "generate_image", generate)
+    result = await run_fill(lambda: client, target=2)
+
+    assert counts == [2, 1]
+    assert downloaded == [first, duplicate, new]
+    assert set(result.artifacts) == {str(first), str(new)}
+    assert result.partial is False
+    assert first.read_text() == a
+    assert not duplicate.exists()
+    assert new.read_text() == b
+    assert client._http_download_source_urls == {str(duplicate): a, str(new): b}
+
+
+@pytest.mark.asyncio
+async def test_fill_matches_http_sources_after_merging_repeated_urls_and_paths(
+    tmp_path,
+):
+    first, duplicate, new = (tmp_path / name for name in ("p1.png", "p2.png", "p3.png"))
+    for path in (first, duplicate, new):
+        path.write_bytes(b"image")
+    direct = "https://img/direct.png"
+    a, b = "http://img/a.png", "http://img/b.png"
     client = SequenceClient(
         [
-            (["p1"], [], None, None),
-            (["p2", "p3"], [], None, None),
+            ([direct, direct, str(first)], [first], None, None),
+            ([str(new), str(duplicate)], [duplicate, new, first], None, None),
         ],
-        source_keys=[
-            ["http://img/a.png"],
-            ["http://img/a.png", "http://img/b.png"],
-        ],
-    )
-    adapter = LegacyClientAdapter(client, provider="openai_images", model="gpt-image-2")
-    request = make_request(
-        image_count=2,
-        metadata={"fill_image_count": True, "require_images": True},
+        source_maps=[{str(first): a}, {str(duplicate): a, str(new): b}],
     )
 
-    result = await dispatch_provider(
-        adapter,
-        make_job(request),
-    )
+    result = await run_fill(client, target=3)
 
-    assert set(result.artifacts) == {"p1", "p3"}
-    assert result.partial is False
-    assert client.counts == [2, 1]
+    assert client.counts == [3, 1]
+    assert set(result.artifacts) == {direct, str(first), str(new)}
+    assert first.is_file() and new.is_file()
+    assert not duplicate.exists()
 
 
 @pytest.mark.asyncio

@@ -41,6 +41,10 @@ _SIZE_MAP_GPT_IMAGE: dict[str, str] = {
 }
 
 
+def _normalize_download_url(url: str) -> str:
+    return url.strip().replace("&amp;", "&")
+
+
 def _is_gpt_image_model(model: str) -> bool:
     """判断是否为 GPT image 系列模型（gpt-image-1-mini、gpt-image-1.5、gpt-image-2 等）"""
     m = (model or "").lower()
@@ -384,12 +388,19 @@ class OpenAIImagesProvider:
         thought_signature = None
         saved_download_paths: list[str] = []
         seen_download_urls: set[str] = set()
-        delivery_keys: list[str] = []
-        if request_config is not None:
-            setattr(request_config, "last_delivery_source_keys", [])
+        source_map = getattr(client, "_http_download_source_urls", None)
+        if not isinstance(source_map, dict):
+            source_map = {}
+            client._http_download_source_urls = source_map
+        source_map.clear()
+
+        def record_download(path: str, url: str) -> None:
+            saved_download_paths.append(path)
+            source_map[str(path)] = url
 
         def cleanup_saved_downloads() -> None:
             for path in saved_download_paths:
+                source_map.pop(str(path), None)
                 try:
                     Path(path).unlink(missing_ok=True)
                 except OSError as cleanup_exc:
@@ -453,19 +464,17 @@ class OpenAIImagesProvider:
                 retryable=True,
             )
 
-        for image_item in response_data["data"]:
-            if not isinstance(image_item, dict):
-                continue
+        try:
+            for image_item in response_data["data"]:
+                if not isinstance(image_item, dict):
+                    continue
 
-            # 优先处理 URL
-            if image_item.get("url"):
-                image_url = image_item["url"]
+                image_url = image_item.get("url")
                 if isinstance(image_url, str) and image_url:
                     try:
                         is_http_url = urlsplit(image_url).scheme.lower() == "http"
                     except ValueError as exc:
                         if image_url.lstrip().lower().startswith("http://"):
-                            cleanup_saved_downloads()
                             raise APIError(
                                 "图片链接无效，任务结果未知，已停止自动重试。",
                                 http_status,
@@ -474,30 +483,28 @@ class OpenAIImagesProvider:
                             ) from exc
                         is_http_url = False
                     if is_http_url:
-                        if image_url in seen_download_urls:
+                        clean_http_url = _normalize_download_url(image_url)
+                        if clean_http_url in seen_download_urls:
                             continue
-                        seen_download_urls.add(image_url)
+                        seen_download_urls.add(clean_http_url)
                         # http 图片链接先在本机落盘，避免把直连地址交给下游平台。
                         _, image_path = await client._download_image(
-                            image_url,
+                            clean_http_url,
                             session,
                             use_cache=False,
                             request_config=request_config,
                             proxy=client._request_http_proxy(request_config),
                         )
-                        if image_path:
-                            saved_download_paths.append(image_path)
-                            image_urls.append(image_path)
-                            image_paths.append(image_path)
-                            delivery_keys.append(image_url)
-                        else:
-                            cleanup_saved_downloads()
+                        if not image_path:
                             raise APIError(
                                 "图片已生成但下载失败，已停止自动重试。",
                                 http_status,
                                 "outcome_unknown",
                                 retryable=False,
                             )
+                        record_download(image_path, clean_http_url)
+                        image_urls.append(image_path)
+                        image_paths.append(image_path)
                     elif client._request_has_proxy(request_config):
                         _, image_path = await client._download_image(
                             image_url,
@@ -509,43 +516,37 @@ class OpenAIImagesProvider:
                         if image_path:
                             image_urls.append(image_path)
                             image_paths.append(image_path)
-                            delivery_keys.append(image_path)
                         continue
                     else:
                         image_urls.append(image_url)
-                        delivery_keys.append(image_url)
                         logger.debug(f"[openai_images] 图片 URL: {image_url[:80]}...")
 
-            # 处理 base64 图片
-            elif "b64_json" in image_item:
-                b64_data = image_item["b64_json"]
-                if isinstance(b64_data, str) and b64_data:
-                    image_path = await save_base64_image(b64_data, save_ext)
-                    if image_path:
+                elif not image_url and "b64_json" in image_item:
+                    b64_data = image_item["b64_json"]
+                    if isinstance(b64_data, str) and b64_data:
+                        image_path = await save_base64_image(b64_data, save_ext)
+                        if not image_path:
+                            raise APIError(
+                                "图片已生成但保存失败，已停止自动重试。",
+                                http_status,
+                                "outcome_unknown",
+                                retryable=False,
+                            )
                         image_urls.append(image_path)
                         image_paths.append(image_path)
-                        delivery_keys.append(image_path)
                         logger.debug(
                             f"[openai_images] base64 图片 ({save_ext}): {len(b64_data)} 字节"
                         )
-                    else:
-                        cleanup_saved_downloads()
-                        raise APIError(
-                            "图片已生成但保存失败，已停止自动重试。",
-                            http_status,
-                            "outcome_unknown",
-                            retryable=False,
-                        )
 
-            # 记录修订后的提示词
-            revised = image_item.get("revised_prompt")
-            if revised:
-                text_content = f"修订提示词: {revised}"
-                logger.debug(f"[openai_images] 修订提示词: {revised[:100]}...")
+                revised = image_item.get("revised_prompt")
+                if revised:
+                    text_content = f"修订提示词: {revised}"
+                    logger.debug(f"[openai_images] 修订提示词: {revised[:100]}...")
+        except BaseException:
+            cleanup_saved_downloads()
+            raise
 
         if image_urls or image_paths:
-            if request_config is not None:
-                setattr(request_config, "last_delivery_source_keys", delivery_keys)
             logger.debug(f"[openai_images] 共 {len(image_urls)} 张图片")
             return image_urls, image_paths, text_content, thought_signature
 

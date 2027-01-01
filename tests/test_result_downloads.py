@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+from contextlib import nullcontext
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import aiohttp
 import pytest
@@ -46,11 +48,16 @@ _REAL_TL_UTILS = _load_real_tl_utils()
 _BLUE_PNG_BYTES = _make_blue_png()
 
 
-@pytest_asyncio.fixture
-async def downloads(tmp_path, monkeypatch):
+@pytest.fixture
+def image_save_dir(tmp_path, monkeypatch):
     # conftest 替换了 tl_utils，这里用真实的图片保存函数写入测试目录。
     monkeypatch.setattr(_REAL_TL_UTILS, "get_plugin_data_dir", lambda: tmp_path)
-    monkeypatch.setattr("tl.tl_api.save_image_data", _REAL_TL_UTILS.save_image_data)
+    monkeypatch.setattr("tl.tl_api.save_image_stream", _REAL_TL_UTILS.save_image_stream)
+    return tmp_path / "images"
+
+
+@pytest_asyncio.fixture
+async def downloads(tmp_path, monkeypatch, image_save_dir):
     for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
         monkeypatch.delenv(key, raising=False)
 
@@ -497,29 +504,26 @@ def test_resolve_download_timeouts_caps_attempt_to_total() -> None:
     ) == (10.0, 10.0)
 
 
+def _download_session(status, iter_chunked):
+    async def text():
+        pytest.fail("下载图片时不应一次读取整个响应体")
+
+    response = SimpleNamespace(
+        status=status,
+        reason="",
+        headers={},
+        content=SimpleNamespace(iter_chunked=iter_chunked),
+        text=text,
+    )
+    return SimpleNamespace(get=Mock(return_value=nullcontext(response)))
+
+
 @pytest.mark.asyncio
 async def test_legacy_image_download_uses_candidate_attempt_timeout() -> None:
-    seen: dict[str, object] = {}
+    async def chunks(size):
+        yield b"busy"
 
-    class Response:
-        status = 503
-        reason = "busy"
-        headers = {}
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        async def text(self):
-            return "busy"
-
-    class Session:
-        def get(self, _url, **kwargs):
-            seen.update(kwargs)
-            return Response()
-
+    session = _download_session(503, chunks)
     client = GeminiAPIClient([])
     request_config = SimpleNamespace(
         provider_settings={
@@ -530,13 +534,109 @@ async def test_legacy_image_download_uses_candidate_attempt_timeout() -> None:
 
     result = await client._download_image(
         "https://example.test/image.png",
-        Session(),
+        session,
         request_config=request_config,
     )
 
     assert result == (None, None)
-    timeout = seen["timeout"]
-    assert timeout.total == 7.0
+    assert session.get.call_args.kwargs["timeout"].total == 7.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", [b"", b"busy"])
+async def test_download_image_limits_error_body_preview(prefix):
+    consumed = 0
+
+    async def chunks(size):
+        nonlocal consumed
+        if prefix:
+            consumed += len(prefix)
+            yield prefix
+        for _ in range(100):
+            consumed += size
+            yield b"x" * size
+
+    session = _download_session(503, chunks)
+    result = await GeminiAPIClient([])._download_image("http://img/a.png", session)
+
+    assert result == (None, None)
+    assert 0 < consumed <= 4096
+    if not prefix:
+        assert consumed == 4096
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overflow", [False, True])
+async def test_download_image_streams_to_disk_before_eof(
+    image_save_dir, monkeypatch, overflow
+):
+    limit = 256 * 1024
+    monkeypatch.setattr("tl.tl_api._MAX_DOWNLOAD_IMAGE_BYTES", limit)
+    partial_sizes = []
+
+    async def chunks(size):
+        for start in range(0, limit, size):
+            yield b"x" * min(size, limit - start)
+        partial_sizes.extend(p.stat().st_size for p in image_save_dir.glob("*.png"))
+        if overflow:
+            yield b"!"
+
+    session = _download_session(200, chunks)
+    result = await GeminiAPIClient([])._download_image("http://img/a.png", session)
+
+    assert len(partial_sizes) == 1 and partial_sizes[0] > 0
+    if overflow:
+        assert result == (None, None)
+        assert not list(image_save_dir.iterdir())
+    else:
+        url, path = result
+        assert url == path
+        assert Path(path).read_bytes() == b"x" * limit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
+async def test_save_image_stream_removes_partial_file_on_error_or_cancellation(
+    tmp_path, error_type
+):
+    path = tmp_path / "x.png"
+    failure = error_type("read interrupted")
+
+    async def stream():
+        yield b"partial"
+        if not path.is_file():
+            pytest.fail("读取下一块时应已创建目标文件")
+        raise failure
+
+    save = _REAL_TL_UTILS.save_image_stream(stream(), target_path=path)
+    if error_type is asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError) as exc:
+            await save
+        assert exc.value is failure
+    else:
+        assert await save is None
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_save_image_data_removes_partial_file_on_write_failure(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "partial.png"
+    written = 0
+
+    def write(data):
+        nonlocal written
+        written = path.write_bytes(data[:1])
+        raise OSError("disk full")
+
+    writer = Mock(return_value=nullcontext(SimpleNamespace(write=write)))
+    monkeypatch.setattr(_REAL_TL_UTILS, "_build_image_path", lambda _: path)
+    monkeypatch.setattr(_REAL_TL_UTILS, "open", writer, raising=False)
+
+    assert await _REAL_TL_UTILS.save_image_data(b"partial") is None
+    assert written == 1
+    assert not path.exists()
 
 
 @pytest.mark.asyncio
@@ -609,14 +709,8 @@ async def test_download_image_with_expired_request_deadline_skips_http_request()
 
 @pytest.mark.asyncio
 async def test_download_image_enforces_declared_and_streamed_size_limits(
-    tmp_path, monkeypatch
+    image_save_dir, monkeypatch
 ):
-    monkeypatch.setattr(
-        _REAL_TL_UTILS,
-        "get_plugin_data_dir",
-        lambda: tmp_path,
-    )
-    monkeypatch.setattr("tl.tl_api.save_image_data", _REAL_TL_UTILS.save_image_data)
     monkeypatch.setattr("tl.tl_api._MAX_DOWNLOAD_IMAGE_BYTES", 1024)
 
     async def declared_oversize(request):
@@ -665,6 +759,7 @@ async def test_download_image_enforces_declared_and_streamed_size_limits(
                 session,
                 request_config=request_config,
             )
+            assert not list(image_save_dir.glob("*.png"))
             small = await client._download_image(
                 str(server.make_url("/small.png")),
                 session,
