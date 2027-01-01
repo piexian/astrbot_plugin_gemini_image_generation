@@ -6,10 +6,11 @@ import pytest
 
 from tl.api_types import APIError
 from tl.core.dispatch import dispatch_provider
-from tl.core.errors import LegacyProviderError
+from tl.core.errors import LegacyProviderError, ProviderRouteError
 from tl.core.legacy_adapter import LegacyClientAdapter
 from tl.core.models import Job
 from tl.core.requests import GenerationRequest, ProviderAttempt
+from tl.core.router import ProviderCandidate, ProviderRouter
 from tl.core.states import JobState
 
 
@@ -589,3 +590,44 @@ async def test_api_error_preserves_retry_after_in_legacy_error_details():
         await dispatch_provider(adapter, make_job(make_request()))
     assert exc_info.value.code == "provider_http_429"
     assert exc_info.value.details["retry_after"] == 35.0
+
+
+@pytest.mark.asyncio
+async def test_api_error_preserves_outcome_unknown_for_router_terminal_detection():
+    api_error = APIError(
+        "图片已生成但下载失败",
+        200,
+        "outcome_unknown",
+        retryable=False,
+    )
+    first_client = _FailingClient(api_error)
+    second_client = _FailingClient(APIError("不应调用", None, "api_error"))
+    router = ProviderRouter(
+        [
+            ProviderCandidate(
+                LegacyClientAdapter(
+                    first_client, provider="openai_images", model="gpt-image-2"
+                ),
+                "first",
+            ),
+            ProviderCandidate(
+                LegacyClientAdapter(
+                    second_client, provider="openai_images", model="gpt-image-2"
+                ),
+                "second",
+            ),
+        ],
+        max_attempts=1,
+        backoff=0,
+    )
+
+    with pytest.raises(ProviderRouteError) as exc_info:
+        await router.execute(make_request())
+
+    assert exc_info.value.code == "terminal_error"
+    assert first_client.calls == 1
+    assert second_client.calls == 0
+    cause = exc_info.value.__cause__
+    assert isinstance(cause, LegacyProviderError)
+    assert cause.details["error_type"] == "outcome_unknown"
+    assert cause.retryable is False

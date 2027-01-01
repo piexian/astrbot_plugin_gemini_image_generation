@@ -143,7 +143,7 @@ async def downloads(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fill_uses_first_successful_candidate_for_each_url(downloads, tmp_path):
+async def test_fill_downloads_http_images_before_archiving(downloads, tmp_path):
     get_service, tracker, studio, calls, timeouts = downloads
     service = get_service()
     handle = await service.submit(
@@ -159,26 +159,26 @@ async def test_fill_uses_first_successful_candidate_for_each_url(downloads, tmp_
     assert calls == ["a", "a", "b"]
     record = tracker.get(handle.job_id)
     assert len(record["images"]) == 4
-    assert {item["candidate_id"] for item in record["source_images"]} == {"a", "b"}
+    assert record["source_urls"] == []
+    assert record["source_images"] == []
     assert record["stats"]["candidate_id"] == "b"
     assert all((tmp_path / "gallery" / name).is_file() for name in record["images"])
     assert "signature=" not in json.dumps(record)
     assert "signature=" not in json.dumps(job.result.to_storage_dict())
-    assert len(timeouts) == 4
-    assert dict(timeouts) == {
-        "a.png": pytest.approx(2, abs=0.1),
-        "public-a.png": pytest.approx(2, abs=0.1),
-        "b.png": pytest.approx(3, abs=0.1),
-        "public-b.png": pytest.approx(3, abs=0.1),
-    }
+    assert [name for name, _ in timeouts] == [
+        "a.png",
+        "public-a.png",
+        "public-a.png",
+        "b.png",
+        "public-b.png",
+    ]
+    assert [timeout for _, timeout in timeouts] == pytest.approx(
+        [2, 2, 3, 3, 3], abs=0.1
+    )
     timeouts.clear()
-    result = await studio.rearchive_history(handle.job_id)
-    assert result["replaced"] == 2
-    assert result["added"] == 0
-    assert dict(timeouts) == {
-        "public-a.png": pytest.approx(2, abs=0.1),
-        "public-b.png": pytest.approx(3, abs=0.1),
-    }
+    with pytest.raises(StudioServiceError, match="没有可重新归档的公网图片地址"):
+        await studio.rearchive_history(handle.job_id)
+    assert timeouts == []
     assert calls == ["a", "a", "b"]
 
 

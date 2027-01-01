@@ -311,6 +311,8 @@ GPT Image 2.5 的 `quality` 支持 `auto/low/medium/high/xhigh/max`，较旧 GPT
 
 GPT Image 编辑使用 `image[]` 上传，最多 16 张参考图，PNG/JPEG/WebP 保留对应上传类型。生成与编辑均传递质量、复杂度、背景、输出格式、压缩率和 moderation；透明背景搭配 JPEG/GIF/SVG 会在本地拒绝。GIF/SVG 输出不支持流式与生成预览，帧数与帧时长仅在 GIF 时发送，SVG 仅支持单张且需项目访问权限（无权限由服务端报错）；`input_fidelity` 仅编辑接口生效，门控见上表。插件不发送 seed 字段（OpenAI Images API 无此参数）。
 
+`openai_images` 返回 `http://` 图片 URL 时会先下载保存为本地文件再交付，下载失败会按结果未知停止自动重试；`https://` URL 仍按代理配置决定是否先下载落盘。`http://` 图片落盘后按本地文件归档，历史记录不再保留该原始链接作为“重新归档”的源地址（对这类记录执行重新归档会提示缺少公网源地址）。
+
 升级注意：旧配置曾用压缩率 `0` 表示“不传参数”。现在按官方 API 把 `0` 原样发送；如果旧配置的本意是使用默认压缩率，请改成 `100`。新模板默认为 `100`。已有模型名称不会自动改写，网关必须自身支持所填模型的 Images 路由；CPA 等服务的 Images 白名单与 Responses 工具能力可能不同。
 
 接口依据：[生成](https://developers.openai.com/api/reference/resources/images/methods/generate)、[编辑](https://developers.openai.com/api/reference/resources/images/methods/edit)。
