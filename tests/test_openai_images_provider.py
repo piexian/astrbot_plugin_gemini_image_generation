@@ -6,6 +6,7 @@ import json
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from aiohttp import web
@@ -165,6 +166,42 @@ async def test_native_stream_with_only_non_object_frames_is_outcome_unknown():
 
     assert error.value.error_type == "outcome_unknown"
     assert error.value.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_native_stream_logs_one_warning_for_skipped_anomaly_frames():
+    with patch("tl.api.openai_images.logger") as mock_logger:
+        response_data = await read_images_response(
+            response=RawResponse(
+                [
+                    [],
+                    123,
+                    {"type": [1]},
+                    {"type": "response.created"},
+                    {"type": "image_generation.completed", "b64_json": PNG_B64},
+                ]
+            )
+        )
+
+    assert response_data["data"][0]["b64_json"] == PNG_B64
+    assert mock_logger.warning.call_count == 1
+    assert "跳过" in mock_logger.warning.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_native_stream_lifecycle_frame_does_not_log_warning():
+    with patch("tl.api.openai_images.logger") as mock_logger:
+        response_data = await read_images_response(
+            response=RawResponse(
+                [
+                    {"type": "response.created"},
+                    {"type": "image_generation.completed", "b64_json": PNG_B64},
+                ]
+            )
+        )
+
+    assert response_data["data"][0]["b64_json"] == PNG_B64
+    mock_logger.warning.assert_not_called()
 
 
 def test_native_batch_and_reference_limits():
