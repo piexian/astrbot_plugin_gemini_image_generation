@@ -60,7 +60,7 @@ def image_save_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("tl.tl_api.save_image_stream", _REAL_TL_UTILS.save_image_stream)
     for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
         monkeypatch.delenv(key, raising=False)
-    return tmp_path / "temp_downloads"
+    return tmp_path / "images" / "downloads"
 
 
 @pytest_asyncio.fixture
@@ -568,7 +568,7 @@ async def test_download_removes_only_files_older_than_six_hours(
 ):
     now = 1_800_000_000
     monkeypatch.setattr("tl.tl_api.time", SimpleNamespace(time=lambda: now))
-    image_save_dir.mkdir()
+    image_save_dir.mkdir(parents=True, exist_ok=True)
     stale = image_save_dir / "stale.png"
     boundary = image_save_dir / "boundary.png"
     for path, age in ((stale, 6 * 3600 + 1), (boundary, 6 * 3600)):
@@ -748,7 +748,7 @@ async def test_download_image_rejects_empty_http_200(tmp_path, image_save_dir):
             assert await _REAL_TL_UTILS.save_image_stream(response.content) is None
 
     assert not list(image_save_dir.iterdir())
-    assert not list((tmp_path / "images").iterdir())
+    assert not [p for p in (tmp_path / "images").iterdir() if p.is_file()]
 
 
 @pytest.mark.asyncio
@@ -905,3 +905,52 @@ async def test_download_exit_removes_saved_file_on_timeout_or_cancellation(
         async with asyncio.timeout(2):
             assert await download == (None, None)
     assert len(saved) == 1 and not saved[0].exists()
+
+
+@pytest.mark.asyncio
+async def test_download_in_session_workspace_subdir_survives_size_cleanup(
+    monkeypatch, tmp_path
+):
+    from tl import tl_api
+    from tl.session_image_dir import (
+        SESSION_IMAGE_SUBDIR,
+        _session_image_dir,
+        cleanup_session_images_by_size,
+    )
+
+    ws_root = tmp_path / "workspace-1"
+    session_dir = ws_root / SESSION_IMAGE_SUBDIR
+    session_dir.mkdir(parents=True)
+    monkeypatch.setattr(
+        "tl.tl_api.get_plugin_data_dir", lambda: tmp_path / "plugin_data"
+    )
+
+    token = _session_image_dir.set(session_dir)
+    try:
+        dl_dir = tl_api._http_download_target_dir()
+        assert dl_dir == session_dir / "downloads"
+        assert dl_dir.is_relative_to(ws_root)
+
+        # Big direct file in session_images triggers size eviction, while downloads subdir file survives.
+        direct_file = session_dir / "old_image.png"
+        direct_file.write_bytes(b"x" * 1024 * 1024)
+        fresh_dl = dl_dir / "fresh_download.png"
+        fresh_dl.write_bytes(b"y" * 1024 * 1024)
+        cleanup_session_images_by_size(0.5)
+        assert not direct_file.exists()
+        assert fresh_dl.exists()
+    finally:
+        _session_image_dir.reset(token)
+
+
+def test_http_download_target_dir_falls_back_outside_images_direct_scan(
+    monkeypatch, tmp_path
+):
+    from tl import tl_api
+
+    monkeypatch.setattr(tl_api, "current_session_image_dir", lambda: None)
+    monkeypatch.setattr("tl.tl_api.get_plugin_data_dir", lambda: tmp_path)
+    dl_dir = tl_api._http_download_target_dir()
+    assert dl_dir == tmp_path / "images" / "downloads"
+    assert dl_dir.is_dir()
+    assert dl_dir.parent == tmp_path / "images"

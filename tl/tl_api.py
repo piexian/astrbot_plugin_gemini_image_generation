@@ -47,6 +47,7 @@ from .provider_capabilities import (
 from .provider_loader import load_callable
 from .provider_runtime import provider_operation
 from .provider_settings import candidate_is_keyless, candidate_with_overrides
+from .session_image_dir import current_session_image_dir
 
 _DOWNLOAD_PROXY_DEFAULT = object()
 _DURATION_SECONDS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s\s*$", re.IGNORECASE)
@@ -55,6 +56,17 @@ _DURATION_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
 _MAX_DOWNLOAD_IMAGE_BYTES = 50 * 1024 * 1024
 _MAX_ERROR_BODY_PREVIEW_BYTES = 4096
 _TEMP_DOWNLOAD_MAX_AGE_SECONDS = 6 * 3600
+
+
+def _http_download_target_dir() -> Path:
+    """返回不进入容量大小淘汰扫描范围的下载目录（有会话时在会话工作区内以便发送白名单放行）。"""
+    session_dir = current_session_image_dir()
+    if session_dir is not None:
+        target = Path(session_dir) / "downloads"
+    else:
+        target = get_plugin_data_dir() / "images" / "downloads"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def _cleanup_stale_temp_downloads(dl_dir: Path) -> None:
@@ -2521,8 +2533,7 @@ class GeminiAPIClient:
                     else:
                         image_format = "png"
 
-                    dl_dir = get_plugin_data_dir() / "temp_downloads"
-                    dl_dir.mkdir(parents=True, exist_ok=True)
+                    dl_dir = _http_download_target_dir()
                     _cleanup_stale_temp_downloads(dl_dir)
                     target_path = dl_dir / f"{uuid.uuid4().hex}.{image_format}"
                     saved_candidate = await save_image_stream(

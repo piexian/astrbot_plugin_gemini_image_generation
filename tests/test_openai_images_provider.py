@@ -678,9 +678,9 @@ async def test_http_url_downloads_real_bytes_and_generation_posts_once(
     assert urls == paths
     assert len(paths) == 1
     saved = Path(paths[0])
-    assert saved.parent == tmp_path / "temp_downloads"
+    assert saved.parent == tmp_path / "images" / "downloads"
     assert saved.read_bytes() == png
-    assert not (tmp_path / "images").exists()
+    assert not [p for p in (tmp_path / "images").iterdir() if p.is_file()]
 
 
 @pytest.mark.asyncio

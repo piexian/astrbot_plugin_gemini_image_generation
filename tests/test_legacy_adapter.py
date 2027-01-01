@@ -908,3 +908,56 @@ async def test_http_download_source_map_mutations_propagate_across_wait_for_task
         await asyncio.wait_for(asyncio.create_task(parse), timeout=3)
         assert round_config.http_download_source_urls is shared
         assert shared == {str(tmp_path / name): url}
+
+
+@pytest.mark.asyncio
+async def test_send_filling_source_dedup_survives_replace_and_wait_for_tasks(tmp_path):
+    adapter = LegacyClientAdapter(
+        object(), provider="openai_images", model="gpt-image-2"
+    )
+    p1 = tmp_path / "a1.png"
+    p2 = tmp_path / "a2_dup.png"
+    p3 = tmp_path / "b1.png"
+    rounds = []
+
+    class SharingFakeClient:
+        async def generate_image(self, config, **kwargs):
+            # Spawn an inner task on a shallow replace(config) copy to mirror production execution.
+            async def body():
+                inner = replace(config)
+                rounds.append(inner.image_count)
+                inner.http_download_source_urls.clear()
+                if len(rounds) == 1:
+                    p1.write_bytes(b"img-a")
+                    inner.http_download_source_urls[str(p1)] = "http://img/a.png"
+                    return [], [str(p1)], None, None
+                p2.write_bytes(b"img-a-dup")
+                p3.write_bytes(b"img-b")
+                inner.http_download_source_urls[str(p2)] = "http://img/a.png"
+                inner.http_download_source_urls[str(p3)] = "http://img/b.png"
+                return [], [str(p2), str(p3)], None, None
+
+            return await asyncio.create_task(body())
+
+    adapter._resolve_client = lambda: SharingFakeClient()
+
+    request = make_request(
+        image_count=2, metadata={"fill_image_count": True, "total_timeout": 30}
+    )
+    attempt = ProviderAttempt(number=1)
+    attempt = replace(
+        attempt, deadline_at=datetime.now(timezone.utc) + timedelta(seconds=20)
+    )
+    url, headers, factory = await adapter.build_request(request, attempt)
+    response, _config, fill_error, collected = await adapter._send_filling(
+        request, attempt, factory
+    )
+
+    urls, paths, _text, _sig = response
+    delivered = list(urls) + list(paths)
+    assert rounds == [2, 1], f"unexpected round image counts: {rounds}"
+    assert len(delivered) == 2
+    assert str(p1) in delivered and str(p3) in delivered
+    assert str(p2) not in delivered
+    assert p1.exists() and p3.exists()
+    assert not p2.exists(), "duplicate-source new local copy should be cleaned up"
