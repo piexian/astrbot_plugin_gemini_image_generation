@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -324,12 +325,19 @@ class _RecordingTracker:
         self.completed = None
         self.updates: list[dict] = []
         self.failed = None
+        self.images: list[str] = []
+
+    def get(self, job_id):
+        return {"images": list(self.images)}
 
     async def complete(self, job_id, **kwargs):
         self.completed = (job_id, kwargs)
+        self.images = list(kwargs.get("image_files") or [])
 
     async def update(self, job_id, **changes):
         self.updates.append(changes)
+        if "images" in changes:
+            self.images = list(changes["images"] or [])
 
     async def fail(self, job_id, **kwargs):
         self.failed = (job_id, kwargs)
@@ -391,6 +399,62 @@ async def test_record_generation_success_archive_within_budget_succeeds() -> Non
 
 
 @pytest.mark.asyncio
+async def test_save_double_cancel_waits_for_thread_before_releasing_lock(
+    tmp_path, monkeypatch
+):
+    tracker = GenerationTracker(tmp_path, max_records=20)
+    job = await tracker.begin(source="command", prompt="draw", params={}, requester={})
+    job_id = job["job_id"]
+    original_save_sync = tracker._save_sync
+    state_lock = threading.Lock()
+    active = 0
+    max_active = 0
+    thread_finished = threading.Event()
+    entered = threading.Event()
+
+    def tracked_save_sync():
+        nonlocal active, max_active
+        with state_lock:
+            active += 1
+            max_active = max(max_active, active)
+        entered.set()
+        time.sleep(0.15)
+        try:
+            original_save_sync()
+        finally:
+            with state_lock:
+                active -= 1
+            thread_finished.set()
+
+    monkeypatch.setattr(tracker, "_save_sync", tracked_save_sync)
+
+    async def do_edit():
+        async with tracker.edit_archive(job_id) as record:
+            record["images"].append("a.png")
+
+    task = asyncio.create_task(do_edit())
+    try:
+        await asyncio.wait_for(asyncio.to_thread(entered.wait), timeout=2.0)
+        task.cancel()
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert thread_finished.is_set()
+        await tracker.update(job_id, error="after")
+        json.loads(tracker.path.read_text(encoding="utf-8"))
+        assert not tracker.path.with_suffix(".json.tmp").exists()
+        assert max_active == 1
+    finally:
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        await tracker.close()
+
+
+@pytest.mark.asyncio
 async def test_record_generation_success_archive_timeout_completes_partial(tmp_path):
     tracker = GenerationTracker(tmp_path, max_records=20)
     started = await tracker.begin(
@@ -424,6 +488,121 @@ async def test_record_generation_success_archive_timeout_completes_partial(tmp_p
         assert "TimeoutError" in record["error"]
         assert record["images"] == []
         assert record["source_urls"] == ["https://cdn.example/a.png"]
+    finally:
+        await tracker.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("completion_policy", [None, "studio"])
+async def test_record_generation_success_preserves_archive_commit_on_timeout(
+    tmp_path, monkeypatch, completion_policy
+):
+    tracker = GenerationTracker(tmp_path, max_records=20)
+    started = await tracker.begin(
+        source="command", prompt="draw", params={}, requester={}
+    )
+    original_save = tracker._save_sync
+
+    def slow_save():
+        time.sleep(0.15)
+        original_save()
+
+    monkeypatch.setattr(tracker, "_save_sync", slow_save)
+
+    async def archive(urls, paths, **kwargs):
+        async with tracker.edit_archive(kwargs["job_id"]) as record:
+            record["images"].append("committed.png")
+        return ["committed.png"]
+
+    try:
+        await asyncio.wait_for(
+            record_generation_success(
+                tracker,
+                started["job_id"],
+                image_urls=["https://cdn.example/a.png"],
+                image_paths=[],
+                text_content=None,
+                stats={},
+                archive_images_fn=archive,
+                completion_policy=completion_policy,
+                archive_timeout_seconds=0.05,
+            ),
+            timeout=2.0,
+        )
+
+        record = tracker.get(started["job_id"])
+        assert record is not None
+        assert record["status"] in TERMINAL_STATUSES
+        assert record["images"] == ["committed.png"]
+        assert record.get("error")
+        if completion_policy == "studio":
+            assert record["status"] != "failed"
+    finally:
+        await tracker.close()
+
+
+@pytest.mark.asyncio
+async def test_record_generation_success_studio_timeout_preserves_recorded_images(
+    tmp_path, monkeypatch
+):
+    tracker = GenerationTracker(tmp_path, max_records=20)
+    started = await tracker.begin(
+        source="command", prompt="draw", params={}, requester={}
+    )
+    original_save_sync = tracker._save_sync
+
+    def slow_save():
+        time.sleep(0.15)
+        original_save_sync()
+
+    monkeypatch.setattr(tracker, "_save_sync", slow_save)
+
+    async def archive(urls, paths, **kwargs):
+        async with tracker.edit_archive(kwargs["job_id"]) as record:
+            record["images"].extend(["one.png", "two.png"])
+            record["source_images"] = [
+                {
+                    "url": "https://cdn.example/1.png",
+                    "image": "one.png",
+                    "candidate_id": None,
+                },
+                {
+                    "url": "https://cdn.example/2.png",
+                    "image": "two.png",
+                    "candidate_id": None,
+                },
+            ]
+        return ["one.png", "two.png"]
+
+    try:
+        await asyncio.wait_for(
+            record_generation_success(
+                tracker,
+                started["job_id"],
+                image_urls=[
+                    "https://cdn.example/1.png",
+                    "https://cdn.example/2.png",
+                ],
+                image_paths=[],
+                text_content=None,
+                stats={},
+                archive_images_fn=archive,
+                completion_policy="studio",
+                requested_images=1,
+                archive_timeout_seconds=0.05,
+            ),
+            timeout=2.0,
+        )
+
+        record = tracker.get(started["job_id"])
+        assert record is not None
+        assert record["status"] != "failed"
+        assert set(record["images"]) == {"one.png", "two.png"}
+        source_images = record["source_images"]
+        assert {entry["image"] for entry in source_images} == {
+            "one.png",
+            "two.png",
+        }
     finally:
         await tracker.close()
 
