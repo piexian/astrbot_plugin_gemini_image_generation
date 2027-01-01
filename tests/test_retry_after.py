@@ -440,6 +440,123 @@ async def test_http_failure_memory_clears_after_ambiguous_transport_timeout(
     assert perform.await_count == 3
 
 
+@pytest.mark.asyncio
+async def test_http_200_provider_error_clears_previous_http_failure_memory(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client = GeminiAPIClient(["key-1"])
+    monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=object()))
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", AsyncMock())
+
+    class _FakeLoop:
+        def __init__(self) -> None:
+            self.times = iter([0.0, 0.0, 0.0, 0.0, 5.0, 125.0])
+
+        def time(self) -> float:
+            return next(self.times, 5.0)
+
+    monkeypatch.setattr("tl.tl_api.asyncio.get_running_loop", lambda: _FakeLoop())
+    first_error = APIError("首次网关 504", 504)
+    synthetic_error = APIError("HTTP 200 解析失败", 500, "no_image_retry")
+    responses: list[object] = [
+        first_error,
+        synthetic_error,
+        (["https://img.example/ok.png"], [], None, None),
+    ]
+    statuses = iter([504, 200, 200])
+    perform_calls = 0
+
+    async def perform(*_args, **kwargs):
+        nonlocal perform_calls
+        perform_calls += 1
+        request_config = kwargs["request_config"]
+        setattr(request_config, "_last_attempt_http_status", next(statuses))
+        response = responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    monkeypatch.setattr(client, "_perform_request", perform)
+    result = await client._make_request(
+        "https://api.example/v1/generate",
+        {},
+        {},
+        "google",
+        "gemini-image",
+        max_retries=3,
+        total_timeout=130,
+        per_retry_timeout=120,
+        max_total_time=130,
+        config=ApiRequestConfig(
+            model="gemini-image", prompt="cat", api_type="google", api_key="key-1"
+        ),
+        allow_candidate_failover=True,
+    )
+
+    assert result[0] == ["https://img.example/ok.png"]
+    assert synthetic_error.status_code == 500
+    assert perform_calls == 3
+
+
+@pytest.mark.asyncio
+async def test_http_200_then_poll_connector_clears_previous_http_failure_memory(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client = GeminiAPIClient(["key-1"])
+    monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=object()))
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", AsyncMock())
+
+    class _FakeLoop:
+        def __init__(self) -> None:
+            self.times = iter([0.0, 0.0, 0.0, 0.0, 5.0, 125.0])
+
+        def time(self) -> float:
+            return next(self.times, 5.0)
+
+    monkeypatch.setattr("tl.tl_api.asyncio.get_running_loop", lambda: _FakeLoop())
+    connector_error = aiohttp.ClientConnectorError(
+        ConnectionKey("api.example", 443, False, False, None, None, None),
+        OSError("connection refused"),
+    )
+    responses: list[object] = [
+        APIError("首次网关 504", 504),
+        connector_error,
+        (["https://img.example/ok.png"], [], None, None),
+    ]
+    statuses = iter([504, 200, 200])
+    perform_calls = 0
+
+    async def perform(*_args, **kwargs):
+        nonlocal perform_calls
+        perform_calls += 1
+        request_config = kwargs["request_config"]
+        setattr(request_config, "_last_attempt_http_status", next(statuses))
+        response = responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    monkeypatch.setattr(client, "_perform_request", perform)
+    result = await client._make_request(
+        "https://api.example/v1/generate",
+        {},
+        {},
+        "google",
+        "gemini-image",
+        max_retries=3,
+        total_timeout=130,
+        per_retry_timeout=120,
+        max_total_time=130,
+        config=ApiRequestConfig(
+            model="gemini-image", prompt="cat", api_type="google", api_key="key-1"
+        ),
+        allow_candidate_failover=True,
+    )
+
+    assert result[0] == ["https://img.example/ok.png"]
+    assert perform_calls == 3
+
+
 def test_http_failure_predicate_requires_a_failure_status_code():
     assert not _can_failover_after_http_failure(APIError("no task", 200, "no_image"))
     assert _can_failover_after_http_failure(APIError("bad gateway", 502, "api_error"))

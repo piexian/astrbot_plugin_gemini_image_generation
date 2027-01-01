@@ -175,6 +175,7 @@ class LegacyClientAdapter:
         remaining: float | None,
         *,
         attempt: ProviderAttempt,
+        allow_router_failover: bool = True,
     ) -> Any:
         """按剩余 deadline 换算超时后调用 legacy client 一次；APIError 转不可重试错误。"""
 
@@ -209,8 +210,9 @@ class LegacyClientAdapter:
                     if remaining is not None
                     else configured_timeout * 2
                 ),
-                allow_candidate_failover=bool(
-                    attempt.context.get("has_next_candidate", False)
+                allow_candidate_failover=(
+                    allow_router_failover
+                    and bool(attempt.context.get("has_next_candidate", False))
                 ),
             )
         except APIError as error:
@@ -272,7 +274,11 @@ class LegacyClientAdapter:
                 try:
                     response = await asyncio.wait_for(
                         self._generate(
-                            request, round_config, remaining, attempt=attempt
+                            request,
+                            round_config,
+                            remaining,
+                            attempt=attempt,
+                            allow_router_failover=False,
                         ),
                         timeout=remaining,
                     )

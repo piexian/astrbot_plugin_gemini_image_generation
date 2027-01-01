@@ -530,6 +530,22 @@ class GeminiAPIClient:
             return bool(load_callable(spec.edit_capability_path)(settings))
         return supports_image_edit(api_type)
 
+    def _candidate_runnable(
+        self, candidate: Any, has_reference_images: bool
+    ) -> tuple[bool, str | None]:
+        candidate_id = str(
+            getattr(candidate, "id", None)
+            or normalize_api_type(getattr(candidate, "api_type", ""))
+        )
+        api_type = normalize_api_type(getattr(candidate, "api_type", ""))
+        if has_reference_images and not self._candidate_supports_image_edit(candidate):
+            return False, f"{candidate_id} 不支持参考图/改图"
+        if not getattr(candidate, "api_keys", None) and not candidate_is_keyless(
+            api_type, getattr(candidate, "settings", None)
+        ):
+            return False, f"{candidate_id} 未配置 API Key"
+        return True, None
+
     @staticmethod
     def _coerce_max_reference_images(value: Any) -> int:
         try:
@@ -925,7 +941,7 @@ class GeminiAPIClient:
                 total_timeout=total_timeout,
                 per_retry_timeout=per_retry_timeout,
                 max_total_time=max_total_time,
-                allow_candidate_failover=True,
+                allow_candidate_failover=allow_candidate_failover,
             )
 
         result = await self._generate_image_single(
@@ -949,7 +965,7 @@ class GeminiAPIClient:
         total_timeout: int = 120,
         per_retry_timeout: int | None = None,
         max_total_time: int | None = None,
-        allow_candidate_failover: bool = True,
+        allow_candidate_failover: bool = False,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         has_reference_images = bool(config.reference_images)
         last_error: APIError | None = None
@@ -1004,6 +1020,18 @@ class GeminiAPIClient:
                 retryable=False,
             )
 
+        runnable_candidates: list[Any] = []
+        runnable_indices: list[int] = []
+        for index, candidate in enumerate(candidates):
+            runnable = self._candidate_runnable(candidate, has_reference_images)[0]
+            if runnable:
+                runnable_candidates.append(candidate)
+                runnable_indices.append(index)
+        runnable_has_next_by_index = {
+            index: position + 1 < len(runnable_candidates)
+            for position, index in enumerate(runnable_indices)
+        }
+
         def coerce_positive_int(value: Any) -> int | None:
             try:
                 int_value = int(value)
@@ -1030,20 +1058,14 @@ class GeminiAPIClient:
             )
             api_type = normalize_api_type(getattr(candidate, "api_type", ""))
 
-            if has_reference_images and not self._candidate_supports_image_edit(
-                candidate
-            ):
-                reason = f"{candidate_id} 不支持参考图/改图"
+            runnable, reason = self._candidate_runnable(candidate, has_reference_images)
+            if not runnable:
+                assert reason is not None
                 skipped_reasons.append(reason)
-                logger.info(f"[provider_polling] 跳过候选：{reason}")
-                continue
-
-            if not getattr(candidate, "api_keys", None) and not candidate_is_keyless(
-                api_type, getattr(candidate, "settings", None)
-            ):
-                reason = f"{candidate_id} 未配置 API Key"
-                skipped_reasons.append(reason)
-                logger.error(f"[provider_polling] 跳过候选：{reason}")
+                if reason.endswith("不支持参考图/改图"):
+                    logger.info(f"[provider_polling] 跳过候选：{reason}")
+                else:
+                    logger.error(f"[provider_polling] 跳过候选：{reason}")
                 continue
 
             try:
@@ -1062,7 +1084,8 @@ class GeminiAPIClient:
                     per_retry_timeout=per_retry_timeout,
                     max_total_time=candidate_max_total_time,
                     allow_candidate_failover=(
-                        allow_candidate_failover and index + 1 < len(candidates)
+                        allow_candidate_failover
+                        or runnable_has_next_by_index.get(index, False)
                     ),
                 )
                 self._copy_request_stats(candidate_config, config)
@@ -1392,6 +1415,8 @@ class GeminiAPIClient:
         )
 
         for attempt in range(effective_max_retries):
+            if config is not None:
+                setattr(config, "_last_attempt_http_status", None)
             rotated_for_attempt = key_rotated_for_retry
             key_rotated_for_retry = False
             if effective_deadline is not None:
@@ -1401,8 +1426,6 @@ class GeminiAPIClient:
                     and attempt > 0
                     and last_http_failure is not None
                     and _can_failover_after_http_failure(last_http_failure)
-                    and last_http_failure.status_code not in {401, 402, 403, 429}
-                    and last_http_failure.error_type != "quota"
                     and not rotated_for_attempt
                     and remaining < min_retry_window
                 ):
@@ -1540,10 +1563,36 @@ class GeminiAPIClient:
                             retryable=False,
                         )
 
-                if _can_failover_after_http_failure(err):
+                last_http_status = (
+                    getattr(config, "_last_attempt_http_status", None)
+                    if config is not None
+                    else None
+                )
+                if last_http_status == 200:
+                    last_http_failure = None
+                elif (
+                    isinstance(last_http_status, int) and 400 <= last_http_status <= 599
+                ):
+                    last_http_failure = APIError(
+                        err.message,
+                        last_http_status,
+                        e.error_type if isinstance(e, APIError) else "api_error",
+                        retryable=False,
+                    )
+                elif (
+                    last_http_status is None
+                    and isinstance(e, APIError)
+                    and _can_failover_after_http_failure(e)
+                ):
+                    # 兼容直接替换请求执行器的测试；真实请求会记录 HTTP 状态。
                     last_http_failure = err
-                elif not isinstance(e, aiohttp.ClientConnectorError):
-                    # 仅连接建立阶段失败未送达上游，保留明确 HTTP 失败记忆；其余异常都清空记忆。
+                elif (
+                    isinstance(e, aiohttp.ClientConnectorError)
+                    and last_http_status is None
+                ):
+                    # 连接建立前未收到响应，保留上一次明确的 HTTP 失败记忆。
+                    pass
+                else:
                     last_http_failure = None
 
                 # 首先检查是否为不可重试错误
@@ -1699,6 +1748,10 @@ class GeminiAPIClient:
             post_kwargs["json"] = send_payload
 
         async with session.post(url, **post_kwargs) as response:
+            if request_config is not None:
+                setattr(
+                    request_config, "_last_attempt_http_status", int(response.status)
+                )
             logger.debug(f"响应状态: {response.status}")
             header_retry_after = (
                 parse_retry_after_header(response.headers)

@@ -471,9 +471,11 @@ class SequenceClient:
     def __init__(self, responses):
         self.responses = list(responses)
         self.counts = []
+        self.failover_flags = []
 
     async def generate_image(self, config, **kwargs):
         self.counts.append(config.image_count)
+        self.failover_flags.append(kwargs.get("allow_candidate_failover"))
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
@@ -500,6 +502,29 @@ async def test_fill_image_count_accumulates_until_target():
     assert result.text == "第一轮\n第二轮"
     assert result.partial is False
     assert client.counts == [3, 2]
+
+
+@pytest.mark.asyncio
+async def test_fill_later_round_disables_router_candidate_failover():
+    client = SequenceClient([(["a"], [], None, None), APIError("后续失败", 504)])
+    adapter = LegacyClientAdapter(client, provider="gemini", model="gemini-x")
+    request = make_request(
+        image_count=2,
+        metadata={"fill_image_count": True, "require_images": True},
+    )
+    attempt = ProviderAttempt(number=1, context={"has_next_candidate": True})
+    url, headers, body_factory = await adapter.build_request(request, attempt)
+
+    await adapter.send(
+        request,
+        attempt,
+        url=url,
+        headers=headers,
+        body_factory=body_factory,
+    )
+
+    assert client.failover_flags == [True, False]
+    assert client.counts == [2, 1]
 
 
 @pytest.mark.asyncio

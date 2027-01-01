@@ -51,7 +51,7 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 - 生成图下载和画廊远程归档按每张图的供应商配置超时，默认单次 60 秒，每张图含重试共 120 秒；
 - 同类型可添加多条模板，通过 `priority` 控制优先级；相同优先级按配置表顺序尝试；
 - 可选配置 `provider_settings.provider_polling`，按列表从上到下自动尝试生成；重复供应商会自动去重，未知供应商会记录错误并跳过；
-- 多候选调用收到明确的 HTTP 失败后会正常重试，重试耗尽或剩余预算不足以完成一次有效重试时切换下一候选，切换不重新计时；在途请求连接中断且结果不明时会停止自动重试和切换，避免重复提交。
+- 多候选调用收到明确的 HTTP 失败后会正常重试，重试耗尽或剩余预算不足以完成一次有效重试时切换下一候选，切换不重新计时；未轮换新 Key 的鉴权、配额与限流错误同样受剩余预算预检约束，刚轮换到新 Key 的重试优先执行一次；在途请求连接中断且结果不明时会停止自动重试和切换，避免重复提交。
 - 使用 `openai_images`、`openai_responses`、`doubao` 或 `dashscope` 且 `size_mode=custom` 时，配置界面只显示 `custom_size`，避免混用通用分辨率字段。
 
 接入 SenseAudio 时，添加 `senseaudio` 模板并填入 `api_keys` 即可使用默认 Image 2.0 模型；`request_mode` 可选同步或异步。模型尺寸限制和配置示例见 [SenseAudio 配置](docs/config.md#senseaudio图片生成专用配置)。
