@@ -384,6 +384,7 @@ class LegacyClientAdapter:
                 len(collected), self._progress_stats(round_config)
             )
             if consecutive_replace_only_rounds >= 2:
+                fill_error = "供应商未返回足够的新图片"
                 break
         if fill_error:
             logger.info(

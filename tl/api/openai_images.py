@@ -387,6 +387,7 @@ class OpenAIImagesProvider:
         text_content = None
         thought_signature = None
         saved_download_paths: list[str] = []
+        protected_paths: list[str] = []
         seen_download_urls: set[str] = set()
         source_map = getattr(client, "_http_download_source_urls", None)
         if not isinstance(source_map, dict):
@@ -396,6 +397,7 @@ class OpenAIImagesProvider:
 
         def record_download(path: str, url: str) -> None:
             saved_download_paths.append(path)
+            protected_paths.append(path)
             source_map[str(path)] = url
 
         def cleanup_saved_downloads() -> None:
@@ -493,7 +495,7 @@ class OpenAIImagesProvider:
                                 use_cache=False,
                                 request_config=request_config,
                                 proxy=client._request_http_proxy(request_config),
-                                protect_paths=set(saved_download_paths),
+                                protect_paths=set(protected_paths),
                             )
                             if not image_path:
                                 raise APIError(
@@ -512,10 +514,13 @@ class OpenAIImagesProvider:
                             use_cache=False,
                             request_config=request_config,
                             proxy=client._request_http_proxy(request_config),
+                            protect_paths=set(protected_paths),
                         )
                         if image_path:
                             image_urls.append(image_path)
                             image_paths.append(image_path)
+                            saved_download_paths.append(image_path)
+                            protected_paths.append(image_path)
                         continue
                     else:
                         image_urls.append(image_url)
@@ -527,7 +532,7 @@ class OpenAIImagesProvider:
                         image_path = await save_base64_image(
                             b64_data,
                             save_ext,
-                            protect_paths=set(saved_download_paths),
+                            protect_paths=set(protected_paths),
                         )
                         if not image_path:
                             raise APIError(
@@ -538,6 +543,7 @@ class OpenAIImagesProvider:
                             )
                         image_urls.append(image_path)
                         image_paths.append(image_path)
+                        protected_paths.append(image_path)
                         logger.debug(
                             f"[openai_images] base64 图片 ({save_ext}): {len(b64_data)} 字节"
                         )

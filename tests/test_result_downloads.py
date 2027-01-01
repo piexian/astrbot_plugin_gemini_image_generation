@@ -899,3 +899,51 @@ async def test_download_image_enforces_declared_and_streamed_size_limits(
     assert small[1] is not None
     assert Path(small[1]).is_file()
     assert Path(small[1]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.asyncio
+async def test_download_timeout_exit_removes_saved_file(monkeypatch, tmp_path):
+    saved = tmp_path / "late.png"
+
+    class FakeTimeoutCtx:
+        def __init__(self, _deadline):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            if exc_type is None:
+                raise TimeoutError("deadline exceeded during context exit")
+            return False
+
+    response = SimpleNamespace(
+        status=200,
+        headers={"Content-Type": "image/png"},
+        content=None,
+        __aenter__=None,
+    )
+
+    class AsyncRespCtx:
+        async def __aenter__(self):
+            return response
+
+        async def __aexit__(self, *args):
+            return False
+
+    session = SimpleNamespace(get=lambda *a, **k: AsyncRespCtx())
+
+    async def fake_save_stream(_reader, _fmt, max_bytes=None, protect_paths=None):
+        saved.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return str(saved)
+
+    monkeypatch.setattr("tl.tl_api.save_image_stream", fake_save_stream)
+    monkeypatch.setattr("asyncio.timeout_at", lambda d: FakeTimeoutCtx(d))
+
+    client = GeminiAPIClient([])
+    result = await client._download_image(
+        "http://img.test/late.png",
+        session,
+    )
+    assert result == (None, None)
+    assert not saved.exists()

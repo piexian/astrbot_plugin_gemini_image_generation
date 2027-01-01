@@ -2383,6 +2383,7 @@ class GeminiAPIClient:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 break
+            saved_candidate: str | None = None
             try:
                 logger.debug(
                     "正在下载图像: %s 尝试 %s/%s",
@@ -2528,24 +2529,30 @@ class GeminiAPIClient:
                         image_format = "png"
 
                     max_bytes = _MAX_DOWNLOAD_IMAGE_BYTES if is_http_download else None
-                    image_path = await save_image_stream(
+                    saved_candidate = await save_image_stream(
                         response.content,
                         image_format,
                         max_bytes=max_bytes,
                         protect_paths=protect_paths,
                     )
-                    if image_path is not None:
-                        if loop.time() >= deadline:
-                            try:
-                                Path(image_path).unlink(missing_ok=True)
-                            except OSError:
-                                pass
-                            return None, None
-                        return image_path, image_path
+                if saved_candidate is not None:
+                    if loop.time() >= deadline:
+                        try:
+                            Path(saved_candidate).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        return None, None
+                    return saved_candidate, saved_candidate
             except aiohttp.ClientError as e:
                 logger.error("下载图像发生网络异常: %s", redact_text(str(e))[:240])
             except Exception as e:
                 logger.error("下载图像失败: %s", redact_text(str(e))[:240])
+
+            if saved_candidate is not None:
+                try:
+                    Path(saved_candidate).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
             if attempt < max_retries:
                 await asyncio.sleep(retry_interval * attempt)

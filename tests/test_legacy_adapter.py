@@ -746,7 +746,7 @@ async def test_fill_stops_after_two_replace_only_rounds_without_deadline(tmp_pat
 
     assert client.calls <= 4
     assert client.calls == 3
-    assert result.partial is False
+    assert result.partial is True
     assert len(result.artifacts) == 1
     assert client.paths[-1].is_file()
     assert result.artifacts == (str(client.paths[-1]),)
