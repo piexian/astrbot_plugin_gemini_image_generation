@@ -12,14 +12,18 @@ import base64
 import json
 import os
 import re
+import time
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 from astrbot.api import logger
@@ -44,11 +48,72 @@ from .provider_capabilities import (
 from .provider_loader import load_callable
 from .provider_runtime import provider_operation
 from .provider_settings import candidate_is_keyless, candidate_with_overrides
+from .session_image_dir import current_session_image_dir
 
 _DOWNLOAD_PROXY_DEFAULT = object()
 _DURATION_SECONDS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s\s*$", re.IGNORECASE)
 _DURATION_MILLIS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*ms\s*$", re.IGNORECASE)
 _DURATION_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
+_MAX_DOWNLOAD_IMAGE_BYTES = 50 * 1024 * 1024
+_DOWNLOAD_EXT_BY_MIME = {
+    "image/png": "png",
+    "image/x-png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/pjpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/bmp": "bmp",
+    "image/avif": "avif",
+    "image/heic": "heic",
+    "image/apng": "png",
+    "image/heif": "heic",
+    "image/tiff": "tiff",
+    "image/svg+xml": "svg",
+    "application/octet-stream": "png",
+}
+_MAX_ERROR_BODY_PREVIEW_BYTES = 4096
+_TEMP_DOWNLOAD_MAX_AGE_SECONDS = 6 * 3600
+
+
+def _http_download_target_dir() -> Path:
+    """返回不进入容量大小淘汰扫描范围的下载目录（有会话时在会话工作区内以便发送白名单放行）。"""
+    session_dir = current_session_image_dir()
+    if session_dir is not None:
+        target = Path(session_dir) / "downloads"
+    else:
+        target = get_plugin_data_dir() / "images" / "downloads"
+    if target.parent.is_symlink() or target.is_symlink():
+        raise APIError("下载目录异常", None, "api_error", retryable=False)
+    target.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():
+        raise APIError("下载目录异常", None, "api_error", retryable=False)
+    return target
+
+
+def _cleanup_stale_temp_downloads(dl_dir: Path) -> None:
+    if dl_dir.is_symlink() or not dl_dir.is_dir():
+        return
+    cutoff = time.time() - _TEMP_DOWNLOAD_MAX_AGE_SECONDS
+    with suppress(OSError):
+        for path in dl_dir.iterdir():
+            with suppress(OSError):
+                if path.is_file() and path.stat().st_mtime < cutoff:
+                    path.unlink(missing_ok=True)
+
+
+async def _read_download_error_preview(response: aiohttp.ClientResponse) -> str:
+    """从下载失败的响应中最多读取 4 KiB 供诊断。"""
+    preview = bytearray()
+    chunk_size = 1024
+    async for chunk in response.content.iter_chunked(chunk_size):
+        preview.extend(chunk[: _MAX_ERROR_BODY_PREVIEW_BYTES - len(preview)])
+        # 分块可能不足 1 KiB，剩余空间放不下下一整块时就停止读取。
+        if len(preview) + chunk_size > _MAX_ERROR_BODY_PREVIEW_BYTES:
+            break
+    return preview.decode(
+        getattr(response, "charset", None) or "utf-8", errors="replace"
+    )
 
 
 def _can_failover_after_http_failure(error: APIError | None) -> bool:
@@ -246,7 +311,6 @@ try:
         get_plugin_data_dir,
         resolve_image_source_to_path,
         save_base64_image,
-        save_image_data,
         save_image_stream,
     )
 except ImportError:
@@ -258,16 +322,12 @@ except ImportError:
         """占位符函数"""
         return None
 
-    async def save_image_data(
-        image_data: bytes, image_format: str = "png"
-    ) -> str | None:
-        """占位符函数"""
-        return None
-
     async def save_image_stream(
         stream_reader: Any,
         image_format: str = "png",
         target_path: Path | None = None,
+        *,
+        max_bytes: int | None = None,
     ) -> str | None:
         return None
 
@@ -2293,17 +2353,22 @@ class GeminiAPIClient:
         proxy: str | None | object = _DOWNLOAD_PROXY_DEFAULT,
         request_config: ApiRequestConfig | None = None,
     ) -> tuple[str | None, str | None]:
-        """下载并保存图像，可选择是否使用缓存（默认关闭以避免返回旧图）"""
-        cleaned_url = (
-            image_url.replace("&amp;", "&") if isinstance(image_url, str) else image_url
-        )
-        parsed = urllib.parse.urlparse(cleaned_url)
-        is_http = parsed.scheme in {"http", "https"}
+        """把下载的图片保存到独立目录，避免容量清理删除待交付的文件。"""
+        if not isinstance(image_url, str) or not image_url.strip():
+            return None, None
+        cleaned_url = image_url.strip().replace("&amp;", "&")
+        try:
+            parts = urlsplit(cleaned_url)
+            is_http_download = parts.scheme.lower() == "http"
+        except ValueError:
+            parts = None
+            is_http_download = cleaned_url.lower().startswith("http://")
+        max_bytes = _MAX_DOWNLOAD_IMAGE_BYTES if is_http_download else None
         cache_key = None
 
         # 针对 CQ 码图服务器增加专用请求头
         headers: dict[str, str] = {}
-        if is_http:
+        if parts is not None and parts.scheme in {"http", "https"}:
             headers.update(
                 {
                     "User-Agent": (
@@ -2315,10 +2380,10 @@ class GeminiAPIClient:
                     "Connection": "keep-alive",
                 }
             )
-            if "gchat.qpic.cn" in (parsed.netloc or ""):
+            if "gchat.qpic.cn" in parts.netloc:
                 headers["Referer"] = "https://qun.qq.com"
-            elif parsed.scheme and parsed.netloc:
-                headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}"
+            elif parts.netloc:
+                headers["Referer"] = f"{parts.scheme}://{parts.netloc}"
 
         # 缓存命中直接返回，减少重复下载与内存占用
         if cache_key:
@@ -2338,11 +2403,21 @@ class GeminiAPIClient:
         )
         loop = asyncio.get_running_loop()
         deadline = loop.time() + total_timeout
+        request_deadline = getattr(request_config, "request_deadline", None)
+        if (
+            isinstance(request_deadline, (int, float))
+            and not isinstance(request_deadline, bool)
+            and request_deadline > 0
+        ):
+            deadline = min(deadline, float(request_deadline))
 
         for attempt in range(1, max_retries + 1):
             remaining = deadline - loop.time()
             if remaining <= 0:
                 break
+            attempt_deadline = min(deadline, loop.time() + attempt_timeout)
+            saved_candidate: str | None = None
+            delivered = False
             try:
                 logger.debug(
                     "正在下载图像: %s 尝试 %s/%s",
@@ -2357,23 +2432,32 @@ class GeminiAPIClient:
                     else (proxy if isinstance(proxy, str) else None)
                 )
 
-                async with session.get(
-                    cleaned_url,
-                    timeout=aiohttp.ClientTimeout(
-                        total=min(attempt_timeout, remaining)
-                    ),
-                    proxy=request_proxy,
-                    headers=headers or None,
-                ) as response:
+                # aiohttp 可能把超时向上取整，外层用绝对截止时间限制下载和写盘。
+                async with (
+                    asyncio.timeout_at(attempt_deadline),
+                    session.get(
+                        cleaned_url,
+                        timeout=aiohttp.ClientTimeout(
+                            total=min(attempt_timeout, remaining)
+                        ),
+                        proxy=request_proxy,
+                        headers=headers or None,
+                    ) as response,
+                ):
                     if response.status != 200:
                         try:
-                            err_text = await response.text()
-                        except Exception:
+                            err_text = await _read_download_error_preview(response)
+                        except Exception as exc:
+                            logger.debug(
+                                "读取下载错误摘要失败: %s", redact_text(str(exc))[:240]
+                            )
                             err_text = ""
 
                         response_reason = response.reason or ""
                         response_content_type = response.headers.get("Content-Type", "")
-                        query_params = urllib.parse.parse_qs(parsed.query)
+                        query_params = urllib.parse.parse_qs(
+                            parts.query if parts else ""
+                        )
                         param_issues: list[str] = []
 
                         # 仅在出现 400 错误时进行参数合法性检查
@@ -2454,30 +2538,62 @@ class GeminiAPIClient:
                             continue
                         return None, None
 
+                    if is_http_download:
+                        try:
+                            content_length = int(
+                                response.headers.get("Content-Length", "0")
+                            )
+                        except (TypeError, ValueError):
+                            content_length = 0
+                        if content_length > _MAX_DOWNLOAD_IMAGE_BYTES:
+                            logger.debug(
+                                "下载图像超过大小上限: url=%s content_length=%s limit=%s",
+                                redact_url(cleaned_url),
+                                content_length,
+                                max_bytes,
+                            )
+                            return None, None
+
                     content_type = response.headers.get("Content-Type", "")
+                    mime = content_type.split(";", 1)[0].strip().lower()
+                    safe_image_mime = False
+                    if "/" in mime and mime.startswith("image/"):
+                        subtype = mime.split("/", 1)[1]
+                        safe_image_mime = subtype.isalnum() and len(subtype) <= 5
+                    if (
+                        mime
+                        and not safe_image_mime
+                        and mime not in _DOWNLOAD_EXT_BY_MIME
+                    ):
+                        return None, None
+                    image_format = _DOWNLOAD_EXT_BY_MIME.get(mime, "png")
 
-                    if "/" in content_type:
-                        image_format = content_type.split("/")[1].split(";")[0] or "png"
-                    else:
-                        image_format = "png"
-
-                    target_path = None
-                    if cache_key:
-                        target_path = (
-                            REFERENCE_IMAGE_CACHE_DIR / f"{cache_key}.{image_format}"
-                        )
-
-                    image_path = await save_image_stream(
-                        response.content, image_format, target_path=target_path
+                    dl_dir = _http_download_target_dir()
+                    _cleanup_stale_temp_downloads(dl_dir)
+                    target_path = dl_dir / f"{uuid.uuid4().hex}.{image_format}"
+                    saved_candidate = await save_image_stream(
+                        response.content,
+                        image_format,
+                        target_path=target_path,
+                        max_bytes=max_bytes,
                     )
-                    if image_path:
-                        # 直接使用文件路径，不使用 file:// URI（根据 AstrBot 文档要求）
-                        image_url_local = image_path
-                        return image_url_local, image_path
+                if saved_candidate is not None:
+                    if loop.time() >= attempt_deadline:
+                        return None, None
+                    delivered = True
+                    return saved_candidate, saved_candidate
             except aiohttp.ClientError as e:
                 logger.error("下载图像发生网络异常: %s", redact_text(str(e))[:240])
+            except APIError as e:
+                if e.error_type == "workspace_unavailable":
+                    raise
+                logger.error("下载图像失败: %s", redact_text(str(e))[:240])
             except Exception as e:
                 logger.error("下载图像失败: %s", redact_text(str(e))[:240])
+            finally:
+                if saved_candidate is not None and not delivered:
+                    with suppress(OSError):
+                        Path(saved_candidate).unlink(missing_ok=True)
 
             if attempt < max_retries:
                 await asyncio.sleep(retry_interval * attempt)

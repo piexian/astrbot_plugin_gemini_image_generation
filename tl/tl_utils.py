@@ -117,7 +117,10 @@ def set_image_cache_max_size_mb(value: float) -> None:
 
 
 def cleanup_image_cache_by_size(
-    images_dir: Path | None = None, max_size_mb: float | None = None
+    images_dir: Path | None = None,
+    max_size_mb: float | None = None,
+    *,
+    exclude_paths: set[Path] | None = None,
 ) -> None:
     """按容量清理生成图保留区：超过上限时从最旧文件开始删除，释放约 30% 空间。
 
@@ -142,6 +145,8 @@ def cleanup_image_cache_by_size(
         released = 0
         removed = 0
         for file_path in files:
+            if exclude_paths and file_path in exclude_paths:
+                continue
             try:
                 size = file_path.stat().st_size
                 file_path.unlink()
@@ -162,7 +167,10 @@ def _image_save_dir() -> Path:
 
 
 def _build_image_path(
-    image_format: str = "png", prefix: str = "gemini_advanced_image"
+    image_format: str = "png",
+    prefix: str = "gemini_advanced_image",
+    *,
+    exclude_paths: set[Path] | None = None,
 ) -> Path:
     """生成规范的图片路径，避免重复逻辑"""
     # 生成图需要保留供发送与复用，按保存目录做容量自清理；
@@ -171,9 +179,11 @@ def _build_image_path(
     images_dir.mkdir(parents=True, exist_ok=True)
     if current_session_image_dir() is not None:
         # 工作区按全部会话目录总量管理，避免按会话独立累积
-        cleanup_session_images_by_size(_image_cache_max_size_mb)
+        cleanup_session_images_by_size(
+            _image_cache_max_size_mb, exclude_paths=exclude_paths
+        )
     else:
-        cleanup_image_cache_by_size(images_dir)
+        cleanup_image_cache_by_size(images_dir, exclude_paths=exclude_paths)
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
     unique_suffix = uuid4().hex[:6]
@@ -269,38 +279,52 @@ def encode_file_to_base64(file_path: str | Path, chunk_size: int = 65536) -> str
     return _encode_file_to_base64(Path(file_path), chunk_size)
 
 
+def _remove_partial_image(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.debug("清理未写完的图片失败: path=%s error=%s", path, exc)
+
+
 async def save_image_stream(
     stream_reader,
     image_format: str = "png",
     target_path: Path | None = None,
+    *,
+    max_bytes: int | None = None,
 ) -> str | None:
-    """
-    将异步流式读取到的图片保存到文件，避免一次性加载到内存
-
-    Args:
-        stream_reader: aiohttp.StreamReader 或任意异步可迭代的字节流
-        image_format: 图片格式
-        target_path: 指定文件路径，便于缓存复用
-
-    Raises:
-        APIError: 会话工作区不可用时抛出（不落盘）
-    """
+    """分块保存图片，在写入会超出字节上限的分块前停止并清理文件。"""
     file_path = target_path or _build_image_path(image_format)
+    partial_path = None
     try:
         file_path.parent.mkdir(parents=True, exist_ok=True)
         with open(file_path, "wb") as f:
-            if hasattr(stream_reader, "iter_chunked"):
-                async for chunk in stream_reader.iter_chunked(8192):
-                    if chunk:
-                        f.write(chunk)
-            else:
-                async for chunk in stream_reader:
-                    if chunk:
-                        f.write(chunk)
+            partial_path = file_path
+            chunks = (
+                stream_reader.iter_chunked(8192)
+                if hasattr(stream_reader, "iter_chunked")
+                else stream_reader
+            )
+            written = 0
+            async for chunk in chunks:
+                if not chunk:
+                    continue
+                if max_bytes is not None and written + len(chunk) > max_bytes:
+                    raise ValueError("image exceeds max_bytes")
+                f.write(chunk)
+                written += len(chunk)
 
+        if written == 0:
+            raise ValueError("image stream is empty")
         logger.debug(f"图像已流式保存: {file_path}")
         return str(file_path)
+    except asyncio.CancelledError:
+        _remove_partial_image(partial_path)
+        raise
     except Exception as e:
+        _remove_partial_image(partial_path)
         logger.error(f"流式保存图像失败: {e}")
         return None
 
@@ -338,7 +362,12 @@ class _LRUCache(OrderedDict):
 _base64_image_cache: _LRUCache = _LRUCache(maxsize=_BASE64_CACHE_MAX_SIZE)
 
 
-async def save_base64_image(base64_data: str, image_format: str = "png") -> str | None:
+async def save_base64_image(
+    base64_data: str,
+    image_format: str = "png",
+    *,
+    exclude_paths: set[Path] | None = None,
+) -> str | None:
     """
     保存base64图像数据到文件
 
@@ -370,7 +399,7 @@ async def save_base64_image(base64_data: str, image_format: str = "png") -> str 
             del _base64_image_cache[cache_key]
 
     try:
-        file_path = _build_image_path(image_format)
+        file_path = _build_image_path(image_format, exclude_paths=exclude_paths)
 
         # 去掉空白并按块解码，避免一次性占用过大内存
         # 一次性解码完整数据，若失败则宽松清洗后再试
@@ -415,9 +444,11 @@ async def save_image_data(image_data: bytes, image_format: str = "png") -> str |
     Raises:
         APIError: 会话工作区不可用时抛出（不落盘）
     """
+    partial_path = None
     try:
         file_path = _build_image_path(image_format)
         with open(file_path, "wb") as f:
+            partial_path = file_path
             f.write(image_data)
 
         logger.debug(f"图像已保存: {file_path}")
@@ -426,6 +457,7 @@ async def save_image_data(image_data: bytes, image_format: str = "png") -> str |
     except APIError:
         raise
     except Exception as e:
+        _remove_partial_image(partial_path)
         logger.error(f"保存图像失败: {e}")
         return None
 

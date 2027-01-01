@@ -246,78 +246,125 @@ class LegacyClientAdapter:
         paths: list[str] = []
         texts: list[str] = []
         collected: dict[str, str | None] = {}
+        collected_sources: set[str] = set()
+        collected_downloaded: set[str] = set()
         config: Any = None
         fill_error: str | None = None
-        while len(collected) < target:
-            first_round = config is None
-            round_config = body_factory()
-            round_config.image_count = target - len(collected)
-            remaining = _remaining(attempt.deadline_at, None)
-            logger.debug(
-                "legacy 候选 %s/%s 补图轮次: requested=%s collected=%s remaining_s=%s",
-                self._provider,
-                self._model,
-                round_config.image_count,
-                len(collected),
-                remaining,
-            )
-            if first_round:
-                response = await self._generate(
-                    request, round_config, remaining, attempt=attempt
+        try:
+            while len(collected) < target:
+                first_round = config is None
+                round_config = body_factory()
+                round_config.image_count = target - len(collected)
+                remaining = _remaining(attempt.deadline_at, None)
+                logger.debug(
+                    "legacy 候选 %s/%s 补图轮次: requested=%s collected=%s remaining_s=%s",
+                    self._provider,
+                    self._model,
+                    round_config.image_count,
+                    len(collected),
+                    remaining,
                 )
-            else:
-                if remaining is not None:
-                    remaining -= _FILL_DEADLINE_MARGIN_SECONDS
-                    if remaining <= 0:
-                        fill_error = "已临近总时限，未能补足张数"
-                        break
-                try:
-                    response = await asyncio.wait_for(
-                        self._generate(
-                            request,
-                            round_config,
-                            remaining,
-                            attempt=attempt,
-                            allow_router_failover=False,
-                        ),
-                        timeout=remaining,
-                    )
-                except Exception as error:
-                    fill_error = self._fill_error_text(error)
-                    break
-            round_urls, round_paths, round_text, _signature = response
-            returned = dict.fromkeys(
-                str(item)
-                for item in (*(round_urls or ()), *(round_paths or ()))
-                if item
-            )
-            fresh = [item for item in returned if item not in collected][
-                : target - len(collected)
-            ]
-            if not fresh:
                 if first_round:
-                    # 首轮就没有图：交回原始响应，由 parse_response 按单次调用判定。
-                    return response, round_config
-                fill_error = "供应商未返回新的图片"
-                break
-            url_items = {str(item) for item in round_urls or ()}
-            round_id = round_config.successful_candidate_id or self._candidate_id
-            for item in fresh:
-                (urls if item in url_items else paths).append(item)
-                collected[item] = round_id
-            if round_text:
-                texts.append(str(round_text))
-            config = round_config
-            logger.debug(
-                "legacy 候选 %s/%s 补图进展: collected=%s/%s",
-                self._provider,
-                self._model,
-                len(collected),
-                target,
-            )
-            await emit_generation_count(
-                len(collected), self._progress_stats(round_config)
-            )
+                    response = await self._generate(
+                        request, round_config, remaining, attempt=attempt
+                    )
+                else:
+                    round_config.skip_source_urls = set(collected_sources)
+                    if remaining is not None:
+                        remaining -= _FILL_DEADLINE_MARGIN_SECONDS
+                        if remaining <= 0:
+                            fill_error = "已临近总时限，未能补足张数"
+                            break
+                    try:
+                        response = await asyncio.wait_for(
+                            self._generate(
+                                request,
+                                round_config,
+                                remaining,
+                                attempt=attempt,
+                                allow_router_failover=False,
+                            ),
+                            timeout=remaining,
+                        )
+                    except Exception as error:
+                        task = asyncio.current_task()
+                        if task is not None and task.cancelling():
+                            raise asyncio.CancelledError() from error
+                        fill_error = self._fill_error_text(error)
+                        break
+                round_urls, round_paths, round_text, _signature = response
+                returned = dict.fromkeys(
+                    str(item)
+                    for item in (*(round_urls or ()), *(round_paths or ()))
+                    if item
+                )
+                source_map = (
+                    getattr(round_config, "http_download_source_urls", None) or {}
+                )
+                seen_round_sources: set[str] = set()
+                fresh: list[str] = []
+                for item in returned:
+                    if item in collected:
+                        continue
+                    if item in source_map:
+                        source_key = str(source_map.get(item))
+                    else:
+                        from ..http_source import http_source_key
+
+                        source_key = (
+                            http_source_key(item)
+                            if item.startswith("http://")
+                            else item
+                        )
+                    if (
+                        source_key not in collected_sources
+                        and source_key not in seen_round_sources
+                        and len(fresh) < target - len(collected)
+                    ):
+                        fresh.append(item)
+                        seen_round_sources.add(source_key)
+                    elif item in source_map and item not in fresh:
+                        try:
+                            Path(item).unlink(missing_ok=True)
+                        except OSError as exc:
+                            logger.debug(
+                                "清理未交付的下载图片失败: path=%s error=%s", item, exc
+                            )
+                if not fresh:
+                    if first_round:
+                        # 首轮就没有图：交回原始响应，由 parse_response 按单次调用判定。
+                        return response, round_config
+                    fill_error = "供应商未返回新的图片"
+                    break
+                url_items = {str(item) for item in round_urls or ()}
+                round_id = round_config.successful_candidate_id or self._candidate_id
+                for item in fresh:
+                    (urls if item in url_items else paths).append(item)
+                    collected[item] = round_id
+                    if item in source_map:
+                        collected_downloaded.add(item)
+                collected_sources.update(seen_round_sources)
+                if round_text:
+                    texts.append(str(round_text))
+                config = round_config
+                logger.debug(
+                    "legacy 候选 %s/%s 补图进展: collected=%s/%s",
+                    self._provider,
+                    self._model,
+                    len(collected),
+                    target,
+                )
+                await emit_generation_count(
+                    len(collected), self._progress_stats(round_config)
+                )
+        except BaseException:
+            for path in collected_downloaded:
+                try:
+                    Path(path).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+
         if fill_error:
             logger.info(
                 "legacy 候选 %s/%s 补足提前结束（%s/%s 张）: %s",

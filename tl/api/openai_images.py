@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import codecs
 import json
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -19,6 +20,7 @@ from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
 from ..generation_scheduler import emit_generation_preview
+from ..http_source import http_source_key as _http_source_key
 from ..openai_image_size import (
     derive_custom_size_from_preset_params,
     derive_custom_size_matching_aspect,
@@ -381,6 +383,28 @@ class OpenAIImagesProvider:
         image_paths: list[str] = []
         text_content = None
         thought_signature = None
+        saved_download_paths: list[str] = []
+        seen_download_urls: set[str] = set()
+        skip_source_urls = getattr(request_config, "skip_source_urls", None) or set()
+        source_map = getattr(request_config, "http_download_source_urls", None)
+        if not isinstance(source_map, dict):
+            source_map = {}
+            if request_config is not None:
+                request_config.http_download_source_urls = source_map
+        # 候选配置是浅拷贝，原地更新才能让补图调用方读到本轮来源。
+        source_map.clear()
+
+        def cleanup_saved_downloads() -> None:
+            source_map.clear()
+            for path in saved_download_paths:
+                try:
+                    Path(path).unlink(missing_ok=True)
+                except OSError as cleanup_exc:
+                    logger.debug(
+                        "清理本次图片下载文件失败: path=%s error=%s",
+                        path,
+                        cleanup_exc,
+                    )
 
         # ---------- 解析 usage ----------
         usage = response_data.get("usage")
@@ -435,13 +459,13 @@ class OpenAIImagesProvider:
                 retryable=True,
             )
 
-        for image_item in response_data["data"]:
-            if not isinstance(image_item, dict):
-                continue
+        saw_skipped_source = False
+        try:
+            for image_item in response_data["data"]:
+                if not isinstance(image_item, dict):
+                    continue
 
-            # 优先处理 URL
-            if image_item.get("url"):
-                image_url = image_item["url"]
+                image_url = image_item.get("url")
                 if isinstance(image_url, str) and image_url:
                     try:
                         is_http_url = urlsplit(image_url).scheme.lower() == "http"
@@ -455,24 +479,31 @@ class OpenAIImagesProvider:
                             ) from exc
                         is_http_url = False
                     if is_http_url:
-                        # http 图片链接先在本机落盘，避免把直连地址交给下游平台。
-                        _, image_path = await client._download_image(
-                            image_url,
-                            session,
-                            use_cache=False,
-                            request_config=request_config,
-                            proxy=client._request_http_proxy(request_config),
-                        )
-                        if image_path:
+                        source_key = _http_source_key(image_url)
+                        is_skipped = source_key in skip_source_urls
+                        if is_skipped:
+                            saw_skipped_source = True
+                        if not is_skipped and source_key not in seen_download_urls:
+                            seen_download_urls.add(source_key)
+                            # 下载器会自行还原转义，归一化后的链接只用于标识来源。
+                            _, image_path = await client._download_image(
+                                image_url,
+                                session,
+                                use_cache=False,
+                                request_config=request_config,
+                                proxy=client._request_http_proxy(request_config),
+                            )
+                            if not image_path:
+                                raise APIError(
+                                    "图片已生成但下载失败，已停止自动重试。",
+                                    http_status,
+                                    "outcome_unknown",
+                                    retryable=False,
+                                )
                             image_urls.append(image_path)
                             image_paths.append(image_path)
-                        else:
-                            raise APIError(
-                                "图片已生成但下载失败，已停止自动重试。",
-                                http_status,
-                                "outcome_unknown",
-                                retryable=False,
-                            )
+                            saved_download_paths.append(image_path)
+                            source_map[str(image_path)] = source_key
                     elif client._request_has_proxy(request_config):
                         _, image_path = await client._download_image(
                             image_url,
@@ -484,40 +515,49 @@ class OpenAIImagesProvider:
                         if image_path:
                             image_urls.append(image_path)
                             image_paths.append(image_path)
+                            saved_download_paths.append(image_path)
+                            source_map[str(image_path)] = str(image_path)
                         continue
                     else:
                         image_urls.append(image_url)
                         logger.debug(f"[openai_images] 图片 URL: {image_url[:80]}...")
 
-            # 处理 base64 图片
-            elif "b64_json" in image_item:
-                b64_data = image_item["b64_json"]
-                if isinstance(b64_data, str) and b64_data:
-                    image_path = await save_base64_image(b64_data, save_ext)
-                    if image_path:
+                elif not image_url and "b64_json" in image_item:
+                    b64_data = image_item["b64_json"]
+                    if isinstance(b64_data, str) and b64_data:
+                        image_path = await save_base64_image(
+                            b64_data,
+                            save_ext,
+                            exclude_paths={Path(p) for p in saved_download_paths}
+                            | {Path(p) for p in image_paths},
+                        )
+                        if not image_path:
+                            raise APIError(
+                                "图片已生成但保存失败，已停止自动重试。",
+                                http_status,
+                                "outcome_unknown",
+                                retryable=False,
+                            )
                         image_urls.append(image_path)
                         image_paths.append(image_path)
                         logger.debug(
                             f"[openai_images] base64 图片 ({save_ext}): {len(b64_data)} 字节"
                         )
-                    else:
-                        raise APIError(
-                            "图片已生成但保存失败，已停止自动重试。",
-                            http_status,
-                            "outcome_unknown",
-                            retryable=False,
-                        )
 
-            # 记录修订后的提示词
-            revised = image_item.get("revised_prompt")
-            if revised:
-                text_content = f"修订提示词: {revised}"
-                logger.debug(f"[openai_images] 修订提示词: {revised[:100]}...")
+                revised = image_item.get("revised_prompt")
+                if revised:
+                    text_content = f"修订提示词: {revised}"
+                    logger.debug(f"[openai_images] 修订提示词: {revised[:100]}...")
+        except BaseException:
+            cleanup_saved_downloads()
+            raise
 
         if image_urls or image_paths:
             logger.debug(f"[openai_images] 共 {len(image_urls)} 张图片")
             return image_urls, image_paths, text_content, thought_signature
 
+        if saw_skipped_source:
+            return image_urls, image_paths, text_content, thought_signature
         # 没有图片 → 提取错误信息
         error_obj = response_data.get("error") or {}
         error_msg = (
