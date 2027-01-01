@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import base64
+import importlib.util
+from io import BytesIO
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from PIL import Image
 
 from tl.api.doubao import DoubaoProvider
 from tl.api_types import APIError, ApiRequestConfig
@@ -33,6 +38,31 @@ async def _prepare_payload(
 
 def _call_strings(calls: Any) -> list[str]:
     return [str(call.args) for call in calls]
+
+
+class _FakeDoubaoClient:
+    @staticmethod
+    def _request_has_proxy(_request_config: ApiRequestConfig | None) -> bool:
+        return False
+
+
+def _encoded_image(image_format: str, color: tuple[int, int, int]) -> str:
+    image = Image.new("RGB", (32, 32), color)
+    buffer = BytesIO()
+    image.save(buffer, format=image_format)
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def _load_real_tl_utils() -> Any:
+    source = Path(__file__).resolve().parents[1] / "tl" / "tl_utils.py"
+    spec = importlib.util.spec_from_file_location("tl._doubao_test_utils", source)
+    assert spec and spec.loader
+    utils = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(utils)
+    return utils
+
+
+_REAL_TL_UTILS = _load_real_tl_utils()
 
 
 @pytest.mark.asyncio
@@ -430,6 +460,211 @@ async def test_parse_response_skips_ocr_for_item_errors() -> None:
                 },
                 session=None,
             )
+
+    assert not any(
+        "富文本 OCR" in str(call.args) for call in logger.info.call_args_list
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "doubao-seedream-5-0-pro-260628",
+        "doubao-seedream-5-0-flash-260915",
+    ],
+)
+async def test_seedream_5_transparent_falls_back_when_references_are_invalid(
+    model: str,
+) -> None:
+    with (
+        patch(
+            "tl.api.doubao.reference_data_uri",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch("tl.api.doubao.logger") as logger,
+    ):
+        payload = await _prepare_payload(
+            model,
+            references=["https://example.com/bad.png"],
+            settings={"background": "transparent", "output_format": "jpeg"},
+        )
+
+    assert not payload.get("image")
+    assert payload["background"] == "opaque"
+    assert payload["output_format"] == "jpeg"
+    warnings = _call_strings(logger.warning.call_args_list)
+    assert any("不支持文生透明背景" in message for message in warnings)
+
+
+@pytest.mark.asyncio
+async def test_seedream_5_transparent_uses_next_valid_reference() -> None:
+    with patch("tl.api.doubao.logger") as logger:
+        payload = await _prepare_payload(
+            "doubao-seedream-5-0-pro-260628",
+            references=["", "https://example.com/good.png"],
+            settings={"background": "transparent", "output_format": "jpeg"},
+        )
+
+    assert payload["image"] == "https://example.com/good.png"
+    assert payload["background"] == "transparent"
+    assert payload["output_format"] == "png"
+    info_messages = _call_strings(logger.info.call_args_list)
+    assert any(
+        "透明背景图生图仅使用 1 张参考图" in message for message in info_messages
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("image_format", "expected_format", "expected_suffixes", "color"),
+    [
+        ("PNG", "PNG", (".png",), (200, 10, 10)),
+        ("JPEG", "JPEG", (".jpg", ".jpeg"), (10, 20, 200)),
+    ],
+)
+async def test_parse_response_uses_actual_b64_image_format(
+    tmp_path: Path,
+    image_format: str,
+    expected_format: str,
+    expected_suffixes: tuple[str, ...],
+    color: tuple[int, int, int],
+) -> None:
+    request_config = ApiRequestConfig(
+        model="doubao-seedream-5-5-261028",
+        prompt="draw",
+        api_type="doubao",
+        image_input_mode="auto",
+        provider_settings={"output_format": "jpeg"},
+    )
+    with (
+        patch.object(_REAL_TL_UTILS, "_image_save_dir", return_value=tmp_path),
+        patch("tl.api.doubao.save_base64_image", _REAL_TL_UTILS.save_base64_image),
+    ):
+        _, image_paths, _, _ = await DoubaoProvider().parse_response(
+            client=_FakeDoubaoClient(),
+            response_data={"data": [{"b64_json": _encoded_image(image_format, color)}]},
+            session=None,
+            is_retry=True,
+            request_config=request_config,
+        )
+
+    assert len(image_paths) == 1
+    image_path = Path(image_paths[0])
+    assert image_path.exists()
+    assert image_path.suffix.lower() in expected_suffixes
+    with Image.open(image_path) as image:
+        assert image.format == expected_format
+
+
+@pytest.mark.asyncio
+async def test_transparent_payload_and_b64_response_preserve_settings_and_suffix(
+    tmp_path: Path,
+) -> None:
+    settings = {
+        "endpoint_id": "doubao-seedream-5-5-261028",
+        "background": "transparent",
+        "output_format": "jpeg",
+    }
+    original_settings = dict(settings)
+    request_config = ApiRequestConfig(
+        model="doubao-seedream-5-5-261028",
+        prompt="draw",
+        api_type="doubao",
+        image_input_mode="auto",
+        provider_settings=settings,
+    )
+    provider = DoubaoProvider()
+    payload = await provider._prepare_payload(
+        client=object(),
+        config=request_config,
+        doubao_settings=settings,
+        is_retry=True,
+    )
+
+    assert payload["background"] == "transparent"
+    assert payload["output_format"] == "png"
+    assert settings == original_settings
+    assert request_config.provider_settings == original_settings
+
+    with (
+        patch.object(_REAL_TL_UTILS, "_image_save_dir", return_value=tmp_path),
+        patch("tl.api.doubao.save_base64_image", _REAL_TL_UTILS.save_base64_image),
+    ):
+        _, image_paths, _, _ = await provider.parse_response(
+            client=_FakeDoubaoClient(),
+            response_data={
+                "data": [{"b64_json": _encoded_image("PNG", (30, 180, 90))}]
+            },
+            session=None,
+            is_retry=True,
+            request_config=request_config,
+        )
+
+    assert len(image_paths) == 1
+    image_path = Path(image_paths[0])
+    assert image_path.suffix.lower() == ".png"
+    with Image.open(image_path) as image:
+        assert image.format == "PNG"
+    assert settings == original_settings
+    assert request_config.provider_settings == original_settings
+
+
+@pytest.mark.asyncio
+async def test_parse_response_redacts_sensitive_ocr_values() -> None:
+    ocr_info = {
+        "text": (
+            "联系 Authorization: Bearer sk-live-secret9999 或访问 "
+            "https://example.com/a.png?token=tok_secret_456&"
+            "X-Tos-Signature=abc123sign 以及普通文字圣诞快乐"
+        ),
+        "api_key": "AKIA_SECRET_KEY_789",
+    }
+    with (
+        patch("tl.api.doubao.save_base64_image", new_callable=AsyncMock) as save_image,
+        patch("tl.api.doubao.logger") as logger,
+    ):
+        save_image.return_value = "/tmp/fake.png"
+        await DoubaoProvider().parse_response(
+            client=_FakeDoubaoClient(),
+            response_data={
+                "data": [{"b64_json": "AAAA", "text_recognition": ocr_info}]
+            },
+            session=None,
+        )
+
+    ocr_logs = [
+        call for call in logger.info.call_args_list if "富文本 OCR" in str(call.args)
+    ]
+    assert len(ocr_logs) == 1
+    log_text = " ".join(str(part) for part in ocr_logs[0].args)
+    for secret in (
+        "sk-live-secret9999",
+        "tok_secret_456",
+        "abc123sign",
+        "AKIA_SECRET_KEY_789",
+    ):
+        assert secret not in log_text
+    assert "圣诞快乐" in log_text
+    assert "***" in log_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ocr_info", [None, {}, [], ""])
+async def test_parse_response_ignores_empty_ocr_values(ocr_info: Any) -> None:
+    with (
+        patch("tl.api.doubao.save_base64_image", new_callable=AsyncMock) as save_image,
+        patch("tl.api.doubao.logger") as logger,
+    ):
+        save_image.return_value = "/tmp/fake.png"
+        await DoubaoProvider().parse_response(
+            client=_FakeDoubaoClient(),
+            response_data={
+                "data": [{"b64_json": "AAAA", "text_recognition": ocr_info}]
+            },
+            session=None,
+        )
 
     assert not any(
         "富文本 OCR" in str(call.args) for call in logger.info.call_args_list

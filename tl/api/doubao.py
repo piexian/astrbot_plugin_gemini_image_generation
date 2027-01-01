@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import re
 from typing import Any
@@ -10,7 +12,7 @@ import aiohttp
 from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
-from ..core.errors import redact_text, redact_url
+from ..core.errors import redact_sensitive, redact_text, redact_url
 from ..plugin_config import DOUBAO_SEQUENTIAL_IMAGES_MAX, DOUBAO_SEQUENTIAL_IMAGES_MIN
 from ..provider_hooks import (
     DOUBAO_OUTPUT_FORMATS,
@@ -346,27 +348,6 @@ class DoubaoProvider:
             else:
                 payload["background"] = background
 
-        if (
-            payload.get("background") == "transparent"
-            and family in {"5.0-pro", "5.0-flash"}
-            and not config.reference_images
-        ):
-            logger.warning(
-                "[doubao] 模型族 %s 不支持文生透明背景，已回退为 opaque",
-                family,
-            )
-            payload["background"] = "opaque"
-
-        if (
-            payload.get("background") == "transparent"
-            and payload.get("output_format") != "png"
-        ):
-            logger.warning(
-                "[doubao] background=transparent 需要 PNG 输出，output_format 已由 %s 自动调整为 png",
-                payload.get("output_format", "未发送"),
-            )
-            payload["output_format"] = "png"
-
         layer_decomposition = doubao_settings.get("layer_decomposition") is True
         if layer_decomposition and family not in _DOUBAO_LAYER_FAMILIES:
             logger.warning(
@@ -410,9 +391,34 @@ class DoubaoProvider:
                 settings=doubao_settings,
                 family=family,
                 layer_decomposition=layer_decomposition,
+                force_single_reference=(
+                    family in {"5.0-pro", "5.0-flash"}
+                    and payload.get("background") == "transparent"
+                ),
             )
             if image_value:
                 payload["image"] = image_value
+
+        if (
+            payload.get("background") == "transparent"
+            and family in {"5.0-pro", "5.0-flash"}
+            and not payload.get("image")
+        ):
+            logger.warning(
+                "[doubao] 模型族 %s 未获得有效参考图，不支持文生透明背景，已回退为 opaque",
+                family,
+            )
+            payload["background"] = "opaque"
+
+        if (
+            payload.get("background") == "transparent"
+            and payload.get("output_format") != "png"
+        ):
+            logger.warning(
+                "[doubao] background=transparent 需要 PNG 输出，output_format 已由 %s 自动调整为 png",
+                payload.get("output_format", "未发送"),
+            )
+            payload["output_format"] = "png"
 
         optimize_mode = (
             str(doubao_settings.get("optimize_prompt_mode") or "").strip().lower()
@@ -545,6 +551,7 @@ class DoubaoProvider:
         settings: dict[str, Any] | None = None,
         family: str | None = None,
         layer_decomposition: bool = False,
+        force_single_reference: bool = False,
     ) -> str | list[str] | None:  # noqa: ANN401
         """Prepare Doubao `image` field for i2i."""
         if not image_inputs:
@@ -569,11 +576,7 @@ class DoubaoProvider:
         if layer_decomposition:
             max_reference_images = 1
             logger.info("[doubao] 图层拆分已启用，参考图仅使用 1 张")
-        elif (
-            request_family in {"5.0-pro", "5.0-flash"}
-            and str(request_settings.get("background") or "").strip().lower()
-            == "transparent"
-        ):
+        elif force_single_reference:
             max_reference_images = 1
             logger.info(
                 "[doubao] 模型族 %s 透明背景图生图仅使用 1 张参考图",
@@ -596,7 +599,7 @@ class DoubaoProvider:
             log_prefix="[doubao] ",
         )
 
-        for image_input in image_inputs[:max_reference_images]:
+        for image_input in image_inputs:
             image_str = str(image_input).strip()
             if not image_str:
                 continue
@@ -610,7 +613,8 @@ class DoubaoProvider:
             )
             if result:
                 processed_images.append(result)
-
+            if len(processed_images) >= max_reference_images:
+                break
         if not processed_images:
             return None
 
@@ -751,9 +755,11 @@ class DoubaoProvider:
                     continue
 
                 ocr_info = item.get("text_recognition")
-                if ocr_info is not None:
+                if ocr_info:
                     ocr_text = json.dumps(
-                        ocr_info, ensure_ascii=False, separators=(",", ":")
+                        redact_sensitive(ocr_info),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
                     )
                     if len(ocr_text) > 4000:
                         ocr_text = ocr_text[:4000] + "..."
@@ -785,7 +791,17 @@ class DoubaoProvider:
                     continue
                 b64_json = item.get("b64_json")
                 if isinstance(b64_json, str) and b64_json:
-                    image_path = await save_base64_image(b64_json, save_extension)
+                    b64_head = "".join(b64_json.split())[:24]
+                    try:
+                        header = base64.b64decode(b64_head) if b64_head else b""
+                    except (binascii.Error, ValueError):
+                        header = b""
+                    img_format = save_extension
+                    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+                        img_format = "png"
+                    elif header.startswith(b"\xff\xd8\xff"):
+                        img_format = "jpeg"
+                    image_path = await save_base64_image(b64_json, img_format)
                     if image_path:
                         image_urls.append(image_path)
                         image_paths.append(image_path)

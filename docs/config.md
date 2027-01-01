@@ -241,7 +241,7 @@ Studio 保存仅更新群访问与限流字段，不修改供应商、不重载�
 | `background` | `""` | 仅 5.5/5.0 Pro/5.0 Flash；5.5 支持文生/图生透明（图生透明最多 10 张参考图），5.0 Pro/Flash 仅支持图生透明（仅取 1 张参考图，无参考图时回退 `opaque`；要求输入图为带透明通道的 PNG） |
 | `layer_decomposition` | `false` | 仅 5.5/5.0 Pro/5.0 Flash；启用时必须提供一张参考图 |
 | `layer_max_images` | `30` | 仅 5.5 生效，范围 2-100，包含底图 |
-| `layer_text_recognition` | `false` | 仅 5.5 生效，开启后随图层拆分返回富文本 OCR 信息，插件将各文字图层 OCR 摘要写入插件 INFO 日志（截断至 4000 字符），图片照常保存与交付 |
+| `layer_text_recognition` | `false` | 仅 5.5 生效，开启后随图层拆分返回富文本 OCR 信息，插件将各文字图层 OCR 摘要脱敏后写入插件 INFO 日志（截断至 4000 字符），图片照常保存与交付 |
 | `optimize_prompt_mode` | `standard` | `standard` 全系支持；`fast` 仅 5.0 Pro 与 4.0 支持 |
 | `sequential_image_generation` | `disabled` | `auto` 仅 5.0 Lite、4.5、4.0 支持 |
 | `sequential_max_images` | `4` | 组图数量范围为 1-15 |

@@ -8,7 +8,7 @@
 - 供应商条目新增 `download_attempt_timeout` 和 `download_total_timeout`。签名图下载和画廊远程归档均按每张图的实际供应商配置执行，默认单次 60 秒，每张图含重试共 120 秒。
 - WebUI 支持从公网源链接再次归档生成图，按来源覆盖原图或补回缺失文件。批量任务在子任务上操作，已存入参考图库的图片保持不变。
 - Google 与 Gemini Interactions 新增 Nano Banana 3（含 8K、4 个极端比例、原生透明背景、思考等级和图搜门控）及 Nano Banana 2.1 的模型分层支持；两个供应商新增可选 `background` 配置，Interactions 新增 `medium` 思考等级。
-- 开启豆包 5.5 `layer_text_recognition` 后，图层富文本 OCR 摘要会输出到插件 INFO 日志。
+- 开启豆包 5.5 `layer_text_recognition` 后，图层富文本 OCR 摘要脱敏后会输出到插件 INFO 日志。
 
 ### Changed
 
