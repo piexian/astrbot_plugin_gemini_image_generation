@@ -2,18 +2,20 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from tl.api.agnes_ai import AgnesAIProvider
 from tl.api.doubao import DoubaoProvider
 from tl.api.gemini_interactions import GeminiInteractionsProvider
+from tl.api.google import GoogleProvider
 from tl.api.minimax import MiniMaxProvider
 from tl.api.senseaudio import DEFAULT_MODEL as SENSEAUDIO_DEFAULT_MODEL
 from tl.api.senseaudio import SenseAudioProvider
 from tl.api.sensenova import _resolve_u15_size
 from tl.api_types import APIError, ApiRequestConfig
+from tl.plugin_config import ProviderCandidate
 from tl.provider_capabilities import candidate_capability, candidate_reference_limit
 from tl.provider_hooks import (
     DOUBAO_SEQUENTIAL_IMAGES_MAX,
@@ -184,6 +186,21 @@ def test_doubao_normalizer_rejects_too_many_sequential_images() -> None:
     assert str(DOUBAO_SEQUENTIAL_IMAGES_MAX) in message
 
 
+def _make_google_config(**overrides: Any) -> ApiRequestConfig:
+    kwargs: dict[str, Any] = {
+        "model": "gemini-nano-banana-3",
+        "prompt": "draw a cat",
+        "api_type": "google",
+        "api_key": "test-key",
+        "resolution": "1K",
+        "aspect_ratio": "1:1",
+        "response_modalities": "IMAGE",
+        "provider_settings": {},
+    }
+    kwargs.update(overrides)
+    return ApiRequestConfig(**kwargs)
+
+
 def _make_gemini_interactions_config(**overrides: Any) -> ApiRequestConfig:
     kwargs: dict[str, Any] = {
         "model": "",
@@ -232,6 +249,319 @@ async def test_gemini_interactions_lite_model_never_gets_grounding() -> None:
     )
     request = await provider.build_request(client=_BaseFakeClient(), config=config)
     assert "tools" not in request.payload
+
+
+@pytest.mark.asyncio
+async def test_google_nano_banana_3_request_size_and_background() -> None:
+    request = await GoogleProvider().build_request(
+        client=_BaseFakeClient(),
+        config=_make_google_config(
+            resolution="2K",
+            provider_settings={"background": "transparent"},
+        ),
+    )
+    image_config = request.payload["generationConfig"]["imageConfig"]
+    assert image_config["imageSize"] == "2K"
+    assert image_config["background"] == "transparent"
+
+
+@pytest.mark.asyncio
+async def test_google_nano_banana_3_normalizes_lowercase_8k() -> None:
+    request = await GoogleProvider().build_request(
+        client=_BaseFakeClient(),
+        config=_make_google_config(resolution="8k"),
+    )
+    assert request.payload["generationConfig"]["imageConfig"]["imageSize"] == "8K"
+
+
+@pytest.mark.parametrize(
+    "provider_settings", [None, {}, {"background": ""}, {"background": "AUTO"}]
+)
+@pytest.mark.asyncio
+async def test_google_nano_banana_3_omits_default_background(
+    provider_settings: dict[str, Any] | None,
+) -> None:
+    request = await GoogleProvider().build_request(
+        client=_BaseFakeClient(),
+        config=_make_google_config(provider_settings=provider_settings),
+    )
+    image_config = request.payload["generationConfig"]["imageConfig"]
+    assert "background" not in image_config
+
+
+@pytest.mark.parametrize(
+    ("model", "expected_resolution"),
+    [
+        ("gemini-3-pro-image", "4K"),
+        ("gemini-3.1-flash-lite-image", "1K"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_google_non_nb3_8k_is_downgraded(
+    model: str, expected_resolution: str
+) -> None:
+    with patch("tl.api.google.logger.warning") as warning:
+        request = await GoogleProvider().build_request(
+            client=_BaseFakeClient(),
+            config=_make_google_config(model=model, resolution="8K"),
+        )
+    assert request.payload["generationConfig"]["imageConfig"]["imageSize"] == (
+        expected_resolution
+    )
+    warning.assert_called_once()
+    assert "不支持 8K" in str(warning.call_args)
+
+
+@pytest.mark.asyncio
+async def test_google_non_nb3_background_is_ignored() -> None:
+    with patch("tl.api.google.logger.warning") as warning:
+        request = await GoogleProvider().build_request(
+            client=_BaseFakeClient(),
+            config=_make_google_config(
+                model="gemini-3-pro-image",
+                provider_settings={"background": "transparent"},
+            ),
+        )
+    image_config = request.payload["generationConfig"]["imageConfig"]
+    assert "background" not in image_config
+    warning.assert_called_once()
+    assert "background" in str(warning.call_args)
+
+
+@pytest.mark.asyncio
+async def test_google_custom_resolution_remains_case_sensitive_passthrough() -> None:
+    request = await GoogleProvider().build_request(
+        client=_BaseFakeClient(),
+        config=_make_google_config(resolution="custom-size"),
+    )
+    assert request.payload["generationConfig"]["imageConfig"]["imageSize"] == (
+        "custom-size"
+    )
+
+
+@pytest.mark.asyncio
+async def test_google_nano_banana_3_supports_grounding() -> None:
+    request = await GoogleProvider().build_request(
+        client=_BaseFakeClient(),
+        config=_make_google_config(enable_grounding=True),
+    )
+    assert request.payload["tools"] == [{"googleSearch": {}}]
+
+
+@pytest.mark.asyncio
+async def test_gemini_interactions_nano_banana_3_request_features() -> None:
+    model = "gemini-nano-banana-3"
+    request = await GeminiInteractionsProvider().build_request(
+        client=_BaseFakeClient(),
+        config=_make_gemini_interactions_config(
+            model=model,
+            resolution="8K",
+            aspect_ratio="1:4",
+            enable_grounding=True,
+            provider_settings={
+                "model": model,
+                "image_search": True,
+                "thinking_level": "medium",
+                "background": "transparent",
+            },
+        ),
+    )
+    assert request.payload["tools"] == [
+        {"type": "google_search", "search_types": ["web_search", "image_search"]}
+    ]
+    assert request.payload["generation_config"]["thinking_level"] == "medium"
+    assert request.payload["response_format"]["image_size"] == "8K"
+    assert request.payload["response_format"]["aspect_ratio"] == "1:4"
+    assert request.payload["response_format"]["background"] == "transparent"
+
+
+@pytest.mark.asyncio
+async def test_gemini_interactions_nano_banana_3_text_image_background() -> None:
+    model = "gemini-nano-banana-3"
+    request = await GeminiInteractionsProvider().build_request(
+        client=_BaseFakeClient(),
+        config=_make_gemini_interactions_config(
+            model=model,
+            response_modalities="TEXT_IMAGE",
+            provider_settings={"model": model, "background": "transparent"},
+        ),
+    )
+    response_format = request.payload["response_format"]
+    assert isinstance(response_format, list)
+    assert response_format[1]["background"] == "transparent"
+
+
+@pytest.mark.asyncio
+async def test_gemini_interactions_nano_banana_21_gates_8k_but_keeps_features() -> None:
+    model = "gemini-nano-banana-2.1"
+    with patch("tl.api.gemini_interactions.logger.warning") as warning:
+        request = await GeminiInteractionsProvider().build_request(
+            client=_BaseFakeClient(),
+            config=_make_gemini_interactions_config(
+                model=model,
+                resolution="8K",
+                aspect_ratio="8:1",
+                enable_grounding=True,
+                provider_settings={
+                    "model": model,
+                    "image_search": True,
+                    "thinking_level": "high",
+                },
+            ),
+        )
+    assert request.payload["response_format"]["image_size"] == "4K"
+    assert request.payload["response_format"]["aspect_ratio"] == "8:1"
+    assert request.payload["generation_config"]["thinking_level"] == "high"
+    assert request.payload["tools"] == [
+        {"type": "google_search", "search_types": ["web_search", "image_search"]}
+    ]
+    warning.assert_called_once()
+    assert "已降级为 4K" in str(warning.call_args)
+
+
+@pytest.mark.parametrize(
+    ("model", "background"),
+    [
+        ("gemini-nano-banana-3", None),
+        ("gemini-nano-banana-3", ""),
+        ("gemini-nano-banana-3", "auto"),
+        ("gemini-3-pro-image", "transparent"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_gemini_interactions_background_default_or_unsupported_is_omitted(
+    model: str, background: str | None
+) -> None:
+    settings: dict[str, Any] = {"model": model}
+    if background is not None:
+        settings["background"] = background
+    with patch("tl.api.gemini_interactions.logger.warning") as warning:
+        request = await GeminiInteractionsProvider().build_request(
+            client=_BaseFakeClient(),
+            config=_make_gemini_interactions_config(
+                model=model,
+                provider_settings=settings,
+            ),
+        )
+    assert "background" not in request.payload["response_format"]
+    if model == "gemini-3-pro-image" and background == "transparent":
+        warning.assert_called_once()
+    else:
+        warning.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("thinking_level", "expected"), [("medium", None), ("high", "high")]
+)
+@pytest.mark.asyncio
+async def test_gemini_interactions_flash31_keeps_old_parameter_gates(
+    thinking_level: str, expected: str | None
+) -> None:
+    model = "gemini-3.1-flash-image"
+    with patch("tl.api.gemini_interactions.logger.warning") as warning:
+        request = await GeminiInteractionsProvider().build_request(
+            client=_BaseFakeClient(),
+            config=_make_gemini_interactions_config(
+                model=model,
+                aspect_ratio="1:4",
+                enable_grounding=True,
+                provider_settings={
+                    "model": model,
+                    "image_search": True,
+                    "thinking_level": thinking_level,
+                },
+            ),
+        )
+    generation_config = request.payload["generation_config"]
+    if expected is None:
+        assert "thinking_level" not in generation_config
+        warning.assert_called_once()
+    else:
+        assert generation_config["thinking_level"] == expected
+        warning.assert_not_called()
+    assert request.payload["response_format"]["aspect_ratio"] == "1:4"
+    assert request.payload["tools"] == [
+        {"type": "google_search", "search_types": ["web_search", "image_search"]}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_gemini_interactions_pro_keeps_extreme_ratio_gate() -> None:
+    model = "gemini-3-pro-image"
+    with patch("tl.api.gemini_interactions.logger.warning") as warning:
+        request = await GeminiInteractionsProvider().build_request(
+            client=_BaseFakeClient(),
+            config=_make_gemini_interactions_config(
+                model=model,
+                aspect_ratio="1:4",
+                provider_settings={"model": model},
+            ),
+        )
+    assert "aspect_ratio" not in request.payload["response_format"]
+    warning.assert_called_once()
+    assert "极端比例" in str(warning.call_args)
+
+
+@pytest.mark.asyncio
+async def test_candidate_with_overrides_reaches_both_gemini_request_bodies() -> None:
+    from tl.provider_settings import candidate_with_overrides
+    from tl.tl_api import GeminiAPIClient
+
+    candidate = ProviderCandidate(
+        id="google#nb3",
+        api_type="google",
+        settings={
+            "api_keys": ["key"],
+            "model": "gemini-nano-banana-3",
+            "resolution": "1K",
+            "aspect_ratio": "1:1",
+        },
+    )
+    overridden = candidate_with_overrides(
+        candidate,
+        {"resolution": "8K", "background": "transparent"},
+    )
+    base_config = ApiRequestConfig(
+        model="",
+        prompt="draw a cat",
+        api_type="google",
+        api_key="test-key",
+    )
+    resolution, aspect_ratio = GeminiAPIClient._candidate_resolution_values(
+        base_config, overridden
+    )
+    assert resolution == "8K"
+    assert aspect_ratio == "1:1"
+
+    google_request = await GoogleProvider().build_request(
+        client=_BaseFakeClient(),
+        config=_make_google_config(
+            model=overridden.model,
+            resolution=resolution,
+            aspect_ratio=aspect_ratio,
+            provider_settings=overridden.settings,
+        ),
+    )
+    google_image_config = google_request.payload["generationConfig"]["imageConfig"]
+    assert google_image_config["imageSize"] == "8K"
+    assert google_image_config["background"] == "transparent"
+
+    interactions_model = overridden.model
+    interactions_request = await GeminiInteractionsProvider().build_request(
+        client=_BaseFakeClient(),
+        config=_make_gemini_interactions_config(
+            model=interactions_model,
+            resolution=resolution,
+            aspect_ratio=aspect_ratio,
+            provider_settings={
+                **overridden.settings,
+                "model": interactions_model,
+            },
+        ),
+    )
+    interactions_format = interactions_request.payload["response_format"]
+    assert interactions_format["image_size"] == "8K"
+    assert interactions_format["background"] == "transparent"
 
 
 def _make_minimax_config(**overrides: Any) -> ApiRequestConfig:

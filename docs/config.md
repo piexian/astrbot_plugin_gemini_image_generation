@@ -737,6 +737,24 @@ preset 模式尺寸换算表（分辨率档位 × 长宽比 → 官方推荐像�
 
 官方文档：<https://docs.siliconflow.cn/cn/api-reference/images/images-generations>
 
+## google（Google Gemini generateContent 专用配置）
+
+Google Gemini 原生 `generateContent` 端点，支持 Nano Banana 3 与 Nano Banana 2.1 的模型分层参数。
+
+模板字段：
+
+| 配置项 | 默认值 | 说明 |
+|--------|--------|------|
+| `model` | `gemini-3-pro-image` | 推荐 `gemini-nano-banana-3` 或 `gemini-nano-banana-2.1` |
+| `resolution` | `1K` | `1K`/`2K`/`4K`/`8K`；`8K` 仅 Nano Banana 3 支持，其它模型自动降级，Nano Banana 3 不支持 `0.5K` |
+| `aspect_ratio` | `1:1` | 14 档预设比例；其中 `1:4`/`1:8`/`4:1`/`8:1` 极端比例仅 Nano Banana 3/2.1 与 `gemini-3.1-flash-image` 支持 |
+| `background` | 空 | 可选空值、`auto`、`transparent`、`opaque`；空值或 `auto` 不传字段，只有 Nano Banana 3 支持 `transparent`/`opaque`（最终输出格式由上游返回决定，偶发仍可能返回不透明图） |
+| `max_reference_images` | `6` | Google 模板默认最多使用 6 张；模型上限为 14 张，超过后按顺序截取 |
+| `enable_text_response` | `false` | 开启后同时返回文本与图片 |
+| `enable_grounding` | `false` | 启用 Google 搜索接地 |
+
+Nano Banana 3 仅付费层级可用，单张图价格约为 1K $0.034、2K $0.05、4K $0.113、8K $0.34。4K/8K 生成耗时较长，建议把 `retry_settings.total_timeout` 从默认 120 秒调到 300 秒；参考图较多时可将 `max_reference_images` 调高到不超过 14。
+
 ## gemini_interactions（Gemini Interactions API 专用配置）
 
 Gemini 官方 Interactions 端点（2026-06 GA），承载 Nano Banana 系列模型；与 legacy `google`（generateContent）并存，按需二选一或同时配置。
@@ -745,14 +763,15 @@ Gemini 官方 Interactions 端点（2026-06 GA），承载 Nano Banana 系列模
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
-| `model` | `gemini-3.1-flash-image` | 推荐 `gemini-3.1-flash-image` / `gemini-3-pro-image` / `gemini-3.1-flash-lite-image` |
-| `resolution` | `1K` | `1K`/`2K`/`4K`；lite 仅支持 `1K`，超出自动降级 |
-| `aspect_ratio` | `1:1` | 含 `1:4`/`1:8`/`4:1`/`8:1`，极端比例仅 3.1 系（Flash/Flash-Lite）支持 |
+| `model` | `gemini-3.1-flash-image` | 推荐 `gemini-3.1-flash-image` / `gemini-3-pro-image` / `gemini-3.1-flash-lite-image` / `gemini-nano-banana-3` / `gemini-nano-banana-2.1` |
+| `resolution` | `1K` | `1K`/`2K`/`4K`/`8K`；`8K` 仅 Nano Banana 3 支持，其它模型自动降级，Nano Banana 3 不支持 `0.5K` |
+| `aspect_ratio` | `1:1` | 支持 14 档比例，包含 `1:4`/`1:8`/`4:1`/`8:1`；Nano Banana 3/2.1 与 3.1 系支持极端比例 |
+| `background` | 空 | 可选空值、`auto`、`transparent`、`opaque`；空值或 `auto` 不传字段，只有 Nano Banana 3 支持 `transparent`/`opaque`（最终输出格式由上游返回决定，偶发仍可能返回不透明图） |
 | `max_reference_images` | `14` | 官方上限 14 张，超出截取 |
 | `enable_text_response` | `false` | 开启后 `response_format` 传数组，同时返回文本与图片 |
 | `enable_grounding` | `false` | 启用 Google 搜索接地（lite 不支持） |
-| `image_search` | `false` | 接地中加入 Image Search（仅 3.1 Flash Image 支持） |
-| `thinking_level` | 空 | `minimal`/`high`，仅 3.1 Flash Image 支持，留空用模型默认 |
+| `image_search` | `false` | 接地中加入 Image Search，Nano Banana 3/2.1 与 3.1 Flash Image 支持 |
+| `thinking_level` | 空 | `minimal`/`medium`/`high`；Nano Banana 3/2.1 支持三档，`gemini-3.1-flash-image` 仍支持 `minimal`/`high`，留空用模型默认 |
 
 行为说明：
 
@@ -781,7 +800,7 @@ Gemini 官方 Interactions 端点（2026-06 GA），承载 Nano Banana 系列模
 | `project_id` | 空 | GCP 项目 ID；服务账号凭证含 project_id 时可留空 |
 | `location` | `global` | 区域，如 `us-central1`、`europe-west4`、`global`（决定端点主机） |
 | `api_base` | 空 | 留空自动推导；填写后以其为根（代理网关场景），缺版本前缀自动补 `/v1` |
-| `resolution` | `1K` | `1K`/`2K`/`4K`（imageConfig.imageSize） |
+| `resolution` | `1K` | `1K`/`2K`/`4K`/`8K`（imageConfig.imageSize）；`8K` 仅 Nano Banana 3 支持（需保持 `location: global`），其余模型自动降级 |
 | `aspect_ratio` | `1:1` | 标准 14 种长宽比 |
 | `max_reference_images` | `14` | 参考图上限，超出截取 |
 | `person_generation` | 空 | `imageConfig.personGeneration`：`allow_all`/`allow_adult`/`allow_none`；被人物/人脸安全过滤拦截时可尝试 `allow_all` |

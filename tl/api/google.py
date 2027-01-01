@@ -261,6 +261,18 @@ class GoogleProvider:
             elif resolution in ["4K", "4096X4096"]:
                 image_config[resolution_key] = "4K"
                 logger.debug(f"设置图像尺寸: 4K (参数名: {resolution_key})")
+            elif resolution == "8K":
+                if family == "nb3":
+                    image_config[resolution_key] = "8K"
+                    logger.debug(f"设置图像尺寸: 8K (参数名: {resolution_key})")
+                else:
+                    fallback_resolution = "1K" if family == "lite" else "4K"
+                    image_config[resolution_key] = fallback_resolution
+                    logger.warning(
+                        "[google] %s 不支持 8K 分辨率，已降级为 %s",
+                        config.model,
+                        fallback_resolution,
+                    )
             else:
                 image_config[resolution_key] = config.resolution
                 logger.debug(
@@ -271,6 +283,18 @@ class GoogleProvider:
             ratio = config.aspect_ratio.strip()
             image_config[aspect_ratio_key] = ratio
             logger.debug(f"设置长宽比: {ratio} (参数名: {aspect_ratio_key})")
+
+        settings = config.provider_settings or {}
+        background = str(settings.get("background") or "").strip().lower()
+        if background not in ("", "auto"):
+            if background in ("transparent", "opaque") and family == "nb3":
+                image_config["background"] = background
+            else:
+                logger.warning(
+                    "[google] 已忽略 background=%s：%s 不支持 background 或配置值非法",
+                    background,
+                    config.model,
+                )
 
         if image_config:
             # Gemini REST API 统一 camelCase：imageConfig 参数默认 imageSize/aspectRatio

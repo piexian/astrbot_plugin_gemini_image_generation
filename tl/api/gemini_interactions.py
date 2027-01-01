@@ -13,6 +13,7 @@ import aiohttp
 from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
+from ..provider_capabilities import gemini_image_family
 from ..tl_utils import get_temp_dir, save_base64_image
 from .base import ProviderRequest
 from .provider_limits import MAX_REFERENCE_IMAGES_GEMINI_INTERACTIONS
@@ -21,7 +22,8 @@ from .reference_intake import announce_reference_intake
 _DEFAULT_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 _DEFAULT_MODEL = "gemini-3.1-flash-image"
 _THINKING_LEVELS = {"minimal", "high"}
-# 极端比例仅 3.1 Flash Image 支持（官方比例表）
+_NB_THINKING_LEVELS = {"minimal", "medium", "high"}
+# 极端比例枚举，按模型家族门控支持范围
 _EXTREME_RATIOS = {"1:4", "1:8", "4:1", "8:1"}
 
 
@@ -232,7 +234,7 @@ class GeminiInteractionsProvider:
     def _normalize_params(
         self, model: str, config: ApiRequestConfig
     ) -> tuple[str | None, str | None]:
-        """按模型分层钳制分辨率与比例：lite 仅 1K，极端比例仅 3.1 Flash。"""
+        """按模型家族钳制分辨率与长宽比。"""
         model_lc = model.lower()
         resolution = (config.resolution or "").strip().upper() or None
         aspect_ratio = (config.aspect_ratio or "").strip() or None
@@ -253,9 +255,15 @@ class GeminiInteractionsProvider:
             )
             resolution = "1K"
 
-        supports_extreme = (
-            "3.1-flash-image" in model_lc or "flash-lite-image" in model_lc
-        )
+        family = gemini_image_family(model)
+        if resolution == "8K" and family != "nb3":
+            logger.warning(
+                "[gemini_interactions] %s 不支持 8K 分辨率，已降级为 4K",
+                model,
+            )
+            resolution = "4K"
+
+        supports_extreme = family in ("flash31", "lite", "nb3", "nb21")
         if aspect_ratio in _EXTREME_RATIOS and not supports_extreme:
             logger.warning(
                 "[gemini_interactions] 极端比例 %s 仅 3.1 Flash Image 支持，"
@@ -343,6 +351,19 @@ class GeminiInteractionsProvider:
         self, config: ApiRequestConfig, resolution: str | None, aspect_ratio: str | None
     ) -> dict[str, Any] | list[dict[str, Any]]:
         image_format: dict[str, Any] = {"type": "image"}
+        model = self._resolve_model(config)
+        family = gemini_image_family(model)
+        settings = config.provider_settings or {}
+        background = str(settings.get("background") or "").strip().lower()
+        if background not in ("", "auto"):
+            if background in ("transparent", "opaque") and family == "nb3":
+                image_format["background"] = background
+            else:
+                logger.warning(
+                    "[gemini_interactions] background=%s 不适用于 %s，已忽略",
+                    background,
+                    model,
+                )
         if resolution:
             image_format["image_size"] = resolution
         if aspect_ratio:
@@ -366,7 +387,7 @@ class GeminiInteractionsProvider:
         settings = config.provider_settings or {}
         tool: dict[str, Any] = {"type": "google_search"}
         if settings.get("image_search"):
-            if "3.1-flash-image" in model_lc:
+            if gemini_image_family(model) in ("flash31", "nb3", "nb21"):
                 tool["search_types"] = ["web_search", "image_search"]
             else:
                 logger.warning(
@@ -383,7 +404,17 @@ class GeminiInteractionsProvider:
         generation_config: dict[str, Any] = {}
         thinking_level = str(settings.get("thinking_level") or "").strip().lower()
         if thinking_level:
-            if "3.1-flash-image" not in model.lower() and (
+            family = gemini_image_family(model)
+            if family in ("nb3", "nb21"):
+                if thinking_level in _NB_THINKING_LEVELS:
+                    generation_config["thinking_level"] = thinking_level
+                else:
+                    logger.warning(
+                        "[gemini_interactions] thinking_level 仅支持 minimal/medium/high，"
+                        "已忽略 %s",
+                        thinking_level,
+                    )
+            elif "3.1-flash-image" not in model.lower() and (
                 "flash-lite-image" not in model.lower()
             ):
                 logger.warning(

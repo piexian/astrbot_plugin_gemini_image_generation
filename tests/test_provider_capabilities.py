@@ -270,6 +270,72 @@ def test_generation_fields_hides_unsupported_settings(tmp_path) -> None:
         validate_generation_settings(candidate, {"enable_grounding": True})
 
 
+def test_gemini_nano_banana_family_capabilities_and_studio_validation() -> None:
+    from tl.provider_capabilities import gemini_image_capability, gemini_image_family
+    from tl.studio_parameters import validate_generation_settings
+
+    assert gemini_image_family("gemini-nano-banana-3") == "nb3"
+    assert gemini_image_family("gemini-nano-banana-3-preview") == "nb3"
+    assert gemini_image_family("gemini-nano-banana-2.1") == "nb21"
+    assert gemini_image_family("gemini-3.1-flash-image") == "flash31"
+    assert gemini_image_family("gemini-3.1-flash-lite-image") == "lite"
+    assert gemini_image_family("gemini-3-pro-image") == "pro"
+    assert gemini_image_family("gemini-2.5-flash-image") == "legacy2_5"
+
+    def _cap(model: str) -> dict:
+        candidate = SimpleNamespace(
+            id="google#1",
+            api_type="google",
+            model=model,
+            supports_image_edit=True,
+            settings={"model": model, "api_keys": ["k"]},
+        )
+        return gemini_image_capability(candidate)
+
+    nb3 = _cap("gemini-nano-banana-3-preview")
+    assert nb3["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K", "8K"]
+    assert "0.5K" not in nb3["parameters"]["resolution"]["enum"]
+    assert len(nb3["parameters"]["aspect_ratio"]["enum"]) == 14
+    assert {"1:4", "1:8", "4:1", "8:1"}.issubset(
+        nb3["parameters"]["aspect_ratio"]["enum"]
+    )
+
+    nb21 = _cap("gemini-nano-banana-2.1")
+    assert nb21["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
+    assert "8K" not in nb21["parameters"]["resolution"]["enum"]
+    assert len(nb21["parameters"]["aspect_ratio"]["enum"]) == 14
+
+    lite = _cap("gemini-3.1-flash-lite-image")
+    assert lite["parameters"]["resolution"]["enum"] == ["1K"]
+    assert lite["unsupported_settings"] == {"enable_grounding", "image_search"}
+    legacy = _cap("gemini-2.5-flash-image")
+    assert legacy["unsupported_settings"] == {
+        "resolution",
+        "enable_grounding",
+        "image_search",
+    }
+    pro = _cap("gemini-3-pro-image")
+    assert pro["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
+    assert len(pro["parameters"]["aspect_ratio"]["enum"]) == 10
+    flash31 = _cap("gemini-3.1-flash-image")
+    assert flash31["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
+    assert len(flash31["parameters"]["aspect_ratio"]["enum"]) == 14
+    assert "unsupported_settings" not in flash31
+
+    nb3_candidate = _candidate("google", "gemini-nano-banana-3")
+    assert validate_generation_settings(
+        nb3_candidate, {"resolution": "8K", "background": "transparent"}
+    ) == {"resolution": "8K", "background": "transparent"}
+    with pytest.raises(ValueError):
+        validate_generation_settings(nb3_candidate, {"resolution": "0.5K"})
+    with pytest.raises(ValueError):
+        validate_generation_settings(
+            _candidate("google", "gemini-nano-banana-2.1"), {"resolution": "8K"}
+        )
+    with pytest.raises(ValueError):
+        validate_generation_settings(nb3_candidate, {"background": "invalid"})
+
+
 def test_minimax_capability_model_aware() -> None:
     from tl.provider_capabilities import minimax_capability
 

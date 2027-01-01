@@ -67,6 +67,10 @@ def gemini_image_family(model: str) -> str:
         return "pro"
     if "2.5-flash-image" in m:
         return "legacy2_5"
+    if "nano-banana-3" in m:
+        return "nb3"
+    if "nano-banana-2.1" in m:
+        return "nb21"
     return "unknown"
 
 
@@ -125,6 +129,30 @@ def gemini_image_capability(candidate: Any) -> dict[str, Any]:
         return _profile(
             candidate,
             parameters={"resolution": tiers, "aspect_ratio": ratio_full},
+        )
+    if family == "nb3":
+        return _profile(
+            candidate,
+            parameters={
+                "resolution": {
+                    "type": "string",
+                    "enum": ["1K", "2K", "4K", "8K"],
+                    "default_source": "provider_config",
+                },
+                "aspect_ratio": ratio_full,
+            },
+        )
+    if family == "nb21":
+        return _profile(
+            candidate,
+            parameters={
+                "resolution": {
+                    "type": "string",
+                    "enum": ["1K", "2K", "4K"],
+                    "default_source": "provider_config",
+                },
+                "aspect_ratio": ratio_full,
+            },
         )
     return _profile(candidate)
 
