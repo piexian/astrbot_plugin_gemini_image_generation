@@ -493,6 +493,7 @@ class OpenAIImagesProvider:
                                 use_cache=False,
                                 request_config=request_config,
                                 proxy=client._request_http_proxy(request_config),
+                                protect_paths=set(saved_download_paths),
                             )
                             if not image_path:
                                 raise APIError(
@@ -523,7 +524,11 @@ class OpenAIImagesProvider:
                 elif not image_url and "b64_json" in image_item:
                     b64_data = image_item["b64_json"]
                     if isinstance(b64_data, str) and b64_data:
-                        image_path = await save_base64_image(b64_data, save_ext)
+                        image_path = await save_base64_image(
+                            b64_data,
+                            save_ext,
+                            protect_paths=set(saved_download_paths),
+                        )
                         if not image_path:
                             raise APIError(
                                 "图片已生成但保存失败，已停止自动重试。",

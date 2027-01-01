@@ -595,6 +595,32 @@ async def test_download_image_streams_to_disk_before_eof(
 
 
 @pytest.mark.asyncio
+async def test_download_image_max_bytes_only_applies_to_http(
+    image_save_dir, monkeypatch
+):
+    monkeypatch.setattr("tl.tl_api._MAX_DOWNLOAD_IMAGE_BYTES", 64)
+
+    async def chunks(_size):
+        yield b"x" * 100
+
+    https = await GeminiAPIClient([])._download_image(
+        "https://img/a.png",
+        _download_session(200, chunks),
+        proxy="http://proxy.test:8080",
+    )
+    assert https[1] is not None
+    assert Path(https[1]).read_bytes() == b"x" * 100
+
+    http = await GeminiAPIClient([])._download_image(
+        "http://img/b.png",
+        _download_session(200, chunks),
+        proxy="http://proxy.test:8080",
+    )
+    assert http == (None, None)
+    assert list(image_save_dir.glob("*.png")) == [Path(https[1])]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
 async def test_save_image_stream_removes_partial_file_on_error_or_cancellation(
     tmp_path, error_type
@@ -682,6 +708,50 @@ async def test_download_image_deadline_interrupts_response_stream(
     assert interrupted.is_set()
     assert result == (None, None)
     assert not list(image_save_dir.glob("*"))
+
+
+@pytest.mark.asyncio
+async def test_download_image_removes_file_when_deadline_expires_after_stream(
+    image_save_dir, monkeypatch
+):
+    loop = asyncio.get_running_loop()
+    original_time = loop.time
+    clock = {"base": None, "late": False}
+    path = image_save_dir / "late.png"
+
+    def fake_time():
+        if clock["base"] is None:
+            clock["base"] = original_time()
+        if clock["late"]:
+            return clock["base"] + 2
+        return original_time()
+
+    async def chunks(_size):
+        yield b"source"
+
+    async def save_image(*args, **kwargs):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"late")
+        clock["late"] = True
+        return str(path)
+
+    monkeypatch.setattr(loop, "time", fake_time)
+    monkeypatch.setattr("tl.tl_api.save_image_stream", save_image)
+    config = SimpleNamespace(
+        provider_settings={
+            "download_attempt_timeout": 1,
+            "download_total_timeout": 1,
+        }
+    )
+
+    result = await GeminiAPIClient([])._download_image(
+        "http://img/late.png",
+        _download_session(200, chunks),
+        request_config=config,
+    )
+
+    assert result == (None, None)
+    assert not path.exists()
 
 
 @pytest.mark.asyncio

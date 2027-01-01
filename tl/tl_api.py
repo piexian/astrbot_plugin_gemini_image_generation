@@ -269,7 +269,10 @@ except ImportError:
     from pathlib import Path
 
     async def save_base64_image(
-        base64_data: str, image_format: str = "png"
+        base64_data: str,
+        image_format: str = "png",
+        *,
+        protect_paths: set[str] | None = None,
     ) -> str | None:
         """占位符函数"""
         return None
@@ -280,6 +283,7 @@ except ImportError:
         target_path: Path | None = None,
         *,
         max_bytes: int | None = None,
+        protect_paths: set[str] | None = None,
     ) -> str | None:
         """占位符函数"""
         return None
@@ -2318,6 +2322,7 @@ class GeminiAPIClient:
         use_cache: bool = False,
         proxy: str | None | object = _DOWNLOAD_PROXY_DEFAULT,
         request_config: ApiRequestConfig | None = None,
+        protect_paths: set[str] | None = None,
     ) -> tuple[str | None, str | None]:
         """下载并保存图像，可选择是否使用缓存（默认关闭以避免返回旧图）"""
         cleaned_url = (
@@ -2496,10 +2501,12 @@ class GeminiAPIClient:
                             continue
                         return None, None
 
+                    is_http_download = cleaned_url.lower().startswith("http://")
                     content_length = response.headers.get("Content-Length")
                     try:
                         content_length_exceeds_limit = (
-                            content_length is not None
+                            is_http_download
+                            and content_length is not None
                             and int(content_length) > _MAX_DOWNLOAD_IMAGE_BYTES
                         )
                     except (TypeError, ValueError):
@@ -2520,12 +2527,20 @@ class GeminiAPIClient:
                     else:
                         image_format = "png"
 
+                    max_bytes = _MAX_DOWNLOAD_IMAGE_BYTES if is_http_download else None
                     image_path = await save_image_stream(
                         response.content,
                         image_format,
-                        max_bytes=_MAX_DOWNLOAD_IMAGE_BYTES,
+                        max_bytes=max_bytes,
+                        protect_paths=protect_paths,
                     )
-                    if image_path:
+                    if image_path is not None:
+                        if loop.time() >= deadline:
+                            try:
+                                Path(image_path).unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                            return None, None
                         return image_path, image_path
             except aiohttp.ClientError as e:
                 logger.error("下载图像发生网络异常: %s", redact_text(str(e))[:240])

@@ -251,6 +251,7 @@ class LegacyClientAdapter:
         collected_items_by_source: dict[str, str] = {}
         config: Any = None
         fill_error: str | None = None
+        consecutive_replace_only_rounds = 0
         while len(collected) < target:
             first_round = config is None
             round_config = body_factory()
@@ -365,6 +366,10 @@ class LegacyClientAdapter:
                     return response, round_config
                 fill_error = "供应商未返回新的图片"
                 break
+            if not fresh and replaced_items:
+                consecutive_replace_only_rounds += 1
+            else:
+                consecutive_replace_only_rounds = 0
             if round_text:
                 texts.append(str(round_text))
             config = round_config
@@ -378,6 +383,8 @@ class LegacyClientAdapter:
             await emit_generation_count(
                 len(collected), self._progress_stats(round_config)
             )
+            if consecutive_replace_only_rounds >= 2:
+                break
         if fill_error:
             logger.info(
                 "legacy 候选 %s/%s 补足提前结束（%s/%s 张）: %s",

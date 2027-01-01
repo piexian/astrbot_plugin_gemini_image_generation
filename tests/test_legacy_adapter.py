@@ -712,6 +712,47 @@ async def test_fill_replaces_evicted_http_download_without_adding_an_image(
 
 
 @pytest.mark.asyncio
+async def test_fill_stops_after_two_replace_only_rounds_without_deadline(tmp_path):
+    source = "http://img/a.png"
+
+    class AlwaysReplacedClient:
+        def __init__(self):
+            self.paths = []
+            self.calls = 0
+
+        async def generate_image(self, config, **kwargs):
+            self.calls += 1
+            if self.paths:
+                self.paths[-1].unlink(missing_ok=True)
+            path = tmp_path / f"round-{self.calls}.png"
+            path.write_bytes(b"image")
+            self.paths.append(path)
+            self._http_download_source_urls = {str(path): source}
+            return [str(path)], [str(path)], None, None
+
+    client = AlwaysReplacedClient()
+    adapter = LegacyClientAdapter(client, provider="openai_images", model="gpt-image-2")
+    request = make_request(
+        image_count=2,
+        metadata={"fill_image_count": True, "require_images": True},
+    )
+    attempt = ProviderAttempt(number=1)
+    url, headers, factory = await adapter.build_request(request, attempt)
+
+    response = await adapter.send(
+        request, attempt, url=url, headers=headers, body_factory=factory
+    )
+    result = await adapter.parse_response(response, request=request, attempt=attempt)
+
+    assert client.calls <= 4
+    assert client.calls == 3
+    assert result.partial is False
+    assert len(result.artifacts) == 1
+    assert client.paths[-1].is_file()
+    assert result.artifacts == (str(client.paths[-1]),)
+
+
+@pytest.mark.asyncio
 async def test_fill_matches_http_sources_after_merging_repeated_urls_and_paths(
     tmp_path,
 ):

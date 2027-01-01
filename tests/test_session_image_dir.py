@@ -125,17 +125,22 @@ def _write_image(path: Path, content: bytes, mtime: float) -> None:
 
 
 def test_cleanup_counts_all_session_dirs(tmp_path) -> None:
+    protected = tmp_path / "s0" / sid.SESSION_IMAGE_SUBDIR / "protected.png"
     old = tmp_path / "s1" / sid.SESSION_IMAGE_SUBDIR / "old.png"
     new = tmp_path / "s2" / sid.SESSION_IMAGE_SUBDIR / "new.png"
     now = time.time()
+    _write_image(protected, b"p" * 600, now - 7200)
     _write_image(old, b"o" * 600, now - 3600)
     _write_image(new, b"n" * 600, now)
     token = sid._session_image_dir.set(tmp_path / "s2" / sid.SESSION_IMAGE_SUBDIR)
     try:
-        sid.cleanup_session_images_by_size(0.001)  # 上限约 1KB，总量 1200B 超限
+        sid.cleanup_session_images_by_size(
+            0.001, exclude_paths={protected}
+        )  # 上限约 1KB，总量 1800B 超限
     finally:
         sid._session_image_dir.reset(token)
-    assert not old.exists()  # 跨会话最旧文件被清理
+    assert protected.exists()
+    assert not old.exists()  # 跨会话最旧的未保护文件被清理
     assert new.exists()
 
 

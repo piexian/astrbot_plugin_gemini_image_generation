@@ -140,9 +140,10 @@ async def test_native_stream_skips_non_object_frames_before_completion(
 
     image_path = tmp_path / "generated.png"
 
-    async def save_image(data, image_format):
+    async def save_image(data, image_format, **kwargs):
         assert data == PNG_B64
         assert image_format == "png"
+        assert kwargs["protect_paths"] == set()
         return str(image_path)
 
     monkeypatch.setitem(
@@ -364,6 +365,7 @@ async def test_http_url_is_downloaded_with_or_without_proxy_and_legacy_deduplica
         "use_cache": False,
         "request_config": request_config,
         "proxy": proxy,
+        "protect_paths": set(),
     }
 
     adapter = LegacyClientAdapter(
@@ -380,6 +382,60 @@ async def test_http_url_is_downloaded_with_or_without_proxy_and_legacy_deduplica
     )
     assert result.artifacts == (str(local_path),)
     assert result.archive_candidate_ids == {}
+
+
+@pytest.mark.asyncio
+async def test_http_downloads_are_protected_from_cache_eviction(tmp_path, monkeypatch):
+    monkeypatch.setattr(_REAL_TL_UTILS, "get_plugin_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(_REAL_TL_UTILS, "current_session_image_dir", lambda: None)
+    monkeypatch.setattr(_REAL_TL_UTILS, "_image_cache_max_size_mb", 0.0001)
+
+    class DiskClient:
+        _http_download_source_urls = {}
+
+        def __init__(self):
+            self.download_calls = []
+
+        @staticmethod
+        def _request_has_proxy(request_config):
+            return False
+
+        @staticmethod
+        def _request_http_proxy(request_config):
+            return None
+
+        async def _download_image(self, image_url, session, **kwargs):
+            self.download_calls.append((image_url, kwargs))
+            content = image_url.rsplit("/", 1)[-1][0].upper().encode() * 200
+
+            async def chunks():
+                yield content
+
+            path = await _REAL_TL_UTILS.save_image_stream(
+                chunks(), protect_paths=kwargs["protect_paths"]
+            )
+            return path, path
+
+    client = DiskClient()
+    urls, paths, _, _ = await OpenAIImagesProvider().parse_response(
+        client=client,
+        response_data={
+            "data": [
+                {"url": "http://image.test/a.png"},
+                {"url": "http://image.test/b.png"},
+                {"url": "http://image.test/a.png"},
+            ]
+        },
+        session=object(),
+        http_status=200,
+        request_config=config(),
+    )
+
+    assert len(client.download_calls) == 2
+    assert all(Path(path).is_file() for path in paths)
+    assert [Path(path).read_bytes() for path in paths] == [b"A" * 200, b"B" * 200]
+    assert client.download_calls[1][1]["protect_paths"] == {paths[0]}
+    assert urls == paths
 
 
 @pytest.mark.asyncio
@@ -520,7 +576,7 @@ async def test_http_download_cleanup_on_parse_error_or_cancellation(
     client._http_download_source_urls = {str(previous): "http://img/previous.png"}
     failure = error_type("save interrupted")
 
-    async def fail_save(*args):
+    async def fail_save(*args, **kwargs):
         raise failure
 
     monkeypatch.setitem(
