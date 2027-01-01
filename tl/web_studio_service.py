@@ -1212,8 +1212,13 @@ class WebStudioService:
                     try:
                         await asyncio.shield(write)
                     except asyncio.CancelledError:
-                        # 等写盘线程退出后再删除暂存文件，避免取消后留下孤儿文件。
-                        await write
+                        # 取消后仍等写盘线程完成 os.replace 再进入外层清理，避免二次取消留下孤儿文件。
+                        while not write.done():
+                            try:
+                                await asyncio.shield(write)
+                            except asyncio.CancelledError:
+                                continue
+                        write.result()
                         raise
                 except Exception as exc:
                     written.remove(name)
@@ -1224,8 +1229,6 @@ class WebStudioService:
                     )
                     continue
                 written_pairs.append((source, name, candidate_id))
-                if source in source_images:
-                    source_images[source]["image"] = name
 
             has_space = await self._enforce_gallery_quota_locked(set(written))
             if not has_space:
@@ -1234,6 +1237,25 @@ class WebStudioService:
                 )
                 written.clear()
                 raise StudioServiceError("画廊空间不足以保存本次结果", status_code=507)
+
+            def canonical_url(url: str) -> str | None:
+                cleaned = GenerationTracker.clean_source_urls([url])
+                return cleaned[0] if cleaned else None
+
+            clean_candidates: dict[str, str | None] = {}
+            for raw in source_images:
+                key = canonical_url(raw)
+                if key is not None:
+                    clean_candidates[key] = candidate_ids.get(raw)
+
+            clean_successes: dict[str, tuple[str, str | None]] = {}
+            unmapped_successes: list[str] = []
+            for source, name, candidate_id in written_pairs:
+                key = canonical_url(source)
+                if key is None or key in clean_successes:
+                    unmapped_successes.append(name)
+                else:
+                    clean_successes[key] = (name, candidate_id)
 
             if job_id:
                 try:
@@ -1245,45 +1267,44 @@ class WebStudioService:
                             for item in entries
                             if isinstance(item, dict) and item.get("url")
                         }
+                        for name in unmapped_successes:
+                            if name not in images:
+                                images.append(name)
 
                         def merge_success(
-                            source: str, name: str, candidate_id: str | None
+                            key: str, name: str, candidate_id: str | None
                         ) -> None:
                             if name not in images:
                                 images.append(name)
-                            entry = source_map.get(source)
+                            entry = source_map.get(key)
                             if entry is None:
                                 entry = {
-                                    "url": source,
+                                    "url": key,
                                     "image": name,
                                     "candidate_id": candidate_id,
                                 }
                                 entries.append(entry)
-                                source_map[source] = entry
+                                source_map[key] = entry
                             else:
                                 entry["image"] = name
                                 if candidate_id is not None:
                                     entry["candidate_id"] = candidate_id
 
-                        pending_successes = {
-                            source: (name, candidate_id)
-                            for source, name, candidate_id in written_pairs
-                        }
-                        for source in source_images:
-                            success = pending_successes.pop(source, None)
+                        for key, candidate_id in clean_candidates.items():
+                            success = clean_successes.pop(key, None)
                             if success is not None:
-                                merge_success(source, *success)
-                            elif source not in source_map:
+                                merge_success(key, *success)
+                            elif key not in source_map:
                                 entries.append(
                                     {
-                                        "url": source,
+                                        "url": key,
                                         "image": None,
-                                        "candidate_id": candidate_ids.get(source),
+                                        "candidate_id": candidate_id,
                                     }
                                 )
-                                source_map[source] = entries[-1]
-                        for source, (name, candidate_id) in pending_successes.items():
-                            merge_success(source, name, candidate_id)
+                                source_map[key] = entries[-1]
+                        for key, (name, candidate_id) in clean_successes.items():
+                            merge_success(key, name, candidate_id)
                 except ReferenceImageUnavailableError:
                     # 记录已删除时沿用 update 的静默语义，保留已经落盘的结果供投递使用。
                     pass
