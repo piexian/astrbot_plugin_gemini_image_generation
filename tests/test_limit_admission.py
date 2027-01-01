@@ -14,7 +14,8 @@ import pytest_asyncio
 from astrbot.api import logger
 
 # 复用现有宿主 stub；测试执行真实工具和命令方法，不加载 AstrBot 服务。
-from tests.test_llm_routing_and_tasks import _context, _Event
+from tests.test_llm_routing_and_tasks import _context
+from tests.test_llm_routing_and_tasks import _Event as _BaseEvent
 from tests.test_web_studio_service import _config, _png, _SequenceClient
 from tl.api_types import ApiRequestConfig
 from tl.background_notify import (
@@ -66,6 +67,16 @@ from tl.v2_bridge import (
 )
 from tl.v2_tracking import TrackerProjection
 from tl.web_studio_service import StudioServiceError, WebStudioService
+
+
+class _EventText(str):
+    pass
+
+
+class _Event(_BaseEvent):
+    def plain_result(self, text: str) -> _EventText:
+        return _EventText(text)
+
 
 # 1x1 PNG：命令入口的参考图先经 ReferenceService 校验，必须是可解码的图片。
 _PNG_DATA_URI = (
@@ -421,6 +432,7 @@ def _command_class():
         "change_style",
         "quick_keyword",
         "_keyword_notice",
+        "_quick_preamble_result",
         "_max_configured_reference_images",
         "quick_avatar",
         "quick_poster",

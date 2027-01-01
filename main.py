@@ -423,6 +423,15 @@ class GeminiImageGenerationPlugin(Star):
             parts.append(f"{fragments_dropped} 条提示词片段超总量上限未拼接")
         return f"⚠️ 关键词注入：{'；'.join(parts)}" if parts else ""
 
+    def _quick_preamble_result(self, event: AstrMessageEvent, text: str) -> Any:
+        """构造并标记快捷生成的提交前消息。"""
+        res = event.plain_result(text)
+        try:
+            setattr(res, "_quick_preamble", True)
+        except (AttributeError, TypeError):
+            pass
+        return res
+
     def _any_candidate_text_response_enabled(self) -> bool:
         for candidate in getattr(self.cfg, "provider_candidates", []) or []:
             settings = getattr(candidate, "settings", None) or {}
@@ -726,10 +735,10 @@ class GeminiImageGenerationPlugin(Star):
         event: AstrMessageEvent,
         prompt: str,
         use_avatar: bool = False,
+        # is_modification 同时控制改图参考图门禁和保留原图尺寸，require_reference_images 只控制前者。
         is_modification: bool = False,
-        # 置 True 表示改图请求：参考图缺失时立即拦截；
-        # 配合 preserve_reference_image_size 时保留原图尺寸。
         no_reference_hint: str | None = None,
+        require_reference_images: bool = False,
         override_resolution: str | None = None,
         override_aspect_ratio: str | None = None,
         requested_provider: str | None = None,
@@ -744,18 +753,19 @@ class GeminiImageGenerationPlugin(Star):
         if redact_error is None:
             from tl.core.errors import redact_text as redact_error
         if not str(prompt or "").strip():
-            yield event.plain_result("❌ 图像描述不能为空")
+            yield self._quick_preamble_result(event, "❌ 图像描述不能为空")
             return
         if not self._ensure_api_client():
-            yield event.plain_result(
+            yield self._quick_preamble_result(
+                event,
                 "❌ API 客户端未初始化。\n"
                 "🧐 可能原因：未在插件供应商配置中填写有效模型或密钥。\n"
-                "✅ 建议：在 provider_settings.provider_overrides 中添加供应商条目并填写 api_keys 后重试。"
+                "✅ 建议：在 provider_settings.provider_overrides 中添加供应商条目并填写 api_keys 后重试。",
             )
             return
         service = self._ensure_v2_service()
         if service is None:
-            yield event.plain_result("❌ 生成服务尚未初始化")
+            yield self._quick_preamble_result(event, "❌ 生成服务尚未初始化")
             return
 
         try:
@@ -796,9 +806,10 @@ class GeminiImageGenerationPlugin(Star):
                         keyword_explicit_text, remaining
                     )
                     if expansion is None:
-                        yield event.plain_result(
+                        yield self._quick_preamble_result(
+                            event,
                             "没有命中任何关键词绑定；"
-                            "/快速 关键词（不带参数）查看已配置绑定。"
+                            "/快速 关键词（不带参数）查看已配置绑定。",
                         )
                         return
                 else:
@@ -815,15 +826,18 @@ class GeminiImageGenerationPlugin(Star):
                         )
                     notice = self._keyword_notice(expansion)
                     if notice:
-                        yield event.plain_result(notice)
+                        yield self._quick_preamble_result(event, notice)
             is_modification_request = is_modification
 
-            if is_modification_request and not all_ref_images:
-                yield event.plain_result(
+            if (
+                is_modification_request or require_reference_images
+            ) and not all_ref_images:
+                yield self._quick_preamble_result(
+                    event,
                     generation.no_reference_message(
-                        "改图",
+                        "手办化" if require_reference_images else "改图",
                         no_reference_hint or "请附上一张参考图片后再使用 /改图 指令。",
-                    )
+                    ),
                 )
                 return
 
@@ -835,7 +849,7 @@ class GeminiImageGenerationPlugin(Star):
             )
             if not allowed:
                 if limit_message:
-                    yield event.plain_result(limit_message)
+                    yield self._quick_preamble_result(event, limit_message)
                 return
 
             effective_resolution = override_resolution
@@ -880,12 +894,13 @@ class GeminiImageGenerationPlugin(Star):
                     all_ref_images, requester=v2_requester
                 )
             except CoreError as error:
-                yield event.plain_result(
+                yield self._quick_preamble_result(
+                    event,
                     v2_failure_text(
                         str(error.code),
                         error.message,
                         total_timeout=self.cfg.total_timeout,
-                    )
+                    ),
                 )
                 return
             try:
@@ -913,10 +928,12 @@ class GeminiImageGenerationPlugin(Star):
             except QuotaExceededError as error:
                 # 消息为空对应群名单不通过：静默不回复。
                 if not error.details.get("silent"):
-                    yield event.plain_result(error.message)
+                    yield self._quick_preamble_result(event, error.message)
                 return
             except (QueueFullError, ServiceClosedError) as error:
-                yield event.plain_result(format_error_message(error.message))
+                yield self._quick_preamble_result(
+                    event, format_error_message(error.message)
+                )
                 return
 
             try:

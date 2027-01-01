@@ -97,7 +97,7 @@ def figure_mode(plugin, event: AstrMessageEvent, prompt: str):
         requested_provider=provider,
         requested_model=model,
         parse_route=False,
-        is_modification=True,
+        require_reference_images=True,
         no_reference_hint=(
             "请附上一张参考图片，或引用一张图片后再使用 /快速 手办化；"
             "手办化属于改图模式，需要参考图。"
@@ -121,6 +121,7 @@ async def handle_quick_mode(
     parse_route: bool = True,
     is_modification: bool = False,
     no_reference_hint: str | None = None,
+    require_reference_images: bool = False,
 ):
     """在配置租约内检查群权限、选择候选并转交生成。"""
     if not plugin.rate_limiter.allows_group(event):
@@ -130,25 +131,56 @@ async def handle_quick_mode(
             prompt, plugin.cfg.provider_candidates
         )
 
-    yield event.plain_result(f"🎨 使用{mode_name}模式生成图像...")
+    special_reference_mode = require_reference_images or is_modification
+    if not special_reference_mode:
+        yield event.plain_result(f"🎨 使用{mode_name}模式生成图像...")
     full_prompt = render_prompt(prompt) if render_prompt else prompt
     use_avatar = await plugin.avatar_handler.should_use_avatar_for_prompt(event, prompt)
+
+    generation_kwargs = {
+        "keyword_match_text": prompt,
+        "override_resolution": resolution,
+        "override_aspect_ratio": aspect_ratio,
+        "requested_provider": requested_provider,
+        "requested_model": requested_model,
+        "template_id": template_id,
+        "is_modification": is_modification,
+        "no_reference_hint": no_reference_hint,
+    }
+    if require_reference_images:
+        generation_kwargs["require_reference_images"] = True
 
     async with aclosing(
         plugin._quick_generate_image(
             event,
             full_prompt,
             use_avatar,
-            keyword_match_text=prompt,
-            override_resolution=resolution,
-            override_aspect_ratio=aspect_ratio,
-            requested_provider=requested_provider,
-            requested_model=requested_model,
-            template_id=template_id,
-            is_modification=is_modification,
-            no_reference_hint=no_reference_hint,
+            **generation_kwargs,
         )
     ) as results:
+        if not special_reference_mode:
+            async for result in results:
+                yield result
+            return
+
+        sentinel = object()
+        buffered = []
+        while True:
+            item = await anext(results, sentinel)
+            if item is sentinel:
+                for early in buffered:
+                    yield early
+                return
+            if getattr(item, "_quick_preamble", False):
+                buffered.append(item)
+                continue
+            first_item = item
+            break
+
+        yield event.plain_result(f"🎨 使用{mode_name}模式生成图像...")
+        for early in buffered:
+            yield early
+        yield first_item
         async for result in results:
             yield result
 

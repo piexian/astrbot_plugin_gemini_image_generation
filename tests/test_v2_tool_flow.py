@@ -1214,6 +1214,26 @@ async def test_figure_templates_reject_without_reference_before_quota(
 
 
 @pytest.mark.asyncio
+async def test_required_figure_template_override_still_rejects_without_reference(
+    make_env, tmp_path
+):
+    from tl.prompt_templates import PromptTemplateStore
+
+    quota = RecordingQuota()
+    env = await make_env(service_options={"quota": quota})
+    store = PromptTemplateStore(tmp_path / "templates")
+    env.plugin.prompt_templates = store
+    await store.update("figure-pvc", {"reference": "optional"})
+
+    result = await call(env, prompt="一只猫", template="figure-pvc")
+
+    assert store.get("figure-pvc").reference == "required"
+    assert "需要参考图" in result
+    assert quota.calls == []
+    assert await stored_jobs(env) == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("template_id", ["figure-pvc", "figure-gk"])
 async def test_figure_templates_accept_current_reference(
     make_env, tmp_path, template_id

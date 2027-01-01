@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -14,10 +13,11 @@ import pytest
 from tests.test_limit_admission import _command_class, _Event, _Limiter
 from tests.test_v2_command_paths import _FakeV2Service, _wire_sender
 from tests.test_web_studio_service import _config
+from tl.core.errors import QuotaExceededError
 from tl.core.results import GenerationResult
 from tl.help_renderer import render_text
 from tl.image_generator import ImageGenerator
-from tl.keyword_trigger import KeywordTriggerService
+from tl.keyword_trigger import Expansion, KeywordTriggerService
 from tl.prompt_templates import (
     PromptTemplateStore,
     TemplateValidationError,
@@ -216,6 +216,45 @@ async def test_store_roundtrip_override_and_limits(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_required_builtin_reference_cannot_be_disabled_by_override(tmp_path):
+    path = tmp_path / "prompt_templates.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "templates": [],
+                "builtin_overrides": {
+                    "figure-pvc": {"reference": "optional"},
+                    "poster": {"reference": "optional"},
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    store = PromptTemplateStore(tmp_path)
+    assert store.get("figure-pvc").reference == "required"
+    listed = {item.id: item for item in store.list_templates()}
+    assert listed["figure-pvc"].reference == "required"
+    assert store.get("poster").reference == "optional"
+
+    local = await store.create(
+        {"name": "本地模板", "content": "正文", "reference": "optional"}
+    )
+    assert store.get(local.id).reference == "optional"
+
+    updated = await store.update("figure-pvc", {"reference": "optional"})
+    assert updated.reference == "required"
+    assert store.builtin_override("figure-pvc")["reference"] == "optional"
+    reloaded = PromptTemplateStore(tmp_path)
+    assert reloaded.get("figure-pvc").reference == "required"
+    assert {item.id: item for item in reloaded.list_templates()}[
+        "figure-pvc"
+    ].reference == "required"
+
+
+@pytest.mark.asyncio
 async def test_corrupt_file_is_kept_and_newer_schema_is_not_overwritten(tmp_path):
     path = tmp_path / "prompt_templates.json"
     path.write_text("{", encoding="utf-8")
@@ -399,8 +438,9 @@ async def test_quick_figure_without_reference_is_rejected_before_submission(
 
     outputs = await _collect(plugin.quick_figure(event, prompt))
 
-    assert any("参考图" in item and "手办化" in item for item in outputs)
-    assert not any("生成中" in item for item in outputs)
+    assert len(outputs) == 1
+    assert sum("参考图" in item and "手办化" in item for item in outputs) == 1
+    assert not any("使用手办化模式生成图像" in item for item in outputs)
     assert plugin._test_v2_service.request is None
     plugin._check_command_generation_limit.assert_not_awaited()
 
@@ -439,7 +479,139 @@ async def test_quick_figure_with_reference_submits_additional_text(tmp_path):
     assert request.reference_images
     assert request.metadata["template_id"] == "figure-gk"
     assert "一只猫" in request.prompt
+    assert outputs[0] == "🎨 使用手办化模式生成图像..."
     assert any("生成中" in item for item in outputs)
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_buffers_keyword_notice_before_reference_rejection(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    plugin.keyword_trigger = KeywordTriggerService(lambda _: None)
+    plugin.keyword_trigger.refresh(
+        {
+            "mode": "auto",
+            "bindings": [
+                {
+                    "words": ["缺图"],
+                    "ref_ids": ["ref-aaaaaaaaaaaa"],
+                    "prompt_append": "",
+                }
+            ],
+        }
+    )
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "缺图"))
+
+    assert not any("使用手办化模式生成图像" in item for item in outputs)
+    assert any("⚠️ 关键词注入" in item for item in outputs)
+    assert any("参考图" in item and "手办化" in item for item in outputs)
+    assert plugin._test_v2_service.request is None
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_keeps_keyword_notice_before_generation(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    plugin.keyword_trigger = KeywordTriggerService(lambda _: None)
+    expansion = Expansion(
+        refs=[{"missing": False, "path": "kw.png"}],
+        dropped=[{"binding": "绑定", "id": "ref-bbbbbbbbbbbb"}],
+    )
+    plugin.keyword_trigger.expand_auto = lambda *_args: expansion
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "一只猫"))
+
+    request = plugin._test_v2_service.request
+    assert request is not None
+    assert outputs[0] == "🎨 使用手办化模式生成图像..."
+    assert "⚠️ 关键词注入" in outputs[1]
+    assert any("生成中" in item for item in outputs[2:])
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_limit_rejection_does_not_emit_progress_prompt(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin._check_command_generation_limit = AsyncMock(
+        return_value=(False, "额度已用完提示")
+    )
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "一只猫"))
+
+    assert outputs == ["额度已用完提示"]
+    assert not any("使用手办化模式生成图像" in item for item in outputs)
+    assert plugin._test_v2_service.request is None
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_silent_quota_rejection_is_empty(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin._test_v2_service.submit = AsyncMock(
+        side_effect=QuotaExceededError("", details={"silent": True})
+    )
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "一只猫"))
+
+    assert outputs == []
+    assert not any("使用手办化模式生成图像" in item for item in outputs)
+    plugin._test_v2_service.submit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_keeps_preset_size_when_preserving_reference_size(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin.cfg.preserve_reference_image_size = True
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+
+    await _collect(plugin.quick_figure(event, "一只猫"))
+
+    request = plugin._test_v2_service.request
+    assert request is not None
+    assert request.resolution == "2K"
+    assert request.aspect_ratio == "3:2"
+    assert request.metadata["suppress_resolution"] is False
+
+
+@pytest.mark.asyncio
+async def test_quick_modification_still_preserves_reference_size_config(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin.cfg.preserve_reference_image_size = True
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+
+    await _collect(
+        plugin._quick_generate_image(
+            event,
+            "一只猫",
+            is_modification=True,
+            override_resolution="2K",
+            override_aspect_ratio="3:2",
+        )
+    )
+
+    request = plugin._test_v2_service.request
+    assert request is not None
+    assert request.resolution is None
+    assert request.aspect_ratio is None
+    assert request.metadata["suppress_resolution"] is True
 
 
 @pytest.mark.asyncio
@@ -546,7 +718,7 @@ async def test_quick_dimensions_follow_override_then_config_then_builtin(tmp_pat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("split", [False, True])
-async def test_sticker_matches_user_text_with_text_only_provider(tmp_path, split):
+async def test_sticker_requires_reference_for_text_only_provider(tmp_path, split):
     plugin = _command_plugin(tmp_path)
     plugin.cfg.enable_sticker_split = split
     candidate = plugin.cfg.provider_candidates[0]
@@ -561,17 +733,17 @@ async def test_sticker_matches_user_text_with_text_only_provider(tmp_path, split
         api_client=plugin.api_client,
         keyword_trigger=plugin.keyword_trigger,
     )
-    await plugin.prompt_templates.update(
-        "sticker", {"reference": "optional", "content": "线稿{{input}}"}
-    )
+    await plugin.prompt_templates.update("sticker", {"content": "线稿{{input}}"})
     _wire_sender(plugin)
     event = _Event()
     event.message_str = ""
     for prompt in ("一只猫", ""):
-        async with aclosing(plugin.quick_sticker(event, prompt)) as results:
-            await anext(results)
-            assert "生成中" in await anext(results)
-            assert plugin._test_v2_service.request.prompt == f"线稿{prompt}"
+        outputs = await _collect(plugin.quick_sticker(event, prompt))
+        assert len(outputs) == 2
+        assert outputs[0] == "🎨 使用表情包模式生成图像..."
+        assert "参考图" in outputs[1]
+        assert "生成中" not in outputs[1]
+        assert plugin._test_v2_service.request is None
 
 
 @pytest.mark.asyncio
@@ -588,7 +760,9 @@ async def test_sticker_admission_accounts_for_keyword_reference_images(tmp_path,
         )
     ]
     plugin.api_client = object()
-    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    plugin.image_handler.fetch_images_from_event = AsyncMock(
+        return_value=(["ref.png"], [])
+    )
     keyword_image = tmp_path / "keyword.png"
     keyword_image.write_bytes(b"fixture")
     plugin.keyword_trigger = KeywordTriggerService(
@@ -611,9 +785,7 @@ async def test_sticker_admission_accounts_for_keyword_reference_images(tmp_path,
         api_client=plugin.api_client,
         keyword_trigger=plugin.keyword_trigger,
     )
-    await plugin.prompt_templates.update(
-        "sticker", {"reference": "optional", "content": "线稿{{input}}"}
-    )
+    await plugin.prompt_templates.update("sticker", {"content": "线稿{{input}}"})
     _wire_sender(plugin)
     event = _Event()
     event.message_str = ""
@@ -639,8 +811,9 @@ async def test_sticker_reference_rule_and_corrupt_store(tmp_path):
     await plugin.prompt_templates.update("sticker", {"reference": "optional"})
     plugin.api_client = object()
     _wire_sender(plugin)
-    await _collect(plugin.quick_sticker(event, "一只猫"))
-    assert plugin._test_v2_service.request.prompt
+    outputs = await _collect(plugin.quick_sticker(event, "一只猫"))
+    assert "参考图" in outputs[1]
+    assert plugin._test_v2_service.request is None
 
     broken = tmp_path / "broken"
     (broken / "prompt_templates.json").parent.mkdir()
@@ -688,7 +861,7 @@ async def test_sticker_full_image_reuses_filtered_references(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_sticker_full_image_reuses_empty_reference_snapshot(tmp_path):
+async def test_sticker_rejects_empty_reference_snapshot(tmp_path):
     plugin = _command_plugin(tmp_path)
     plugin.avatar_handler.should_use_avatar = AsyncMock(return_value=True)
     plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
@@ -699,17 +872,17 @@ async def test_sticker_full_image_reuses_empty_reference_snapshot(tmp_path):
         return list(values)
 
     plugin.image_handler.filter_valid_reference_images = filter_references
-    await plugin.prompt_templates.update("sticker", {"reference": "optional"})
     plugin.api_client = object()
     _wire_sender(plugin)
     event = _Event()
     event.message_str = ""
 
-    await _collect(plugin.quick_sticker(event, "一只猫"))
+    outputs = await _collect(plugin.quick_sticker(event, "一只猫"))
 
     assert plugin.image_handler.fetch_images_from_event.await_count == 1
     assert filtered == [("消息图片", []), ("头像", [])]
-    assert not plugin._test_v2_service.request.reference_images
+    assert "参考图" in outputs[1]
+    assert plugin._test_v2_service.request is None
 
 
 async def _collect(generator):
