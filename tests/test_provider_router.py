@@ -242,6 +242,51 @@ async def test_single_synthetic_candidate_preserves_explicit_route():
 
 
 @pytest.mark.asyncio
+async def test_router_marks_only_candidates_with_a_successor_for_failover():
+    class ContextProbe(ScriptedProvider):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.contexts = []
+
+        async def build_request(self, request, attempt):
+            self.contexts.append(dict(attempt.context))
+            return await super().build_request(request, attempt)
+
+    first = ContextProbe("first", fail_times=1, error=ValueError("failed"))
+    second = ContextProbe("second")
+    router = ProviderRouter(
+        [ProviderCandidate(first, "c1"), ProviderCandidate(second, "c2")],
+        max_attempts=1,
+        backoff=0.0,
+    )
+
+    result = await router.execute(make_request())
+
+    assert result.provider == "second"
+    assert first.contexts[0]["has_next_candidate"] is True
+    assert second.contexts[0]["has_next_candidate"] is False
+
+
+@pytest.mark.asyncio
+async def test_router_disables_candidate_failover_for_a_single_candidate():
+    class ContextProbe(ScriptedProvider):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.contexts = []
+
+        async def build_request(self, request, attempt):
+            self.contexts.append(dict(attempt.context))
+            return await super().build_request(request, attempt)
+
+    provider = ContextProbe("only")
+    router = ProviderRouter([ProviderCandidate(provider, "c1")])
+
+    await router.execute(make_request())
+
+    assert provider.contexts[0]["has_next_candidate"] is False
+
+
+@pytest.mark.asyncio
 async def test_normalize_not_chained_across_candidates():
     class MutatingProvider(ScriptedProvider):
         async def normalize(self, request):

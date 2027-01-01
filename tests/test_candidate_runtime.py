@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -189,7 +190,9 @@ async def test_candidate_polling_shares_total_timeout_across_candidates(
 
 
 @pytest.mark.asyncio
-async def test_generate_image_enables_candidate_failover_for_polling() -> None:
+async def test_generate_image_disables_candidate_failover_for_last_polling_candidate() -> (
+    None
+):
     client = GeminiAPIClient(["fallback"])
     candidate = _Candidate(
         id="google#1",
@@ -211,7 +214,7 @@ async def test_generate_image_enables_candidate_failover_for_polling() -> None:
     )
 
     assert result[0] == ["image"]
-    assert captured["allow_candidate_failover"] is True
+    assert captured["allow_candidate_failover"] is False
 
 
 @pytest.mark.asyncio
@@ -368,9 +371,80 @@ async def test_http_504_polling_timeout_retries_then_falls_back_to_next_candidat
     )
 
     assert result[0] == ["fallback-image"]
-    assert attempted == [(first.id, True), (second.id, True)]
+    assert attempted == [(first.id, True), (second.id, False)]
     assert perform_calls == 2
     assert [error.error_type for error in http_errors] == ["api_error", "api_error"]
+
+
+@pytest.mark.asyncio
+async def test_last_polling_candidate_keeps_normal_retry_with_short_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = GeminiAPIClient(["fallback"])
+    first = _Candidate(
+        id="google#1",
+        api_type="google",
+        model="gemini-image",
+        settings={"api_keys": ["candidate-key"]},
+    )
+    second = _Candidate(
+        id="google#2",
+        api_type="google",
+        model="gemini-image",
+        settings={"api_keys": ["candidate-key"]},
+    )
+    client.set_provider_candidates([first, second])
+    original_config = ApiRequestConfig(model="", prompt="test", api_type="")
+    attempted: list[tuple[str, bool]] = []
+    perform = AsyncMock(
+        side_effect=[
+            APIError("上游网关 504", 504, "api_error"),
+            (["fallback-image"], [], None, None),
+        ]
+    )
+
+    class _FakeLoop:
+        def time(self) -> float:
+            return 0.0
+
+    monkeypatch.setattr("tl.tl_api.asyncio.get_running_loop", lambda: _FakeLoop())
+    monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=object()))
+    monkeypatch.setattr(client, "_perform_request", perform)
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", AsyncMock())
+
+    async def fake_generate_image_single(**kwargs):
+        candidate_id = kwargs["config"].candidate_id
+        attempted.append((candidate_id, kwargs["allow_candidate_failover"]))
+        if candidate_id == first.id:
+            raise APIError("候选 A 失败", 400, "invalid_request", retryable=False)
+        return await client._make_request(
+            "https://provider.test/v1",
+            {},
+            {},
+            "google",
+            "gemini-image",
+            max_retries=2,
+            total_timeout=10,
+            per_retry_timeout=10,
+            max_total_time=kwargs["max_total_time"],
+            config=kwargs["config"],
+            allow_candidate_failover=kwargs["allow_candidate_failover"],
+        )
+
+    client._generate_image_single = fake_generate_image_single  # type: ignore[method-assign]
+
+    result = await client._generate_image_with_candidates(
+        original_config,
+        max_retries=2,
+        total_timeout=10,
+        per_retry_timeout=10,
+        max_total_time=5,
+    )
+
+    assert result[0] == ["fallback-image"]
+    assert attempted == [(first.id, True), (second.id, False)]
+    # 第二个候选剩余 5 秒，小于 10 秒重试窗口；关闭候选切换预检后仍完成第二次请求。
+    assert perform.await_count == 2
 
 
 @pytest.mark.asyncio

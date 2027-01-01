@@ -231,7 +231,7 @@ class ProviderRouter:
         attempts_total = 0
         last_error: BaseException | None = None
         single_candidate = len(selected) == 1
-        for candidate in selected:
+        for candidate_index, candidate in enumerate(selected):
             if outcomes:
                 logger.info(
                     "[v2] 路由回退: prev=%s -> next=%s attempts=%s remaining_s=%s",
@@ -241,7 +241,11 @@ class ProviderRouter:
                     _remaining_seconds(deadline),
                 )
             outcome, result, error = await self._run_candidate(
-                candidate, request, deadline, single_candidate=single_candidate
+                candidate,
+                request,
+                deadline,
+                single_candidate=single_candidate,
+                has_next_candidate=candidate_index + 1 < len(selected),
             )
             outcomes.append(outcome)
             attempts_total += outcome.attempts
@@ -290,6 +294,7 @@ class ProviderRouter:
         deadline: datetime | None,
         *,
         single_candidate: bool = False,
+        has_next_candidate: bool = False,
     ) -> tuple[CandidateOutcome, GenerationResult | None, BaseException | None]:
         provider = candidate.provider
         normalized = request
@@ -329,6 +334,7 @@ class ProviderRouter:
                 context={
                     "candidate_provider": getattr(provider, "route_provider", None),
                     "candidate_model": getattr(provider, "route_model", None),
+                    "has_next_candidate": has_next_candidate,
                     "candidate_preferred": (
                         single_candidate
                         or (

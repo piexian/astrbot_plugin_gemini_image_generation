@@ -395,6 +395,51 @@ async def test_make_request_stops_after_retry_transport_timeout_without_extra_re
     assert sleeps == [4.0]
 
 
+@pytest.mark.asyncio
+async def test_http_failure_memory_clears_after_ambiguous_transport_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client = GeminiAPIClient(["key-1"])
+    monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=object()))
+
+    class _FakeLoop:
+        def __init__(self) -> None:
+            self.times = iter([0.0, 0.0, 0.0, 0.0, 0.0, 6.0])
+
+        def time(self) -> float:
+            return next(self.times, 6.0)
+
+    monkeypatch.setattr("tl.tl_api.asyncio.get_running_loop", lambda: _FakeLoop())
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", AsyncMock())
+    perform = AsyncMock(
+        side_effect=[
+            APIError("首次网关 504", 504, "api_error"),
+            asyncio.TimeoutError("sock read timeout"),
+            (["https://img.example/retried.png"], [], None, None),
+        ]
+    )
+    monkeypatch.setattr(client, "_perform_request", perform)
+
+    result = await client._make_request(
+        "https://api.example/v1/generate",
+        {},
+        {},
+        "google",
+        "gemini-image",
+        max_retries=3,
+        total_timeout=10,
+        max_total_time=10,
+        config=ApiRequestConfig(
+            model="gemini-image", prompt="cat", api_type="google", api_key="key-1"
+        ),
+        allow_candidate_failover=True,
+    )
+
+    assert result[0] == ["https://img.example/retried.png"]
+    # 第三轮剩余预算已低于重试窗口，但最近一次在途超时清除了旧的 504 记忆。
+    assert perform.await_count == 3
+
+
 def test_http_failure_predicate_requires_a_failure_status_code():
     assert not _can_failover_after_http_failure(APIError("no task", 200, "no_image"))
     assert _can_failover_after_http_failure(APIError("bad gateway", 502, "api_error"))

@@ -1023,7 +1023,7 @@ class GeminiAPIClient:
                 raise APIError("图像生成时间过长，已超时。", None, "timeout")
             return max(int(remaining), 1)
 
-        for candidate in candidates:
+        for index, candidate in enumerate(candidates):
             candidate_id = str(
                 getattr(candidate, "id", None)
                 or normalize_api_type(getattr(candidate, "api_type", ""))
@@ -1061,7 +1061,9 @@ class GeminiAPIClient:
                     total_timeout=total_timeout,
                     per_retry_timeout=per_retry_timeout,
                     max_total_time=candidate_max_total_time,
-                    allow_candidate_failover=allow_candidate_failover,
+                    allow_candidate_failover=(
+                        allow_candidate_failover and index + 1 < len(candidates)
+                    ),
                 )
                 self._copy_request_stats(candidate_config, config)
                 return result
@@ -1540,6 +1542,9 @@ class GeminiAPIClient:
 
                 if _can_failover_after_http_failure(err):
                     last_http_failure = err
+                elif not isinstance(e, aiohttp.ClientConnectorError):
+                    # 仅连接建立阶段失败未送达上游，保留明确 HTTP 失败记忆；其余异常都清空记忆。
+                    last_http_failure = None
 
                 # 首先检查是否为不可重试错误
                 if not is_retryable(err):

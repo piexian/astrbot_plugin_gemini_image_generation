@@ -77,7 +77,31 @@ async def test_contract_via_dispatch_merges_urls_and_paths():
     assert result.attempt_count == 1
     assert result.partial is False
     assert client.calls[0]["max_retries"] == 3
-    assert client.calls[0]["allow_candidate_failover"] is True
+    assert client.calls[0]["allow_candidate_failover"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_next_candidate", [False, True])
+async def test_legacy_adapter_uses_next_candidate_context_for_failover(
+    has_next_candidate: bool,
+):
+    client = FakeClient((["u"], [], None, None))
+    adapter = LegacyClientAdapter(client, provider="gemini", model="gemini-x")
+    attempt = ProviderAttempt(
+        number=1, context={"has_next_candidate": has_next_candidate}
+    )
+    request = make_request()
+    url, headers, body_factory = await adapter.build_request(request, attempt)
+
+    await adapter.send(
+        request,
+        attempt,
+        url=url,
+        headers=headers,
+        body_factory=body_factory,
+    )
+
+    assert client.calls[-1]["allow_candidate_failover"] is has_next_candidate
 
 
 @pytest.mark.asyncio
@@ -720,4 +744,4 @@ async def test_http_retry_budget_failure_falls_back_through_v2_legacy_adapter(
     assert [error.error_type for error in http_errors] == ["api_error", "api_error"]
     assert perform_calls == 2
     assert len(fallback_client.calls) == 1
-    assert fallback_client.calls[0]["allow_candidate_failover"] is True
+    assert fallback_client.calls[0]["allow_candidate_failover"] is False
