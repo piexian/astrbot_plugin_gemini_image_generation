@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import codecs
 import json
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -381,6 +382,23 @@ class OpenAIImagesProvider:
         image_paths: list[str] = []
         text_content = None
         thought_signature = None
+        saved_download_paths: list[str] = []
+        seen_download_urls: set[str] = set()
+        delivery_keys: list[str] = []
+        if request_config is not None:
+            setattr(request_config, "last_delivery_source_keys", [])
+
+        def cleanup_saved_downloads() -> None:
+            for path in saved_download_paths:
+                try:
+                    Path(path).unlink(missing_ok=True)
+                except OSError as cleanup_exc:
+                    logger.debug(
+                        "清理本次图片下载文件失败: path=%s error=%s",
+                        path,
+                        cleanup_exc,
+                    )
+            saved_download_paths.clear()
 
         # ---------- 解析 usage ----------
         usage = response_data.get("usage")
@@ -447,6 +465,7 @@ class OpenAIImagesProvider:
                         is_http_url = urlsplit(image_url).scheme.lower() == "http"
                     except ValueError as exc:
                         if image_url.lstrip().lower().startswith("http://"):
+                            cleanup_saved_downloads()
                             raise APIError(
                                 "图片链接无效，任务结果未知，已停止自动重试。",
                                 http_status,
@@ -455,6 +474,9 @@ class OpenAIImagesProvider:
                             ) from exc
                         is_http_url = False
                     if is_http_url:
+                        if image_url in seen_download_urls:
+                            continue
+                        seen_download_urls.add(image_url)
                         # http 图片链接先在本机落盘，避免把直连地址交给下游平台。
                         _, image_path = await client._download_image(
                             image_url,
@@ -464,9 +486,12 @@ class OpenAIImagesProvider:
                             proxy=client._request_http_proxy(request_config),
                         )
                         if image_path:
+                            saved_download_paths.append(image_path)
                             image_urls.append(image_path)
                             image_paths.append(image_path)
+                            delivery_keys.append(image_url)
                         else:
+                            cleanup_saved_downloads()
                             raise APIError(
                                 "图片已生成但下载失败，已停止自动重试。",
                                 http_status,
@@ -484,9 +509,11 @@ class OpenAIImagesProvider:
                         if image_path:
                             image_urls.append(image_path)
                             image_paths.append(image_path)
+                            delivery_keys.append(image_path)
                         continue
                     else:
                         image_urls.append(image_url)
+                        delivery_keys.append(image_url)
                         logger.debug(f"[openai_images] 图片 URL: {image_url[:80]}...")
 
             # 处理 base64 图片
@@ -497,10 +524,12 @@ class OpenAIImagesProvider:
                     if image_path:
                         image_urls.append(image_path)
                         image_paths.append(image_path)
+                        delivery_keys.append(image_path)
                         logger.debug(
                             f"[openai_images] base64 图片 ({save_ext}): {len(b64_data)} 字节"
                         )
                     else:
+                        cleanup_saved_downloads()
                         raise APIError(
                             "图片已生成但保存失败，已停止自动重试。",
                             http_status,
@@ -515,6 +544,8 @@ class OpenAIImagesProvider:
                 logger.debug(f"[openai_images] 修订提示词: {revised[:100]}...")
 
         if image_urls or image_paths:
+            if request_config is not None:
+                setattr(request_config, "last_delivery_source_keys", delivery_keys)
             logger.debug(f"[openai_images] 共 {len(image_urls)} 张图片")
             return image_urls, image_paths, text_content, thought_signature
 

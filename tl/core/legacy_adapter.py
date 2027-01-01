@@ -245,6 +245,7 @@ class LegacyClientAdapter:
         urls: list[str] = []
         paths: list[str] = []
         texts: list[str] = []
+        collected_sources: set[str] = set()
         collected: dict[str, str | None] = {}
         config: Any = None
         fill_error: str | None = None
@@ -286,14 +287,32 @@ class LegacyClientAdapter:
                     fill_error = self._fill_error_text(error)
                     break
             round_urls, round_paths, round_text, _signature = response
-            returned = dict.fromkeys(
-                str(item)
-                for item in (*(round_urls or ()), *(round_paths or ()))
-                if item
+            round_items = list(
+                dict.fromkeys(
+                    str(item)
+                    for item in (*(round_urls or ()), *(round_paths or ()))
+                    if item
+                )
             )
-            fresh = [item for item in returned if item not in collected][
-                : target - len(collected)
-            ]
+            source_keys = getattr(round_config, "last_delivery_source_keys", None)
+            if (
+                isinstance(source_keys, list)
+                and len(source_keys) == len(round_items)
+                and all(isinstance(key, str) and key for key in source_keys)
+            ):
+                returned = list(zip(round_items, source_keys))
+            else:
+                returned = [(item, item) for item in round_items]
+
+            fresh: list[tuple[str, str]] = []
+            round_sources: set[str] = set()
+            for item, source_key in returned:
+                if source_key in collected_sources or source_key in round_sources:
+                    continue
+                round_sources.add(source_key)
+                fresh.append((item, source_key))
+                if len(fresh) >= target - len(collected):
+                    break
             if not fresh:
                 if first_round:
                     # 首轮就没有图：交回原始响应，由 parse_response 按单次调用判定。
@@ -302,9 +321,10 @@ class LegacyClientAdapter:
                 break
             url_items = {str(item) for item in round_urls or ()}
             round_id = round_config.successful_candidate_id or self._candidate_id
-            for item in fresh:
+            for item, source_key in fresh:
                 (urls if item in url_items else paths).append(item)
                 collected[item] = round_id
+                collected_sources.add(source_key)
             if round_text:
                 texts.append(str(round_text))
             config = round_config

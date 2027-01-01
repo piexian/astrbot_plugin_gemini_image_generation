@@ -49,6 +49,7 @@ _DOWNLOAD_PROXY_DEFAULT = object()
 _DURATION_SECONDS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s\s*$", re.IGNORECASE)
 _DURATION_MILLIS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*ms\s*$", re.IGNORECASE)
 _DURATION_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
+_MAX_DOWNLOAD_IMAGE_BYTES = 50 * 1024 * 1024
 
 
 def _can_failover_after_http_failure(error: APIError | None) -> bool:
@@ -247,7 +248,6 @@ try:
         resolve_image_source_to_path,
         save_base64_image,
         save_image_data,
-        save_image_stream,
     )
 except ImportError:
     from pathlib import Path
@@ -262,13 +262,6 @@ except ImportError:
         image_data: bytes, image_format: str = "png"
     ) -> str | None:
         """占位符函数"""
-        return None
-
-    async def save_image_stream(
-        stream_reader: Any,
-        image_format: str = "png",
-        target_path: Path | None = None,
-    ) -> str | None:
         return None
 
     async def resolve_image_source_to_path(
@@ -2338,6 +2331,13 @@ class GeminiAPIClient:
         )
         loop = asyncio.get_running_loop()
         deadline = loop.time() + total_timeout
+        request_deadline = getattr(request_config, "request_deadline", None)
+        if (
+            isinstance(request_deadline, (int, float))
+            and not isinstance(request_deadline, bool)
+            and request_deadline > 0
+        ):
+            deadline = min(deadline, float(request_deadline))
 
         for attempt in range(1, max_retries + 1):
             remaining = deadline - loop.time()
@@ -2454,6 +2454,35 @@ class GeminiAPIClient:
                             continue
                         return None, None
 
+                    content_length = response.headers.get("Content-Length")
+                    try:
+                        content_length_exceeds_limit = (
+                            content_length is not None
+                            and int(content_length) > _MAX_DOWNLOAD_IMAGE_BYTES
+                        )
+                    except (TypeError, ValueError):
+                        content_length_exceeds_limit = False
+                    if content_length_exceeds_limit:
+                        logger.debug(
+                            "下载图像超过大小上限: url=%s content_length=%s limit=%s",
+                            redact_url(cleaned_url),
+                            content_length,
+                            _MAX_DOWNLOAD_IMAGE_BYTES,
+                        )
+                        return None, None
+
+                    body = bytearray()
+                    async for chunk in response.content.iter_chunked(64 * 1024):
+                        body.extend(chunk)
+                        if len(body) > _MAX_DOWNLOAD_IMAGE_BYTES:
+                            logger.debug(
+                                "下载图像超过大小上限: url=%s bytes=%s limit=%s",
+                                redact_url(cleaned_url),
+                                len(body),
+                                _MAX_DOWNLOAD_IMAGE_BYTES,
+                            )
+                            return None, None
+
                     content_type = response.headers.get("Content-Type", "")
 
                     if "/" in content_type:
@@ -2461,15 +2490,7 @@ class GeminiAPIClient:
                     else:
                         image_format = "png"
 
-                    target_path = None
-                    if cache_key:
-                        target_path = (
-                            REFERENCE_IMAGE_CACHE_DIR / f"{cache_key}.{image_format}"
-                        )
-
-                    image_path = await save_image_stream(
-                        response.content, image_format, target_path=target_path
-                    )
+                    image_path = await save_image_data(bytes(body), image_format)
                     if image_path:
                         # 直接使用文件路径，不使用 file:// URI（根据 AstrBot 文档要求）
                         image_url_local = image_path

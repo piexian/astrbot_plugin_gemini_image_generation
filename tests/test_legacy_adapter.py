@@ -468,14 +468,17 @@ async def test_fallback_candidate_gets_its_own_route_values():
 class SequenceClient:
     """按轮次返回不同结果，记录每轮请求张数。"""
 
-    def __init__(self, responses):
+    def __init__(self, responses, source_keys=None):
         self.responses = list(responses)
+        self.source_keys = list(source_keys or [])
         self.counts = []
         self.failover_flags = []
 
     async def generate_image(self, config, **kwargs):
         self.counts.append(config.image_count)
         self.failover_flags.append(kwargs.get("allow_candidate_failover"))
+        if self.source_keys:
+            config.last_delivery_source_keys = self.source_keys.pop(0)
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
@@ -583,6 +586,34 @@ async def test_fill_image_count_deduplicates_and_truncates():
     assert result.artifacts == ("a", "b")
     assert result.partial is False
     assert client.counts == [2]
+
+
+@pytest.mark.asyncio
+async def test_fill_image_count_deduplicates_http_source_across_rounds():
+    client = SequenceClient(
+        [
+            (["p1"], [], None, None),
+            (["p2", "p3"], [], None, None),
+        ],
+        source_keys=[
+            ["http://img/a.png"],
+            ["http://img/a.png", "http://img/b.png"],
+        ],
+    )
+    adapter = LegacyClientAdapter(client, provider="openai_images", model="gpt-image-2")
+    request = make_request(
+        image_count=2,
+        metadata={"fill_image_count": True, "require_images": True},
+    )
+
+    result = await dispatch_provider(
+        adapter,
+        make_job(request),
+    )
+
+    assert set(result.artifacts) == {"p1", "p3"}
+    assert result.partial is False
+    assert client.counts == [2, 1]
 
 
 @pytest.mark.asyncio

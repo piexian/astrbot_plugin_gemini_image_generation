@@ -795,11 +795,14 @@ async def test_framework_cancellation_still_stops_candidate_fallback(
     client.set_provider_candidates([first, second])
     original_config = ApiRequestConfig(model="", prompt="test", api_type="")
     attempted: list[str] = []
+    perform_calls = 0
 
     async def get_session(_proxy):
         return object()
 
     async def perform(*_args, **_kwargs):
+        nonlocal perform_calls
+        perform_calls += 1
         raise asyncio.CancelledError
 
     monkeypatch.setattr(client, "_get_session", get_session)
@@ -833,3 +836,4 @@ async def test_framework_cancellation_still_stops_candidate_fallback(
 
     assert exc_info.value.error_type == "cancelled"
     assert attempted == [first.id]
+    assert perform_calls == 1

@@ -48,9 +48,9 @@ _BLUE_PNG_BYTES = _make_blue_png()
 
 @pytest_asyncio.fixture
 async def downloads(tmp_path, monkeypatch):
-    # conftest 替换了 tl_utils，这里用真实的流式保存函数写入测试目录。
+    # conftest 替换了 tl_utils，这里用真实的图片保存函数写入测试目录。
     monkeypatch.setattr(_REAL_TL_UTILS, "get_plugin_data_dir", lambda: tmp_path)
-    monkeypatch.setattr("tl.tl_api.save_image_stream", _REAL_TL_UTILS.save_image_stream)
+    monkeypatch.setattr("tl.tl_api.save_image_data", _REAL_TL_UTILS.save_image_data)
     for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
         monkeypatch.delenv(key, raising=False)
 
@@ -537,3 +537,143 @@ async def test_legacy_image_download_uses_candidate_attempt_timeout() -> None:
     assert result == (None, None)
     timeout = seen["timeout"]
     assert timeout.total == 7.0
+
+
+@pytest.mark.asyncio
+async def test_download_image_is_cut_off_by_remaining_request_deadline():
+    hits = 0
+
+    async def slow_download(_request):
+        nonlocal hits
+        hits += 1
+        await asyncio.sleep(0.3)
+        return web.Response(body=_BLUE_PNG_BYTES, content_type="image/png")
+
+    app = web.Application()
+    app.router.add_get("/slow.png", slow_download)
+
+    async with TestServer(app) as server:
+        client = GeminiAPIClient([])
+        request_config = SimpleNamespace(
+            provider_settings={
+                "download_attempt_timeout": 5,
+                "download_total_timeout": 5,
+            },
+            request_deadline=asyncio.get_running_loop().time() + 0.05,
+        )
+        started = asyncio.get_running_loop().time()
+        async with aiohttp.ClientSession() as session:
+            result = await client._download_image(
+                str(server.make_url("/slow.png")),
+                session,
+                request_config=request_config,
+            )
+        elapsed = asyncio.get_running_loop().time() - started
+
+    assert result == (None, None)
+    assert hits == 1
+    assert elapsed < 0.2
+
+
+@pytest.mark.asyncio
+async def test_download_image_with_expired_request_deadline_skips_http_request():
+    hits = 0
+
+    async def download(_request):
+        nonlocal hits
+        hits += 1
+        return web.Response(body=_BLUE_PNG_BYTES, content_type="image/png")
+
+    app = web.Application()
+    app.router.add_get("/expired.png", download)
+
+    async with TestServer(app) as server:
+        client = GeminiAPIClient([])
+        request_config = SimpleNamespace(
+            provider_settings={
+                "download_attempt_timeout": 5,
+                "download_total_timeout": 5,
+            },
+            request_deadline=asyncio.get_running_loop().time() - 1,
+        )
+        async with aiohttp.ClientSession() as session:
+            result = await client._download_image(
+                str(server.make_url("/expired.png")),
+                session,
+                request_config=request_config,
+            )
+
+    assert result == (None, None)
+    assert hits == 0
+
+
+@pytest.mark.asyncio
+async def test_download_image_enforces_declared_and_streamed_size_limits(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        _REAL_TL_UTILS,
+        "get_plugin_data_dir",
+        lambda: tmp_path,
+    )
+    monkeypatch.setattr("tl.tl_api.save_image_data", _REAL_TL_UTILS.save_image_data)
+    monkeypatch.setattr("tl.tl_api._MAX_DOWNLOAD_IMAGE_BYTES", 1024)
+
+    async def declared_oversize(request):
+        response = web.StreamResponse(
+            headers={
+                "Content-Type": "image/png",
+                "Content-Length": "2048",
+            }
+        )
+        await response.prepare(request)
+        await response.write(b"x")
+        await response.write_eof()
+        return response
+
+    async def streamed_oversize(request):
+        response = web.StreamResponse(headers={"Content-Type": "image/png"})
+        await response.prepare(request)
+        await response.write(b"x" * 2048)
+        await response.write_eof()
+        return response
+
+    async def small_image(_request):
+        return web.Response(body=_BLUE_PNG_BYTES, content_type="image/png")
+
+    app = web.Application()
+    app.router.add_get("/declared.png", declared_oversize)
+    app.router.add_get("/streamed.png", streamed_oversize)
+    app.router.add_get("/small.png", small_image)
+
+    request_config = SimpleNamespace(
+        provider_settings={
+            "download_attempt_timeout": 5,
+            "download_total_timeout": 5,
+        }
+    )
+    client = GeminiAPIClient([])
+    async with TestServer(app) as server:
+        async with aiohttp.ClientSession() as session:
+            declared = await client._download_image(
+                str(server.make_url("/declared.png")),
+                session,
+                request_config=request_config,
+            )
+            streamed = await client._download_image(
+                str(server.make_url("/streamed.png")),
+                session,
+                request_config=request_config,
+            )
+            small = await client._download_image(
+                str(server.make_url("/small.png")),
+                session,
+                request_config=request_config,
+            )
+
+    assert declared == (None, None)
+    assert streamed == (None, None)
+    assert small[0] == small[1]
+    assert small[1] is not None
+    assert Path(small[1]).is_file()
+    assert Path(small[1]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")

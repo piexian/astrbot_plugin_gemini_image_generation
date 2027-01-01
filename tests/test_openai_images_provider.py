@@ -356,6 +356,9 @@ async def test_http_url_is_downloaded_with_or_without_proxy_and_legacy_deduplica
 
     assert urls == [str(local_path)]
     assert paths == [str(local_path)]
+    assert request_config.last_delivery_source_keys == [
+        "http://image.test/generated.png"
+    ]
     assert client.download_calls[0][0] == "http://image.test/generated.png"
     assert client.download_calls[0][2] == {
         "use_cache": False,
@@ -501,6 +504,29 @@ async def test_http_download_failure_on_second_image_discards_partial_output(tmp
         "http://image.test/first.png",
         "http://image.test/second.png",
     ]
+    assert not first_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_http_url_is_downloaded_only_once_when_response_repeats_it(tmp_path):
+    local_path = tmp_path / "downloaded.png"
+    local_path.write_bytes(_png_bytes())
+    image_url = "http://image.test/repeated.png"
+    client = _ImageClient([(str(local_path), str(local_path))])
+    request_config = config()
+
+    urls, paths, _, _ = await OpenAIImagesProvider().parse_response(
+        client=client,
+        response_data={"data": [{"url": image_url}, {"url": image_url}]},
+        session=object(),
+        http_status=200,
+        request_config=request_config,
+    )
+
+    assert urls == [str(local_path)]
+    assert paths == [str(local_path)]
+    assert [call[0] for call in client.download_calls] == [image_url]
+    assert request_config.last_delivery_source_keys == [image_url]
 
 
 @pytest.mark.asyncio
@@ -510,7 +536,8 @@ async def test_http_url_downloads_real_bytes_and_generation_posts_once(
     for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(_REAL_TL_UTILS, "get_plugin_data_dir", lambda: tmp_path)
-    monkeypatch.setattr("tl.tl_api.save_image_stream", _REAL_TL_UTILS.save_image_stream)
+    monkeypatch.setattr("tl.tl_api.save_image_data", _REAL_TL_UTILS.save_image_data)
+    # 内网 http:// 本机落盘是 openai_images 的预期能力。
 
     png = _png_bytes()
     counts = {"post": 0, "get": 0}
