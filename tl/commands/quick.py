@@ -11,7 +11,6 @@ from astrbot.api import logger
 
 from ..prompt_templates import PromptTemplate, builtin_template, render_template
 from ..provider_runtime import provider_operation
-from .generation import no_reference_message
 from .routing import command_prompt, parse_generation_route, split_args
 
 if TYPE_CHECKING:
@@ -106,20 +105,6 @@ def figure_mode(plugin, event: AstrMessageEvent, prompt: str):
     )
 
 
-def _is_no_reference_rejection(
-    result: object, *, mode: str, suggestion: str | None
-) -> bool:
-    """识别快捷改图流程返回的缺少参考图结果。"""
-    if getattr(result, "_no_reference_rejection", False):
-        return True
-    if not isinstance(result, str):
-        return False
-    return result == no_reference_message(
-        mode,
-        suggestion or "请附上一张参考图片后再使用 /改图 指令。",
-    )
-
-
 @provider_operation("command")
 async def handle_quick_mode(
     plugin,
@@ -178,18 +163,24 @@ async def handle_quick_mode(
                 yield result
             return
 
-        first = await anext(results, None)
-        if first is not None and _is_no_reference_rejection(
-            first,
-            mode="手办化" if require_reference_images else "改图",
-            suggestion=no_reference_hint,
-        ):
-            yield first
-            return
+        sentinel = object()
+        buffered = []
+        while True:
+            item = await anext(results, sentinel)
+            if item is sentinel:
+                for early in buffered:
+                    yield early
+                return
+            if getattr(item, "_quick_preamble", False):
+                buffered.append(item)
+                continue
+            first_item = item
+            break
 
         yield event.plain_result(f"🎨 使用{mode_name}模式生成图像...")
-        if first is not None:
-            yield first
+        for early in buffered:
+            yield early
+        yield first_item
         async for result in results:
             yield result
 

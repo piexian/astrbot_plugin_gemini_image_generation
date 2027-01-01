@@ -13,10 +13,11 @@ import pytest
 from tests.test_limit_admission import _command_class, _Event, _Limiter
 from tests.test_v2_command_paths import _FakeV2Service, _wire_sender
 from tests.test_web_studio_service import _config
+from tl.core.errors import QuotaExceededError
 from tl.core.results import GenerationResult
 from tl.help_renderer import render_text
 from tl.image_generator import ImageGenerator
-from tl.keyword_trigger import KeywordTriggerService
+from tl.keyword_trigger import Expansion, KeywordTriggerService
 from tl.prompt_templates import (
     PromptTemplateStore,
     TemplateValidationError,
@@ -480,6 +481,93 @@ async def test_quick_figure_with_reference_submits_additional_text(tmp_path):
     assert "一只猫" in request.prompt
     assert outputs[0] == "🎨 使用手办化模式生成图像..."
     assert any("生成中" in item for item in outputs)
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_buffers_keyword_notice_before_reference_rejection(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    plugin.keyword_trigger = KeywordTriggerService(lambda _: None)
+    plugin.keyword_trigger.refresh(
+        {
+            "mode": "auto",
+            "bindings": [
+                {
+                    "words": ["缺图"],
+                    "ref_ids": ["ref-aaaaaaaaaaaa"],
+                    "prompt_append": "",
+                }
+            ],
+        }
+    )
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "缺图"))
+
+    assert not any("使用手办化模式生成图像" in item for item in outputs)
+    assert any("⚠️ 关键词注入" in item for item in outputs)
+    assert any("参考图" in item and "手办化" in item for item in outputs)
+    assert plugin._test_v2_service.request is None
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_keeps_keyword_notice_before_generation(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    plugin.keyword_trigger = KeywordTriggerService(lambda _: None)
+    expansion = Expansion(
+        refs=[{"missing": False, "path": "kw.png"}],
+        dropped=[{"binding": "绑定", "id": "ref-bbbbbbbbbbbb"}],
+    )
+    plugin.keyword_trigger.expand_auto = lambda *_args: expansion
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "一只猫"))
+
+    request = plugin._test_v2_service.request
+    assert request is not None
+    assert outputs[0] == "🎨 使用手办化模式生成图像..."
+    assert "⚠️ 关键词注入" in outputs[1]
+    assert any("生成中" in item for item in outputs[2:])
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_limit_rejection_does_not_emit_progress_prompt(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin._check_command_generation_limit = AsyncMock(
+        return_value=(False, "额度已用完提示")
+    )
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "一只猫"))
+
+    assert outputs == ["额度已用完提示"]
+    assert not any("使用手办化模式生成图像" in item for item in outputs)
+    assert plugin._test_v2_service.request is None
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_silent_quota_rejection_is_empty(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin._test_v2_service.submit = AsyncMock(
+        side_effect=QuotaExceededError("", details={"silent": True})
+    )
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "一只猫"))
+
+    assert outputs == []
+    assert not any("使用手办化模式生成图像" in item for item in outputs)
+    plugin._test_v2_service.submit.assert_awaited_once()
 
 
 @pytest.mark.asyncio
