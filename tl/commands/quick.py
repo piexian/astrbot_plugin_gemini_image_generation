@@ -11,6 +11,7 @@ from astrbot.api import logger
 
 from ..prompt_templates import PromptTemplate, builtin_template, render_template
 from ..provider_runtime import provider_operation
+from .generation import no_reference_message
 from .routing import command_prompt, parse_generation_route, split_args
 
 if TYPE_CHECKING:
@@ -97,11 +98,25 @@ def figure_mode(plugin, event: AstrMessageEvent, prompt: str):
         requested_provider=provider,
         requested_model=model,
         parse_route=False,
-        is_modification=True,
+        require_reference_images=True,
         no_reference_hint=(
             "请附上一张参考图片，或引用一张图片后再使用 /快速 手办化；"
             "手办化属于改图模式，需要参考图。"
         ),
+    )
+
+
+def _is_no_reference_rejection(
+    result: object, *, mode: str, suggestion: str | None
+) -> bool:
+    """识别快捷改图流程返回的缺少参考图结果。"""
+    if getattr(result, "_no_reference_rejection", False):
+        return True
+    if not isinstance(result, str):
+        return False
+    return result == no_reference_message(
+        mode,
+        suggestion or "请附上一张参考图片后再使用 /改图 指令。",
     )
 
 
@@ -121,6 +136,7 @@ async def handle_quick_mode(
     parse_route: bool = True,
     is_modification: bool = False,
     no_reference_hint: str | None = None,
+    require_reference_images: bool = False,
 ):
     """在配置租约内检查群权限、选择候选并转交生成。"""
     if not plugin.rate_limiter.allows_group(event):
@@ -130,25 +146,50 @@ async def handle_quick_mode(
             prompt, plugin.cfg.provider_candidates
         )
 
-    yield event.plain_result(f"🎨 使用{mode_name}模式生成图像...")
+    special_reference_mode = require_reference_images or is_modification
+    if not special_reference_mode:
+        yield event.plain_result(f"🎨 使用{mode_name}模式生成图像...")
     full_prompt = render_prompt(prompt) if render_prompt else prompt
     use_avatar = await plugin.avatar_handler.should_use_avatar_for_prompt(event, prompt)
+
+    generation_kwargs = {
+        "keyword_match_text": prompt,
+        "override_resolution": resolution,
+        "override_aspect_ratio": aspect_ratio,
+        "requested_provider": requested_provider,
+        "requested_model": requested_model,
+        "template_id": template_id,
+        "is_modification": is_modification,
+        "no_reference_hint": no_reference_hint,
+    }
+    if require_reference_images:
+        generation_kwargs["require_reference_images"] = True
 
     async with aclosing(
         plugin._quick_generate_image(
             event,
             full_prompt,
             use_avatar,
-            keyword_match_text=prompt,
-            override_resolution=resolution,
-            override_aspect_ratio=aspect_ratio,
-            requested_provider=requested_provider,
-            requested_model=requested_model,
-            template_id=template_id,
-            is_modification=is_modification,
-            no_reference_hint=no_reference_hint,
+            **generation_kwargs,
         )
     ) as results:
+        if not special_reference_mode:
+            async for result in results:
+                yield result
+            return
+
+        first = await anext(results, None)
+        if first is not None and _is_no_reference_rejection(
+            first,
+            mode="手办化" if require_reference_images else "改图",
+            suggestion=no_reference_hint,
+        ):
+            yield first
+            return
+
+        yield event.plain_result(f"🎨 使用{mode_name}模式生成图像...")
+        if first is not None:
+            yield first
         async for result in results:
             yield result
 

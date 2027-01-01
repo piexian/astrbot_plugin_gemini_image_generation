@@ -353,6 +353,8 @@ class PromptTemplateStore:
             record["updated_at"] = override["updated_at"]
         record["id"] = base.id
         record["origin"] = "builtin"
+        if base.reference == "required":
+            record["reference"] = "required"
         record["created_at"] = base.created_at
         return validate_template_data(record, origin="builtin")
 

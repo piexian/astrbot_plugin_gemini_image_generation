@@ -727,9 +727,9 @@ class GeminiImageGenerationPlugin(Star):
         prompt: str,
         use_avatar: bool = False,
         is_modification: bool = False,
-        # 置 True 表示改图请求：参考图缺失时立即拦截；
-        # 配合 preserve_reference_image_size 时保留原图尺寸。
+        # is_modification 同时控制改图参考图门禁和保留原图尺寸，require_reference_images 只控制前者。
         no_reference_hint: str | None = None,
+        require_reference_images: bool = False,
         override_resolution: str | None = None,
         override_aspect_ratio: str | None = None,
         requested_provider: str | None = None,
@@ -818,13 +818,20 @@ class GeminiImageGenerationPlugin(Star):
                         yield event.plain_result(notice)
             is_modification_request = is_modification
 
-            if is_modification_request and not all_ref_images:
-                yield event.plain_result(
+            if (
+                is_modification_request or require_reference_images
+            ) and not all_ref_images:
+                rejection = event.plain_result(
                     generation.no_reference_message(
-                        "改图",
+                        "手办化" if require_reference_images else "改图",
                         no_reference_hint or "请附上一张参考图片后再使用 /改图 指令。",
                     )
                 )
+                try:
+                    setattr(rejection, "_no_reference_rejection", True)
+                except (AttributeError, TypeError):
+                    pass
+                yield rejection
                 return
 
             allowed, limit_message = await self._check_command_generation_limit(
