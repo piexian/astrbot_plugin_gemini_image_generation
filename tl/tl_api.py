@@ -66,6 +66,7 @@ _DOWNLOAD_EXT_BY_MIME = {
     "image/bmp": "bmp",
     "image/avif": "avif",
     "image/heic": "heic",
+    "image/apng": "png",
     "image/heif": "heic",
     "image/tiff": "tiff",
     "image/svg+xml": "svg",
@@ -2555,7 +2556,15 @@ class GeminiAPIClient:
 
                     content_type = response.headers.get("Content-Type", "")
                     mime = content_type.split(";", 1)[0].strip().lower()
-                    if mime and mime not in _DOWNLOAD_EXT_BY_MIME:
+                    safe_image_mime = False
+                    if "/" in mime and mime.startswith("image/"):
+                        subtype = mime.split("/", 1)[1]
+                        safe_image_mime = subtype.isalnum() and len(subtype) <= 5
+                    if (
+                        mime
+                        and not safe_image_mime
+                        and mime not in _DOWNLOAD_EXT_BY_MIME
+                    ):
                         return None, None
                     image_format = _DOWNLOAD_EXT_BY_MIME.get(mime, "png")
 

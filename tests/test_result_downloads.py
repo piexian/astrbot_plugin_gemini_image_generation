@@ -1093,3 +1093,21 @@ async def test_download_image_propagates_workspace_unavailable_error(monkeypatch
     with pytest.raises(TlApiError) as exc:
         await client._download_image("http://example.test/ws.png", session)
     assert exc.value.error_type == "workspace_unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mime", "suffix"),
+    [("image/apng", ".png"), ("image/jxl", ".png"), ("image/heif", ".heic")],
+)
+async def test_download_image_accepts_apng_jxl_and_heif_extensions(
+    image_save_dir, mime, suffix
+):
+    async def chunks(size):
+        yield _BLUE_PNG_BYTES
+
+    session = _download_session(200, chunks, headers={"Content-Type": mime})
+    _, saved = await GeminiAPIClient([])._download_image(
+        "http://example.test/fmt", session
+    )
+    assert saved is not None and Path(saved).suffix == suffix

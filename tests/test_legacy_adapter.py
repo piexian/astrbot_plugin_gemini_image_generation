@@ -1020,3 +1020,30 @@ async def test_send_filling_source_dedup_survives_replace_and_wait_for_tasks(tmp
     assert str(p2) not in delivered
     assert p1.exists() and p3.exists()
     assert not p2.exists(), "duplicate-source new local copy should be cleaned up"
+
+
+@pytest.mark.asyncio
+async def test_fill_wait_for_timeout_returns_collected_partial_not_cancelled():
+    adapter = LegacyClientAdapter(
+        object(), provider="openai_images", model="gpt-image-2"
+    )
+    state = {"round": 0}
+
+    async def gen2(request, config, remaining, *, attempt, allow_router_failover=False):
+        state["round"] += 1
+        if state["round"] == 1:
+            return ["http://img/a.png"], ["http://img/a.png"], None, None
+        raise asyncio.TimeoutError("fill round timed out")
+
+    adapter._generate = gen2
+    request = make_request(
+        image_count=2, metadata={"fill_image_count": True, "total_timeout": 30}
+    )
+    attempt = ProviderAttempt(number=1)
+    url, headers, factory = await adapter.build_request(request, attempt)
+    response, _cfg, fill_error, _collected = await adapter._send_filling(
+        request, attempt, factory
+    )
+    urls, paths, _, _ = response
+    assert len(list(urls) + list(paths)) == 1
+    assert fill_error

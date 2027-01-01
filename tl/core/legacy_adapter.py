@@ -288,16 +288,7 @@ class LegacyClientAdapter:
                         )
                     except Exception as error:
                         task = asyncio.current_task()
-                        walk: BaseException | None = error
-                        cancelled = False
-                        while walk is not None and not cancelled:
-                            cancelled = getattr(
-                                walk, "error_type", None
-                            ) == "cancelled" or (
-                                getattr(walk, "code", None) == "cancelled"
-                            )
-                            walk = walk.__cause__ or walk.__context__
-                        if cancelled or (task is not None and task.cancelling()):
+                        if task is not None and task.cancelling():
                             raise asyncio.CancelledError() from error
                         fill_error = self._fill_error_text(error)
                         break
