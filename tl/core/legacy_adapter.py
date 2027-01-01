@@ -289,7 +289,7 @@ class LegacyClientAdapter:
                 except Exception as error:
                     fill_error = self._fill_error_text(error)
                     break
-            source_map = getattr(client, "_http_download_source_urls", None)
+            source_map = getattr(round_config, "http_download_source_urls", None)
             if not isinstance(source_map, dict):
                 source_map = {}
             round_urls, round_paths, round_text, _signature = response

@@ -15,7 +15,6 @@ import re
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
-from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -346,9 +345,6 @@ class GeminiAPIClient:
         self._session: aiohttp.ClientSession | None = None
         self._proxy_sessions: dict[str, aiohttp.ClientSession] = {}
         self._session_lock = asyncio.Lock()
-        self._http_download_sources: ContextVar[dict[str, str] | None] = ContextVar(
-            "http_download_source_urls", default=None
-        )
 
         # KeyManager 实例（由主插件注入，用于多 Key 轮换和每日限额）
         self._key_manager = None
@@ -394,14 +390,6 @@ class GeminiAPIClient:
                 return self._session
             self._session = aiohttp.ClientSession()
             return self._session
-
-    @property
-    def _http_download_source_urls(self) -> dict[str, str] | None:
-        return self._http_download_sources.get()
-
-    @_http_download_source_urls.setter
-    def _http_download_source_urls(self, sources: dict[str, str] | None) -> None:
-        self._http_download_sources.set(sources)
 
     @property
     def _http_proxy(self) -> str | None:
@@ -958,8 +946,6 @@ class GeminiAPIClient:
         Returns:
             (image_urls, image_paths, text_content, thought_signature)，如果失败则返回空列表和None
         """
-        # 子任务会继承父任务的上下文，生成前先解除对上一轮来源字典的引用。
-        self._http_download_source_urls = None
         if self.provider_candidates:
             config.routing_mode = routing_mode(
                 config.requested_provider,

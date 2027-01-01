@@ -389,10 +389,13 @@ class OpenAIImagesProvider:
         saved_download_paths: list[str] = []
         protected_paths: list[str] = []
         seen_download_urls: set[str] = set()
-        source_map = getattr(client, "_http_download_source_urls", None)
-        if not isinstance(source_map, dict):
-            source_map = {}
-            client._http_download_source_urls = source_map
+        source_map: dict[str, str] = {}
+        if request_config is not None:
+            request_map = getattr(request_config, "http_download_source_urls", None)
+            if not isinstance(request_map, dict):
+                request_map = {}
+                request_config.http_download_source_urls = request_map
+            source_map = request_map
         source_map.clear()
 
         def record_download(path: str, url: str) -> None:

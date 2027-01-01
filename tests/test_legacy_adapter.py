@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from tl.api.openai_images import OpenAIImagesProvider
-from tl.api_types import APIError
+from tl.api_types import APIError, ApiRequestConfig
 from tl.core.dispatch import dispatch_provider
 from tl.core.errors import LegacyProviderError, ProviderRouteError
 from tl.core.legacy_adapter import LegacyClientAdapter
@@ -480,7 +481,8 @@ class SequenceClient:
         self.counts.append(config.image_count)
         self.failover_flags.append(kwargs.get("allow_candidate_failover"))
         if self.source_maps:
-            self._http_download_source_urls = self.source_maps.pop(0)
+            config.http_download_source_urls.clear()
+            config.http_download_source_urls.update(self.source_maps.pop(0))
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
@@ -629,7 +631,6 @@ async def test_fill_image_count_deduplicates_http_source_across_rounds(
     assert first.read_text() == a
     assert not duplicate.exists()
     assert new.read_text() == b
-    assert client._http_download_source_urls == {str(duplicate): a, str(new): b}
 
 
 @pytest.mark.asyncio
@@ -675,7 +676,10 @@ async def test_fill_replaces_evicted_http_download_without_adding_an_image(
             if len(counts) == 1:
                 first.write_bytes(b"image")
                 config.successful_candidate_id = first.stem
-                self._http_download_source_urls = {str(first): "http://img/a.png"}
+                config.http_download_source_urls.clear()
+                config.http_download_source_urls.update(
+                    {str(first): "http://img/a.png"}
+                )
                 if not in_urls:
                     return [], [str(first)], None, None
                 return [str(first)], [str(first)], None, None
@@ -683,10 +687,13 @@ async def test_fill_replaces_evicted_http_download_without_adding_an_image(
             replacement.write_bytes(b"image")
             extra.write_bytes(b"image")
             config.successful_candidate_id = replacement.stem
-            self._http_download_source_urls = {
-                str(replacement): "http://img/a.png",
-                str(extra): "http://img/b.png",
-            }
+            config.http_download_source_urls.clear()
+            config.http_download_source_urls.update(
+                {
+                    str(replacement): "http://img/a.png",
+                    str(extra): "http://img/b.png",
+                }
+            )
             items = [str(replacement), str(extra)]
             return items, items, None, None
 
@@ -727,7 +734,8 @@ async def test_fill_stops_after_two_replace_only_rounds_without_deadline(tmp_pat
             path = tmp_path / f"round-{self.calls}.png"
             path.write_bytes(b"image")
             self.paths.append(path)
-            self._http_download_source_urls = {str(path): source}
+            config.http_download_source_urls.clear()
+            config.http_download_source_urls.update({str(path): source})
             return [str(path)], [str(path)], None, None
 
     client = AlwaysReplacedClient()
@@ -962,3 +970,53 @@ async def test_http_retry_budget_failure_falls_back_through_v2_legacy_adapter(
     assert perform_calls == 2
     assert len(fallback_client.calls) == 1
     assert fallback_client.calls[0]["allow_candidate_failover"] is False
+
+
+@pytest.mark.asyncio
+async def test_http_download_source_map_mutations_propagate_across_wait_for_tasks():
+    from tl.api.openai_images import OpenAIImagesProvider
+    from tl.tl_api import GeminiAPIClient
+
+    client = GeminiAPIClient([])
+    provider = OpenAIImagesProvider()
+    round_config = ApiRequestConfig(model="gpt-image-2", prompt="test")
+
+    async def fake_dl(url, session, **kwargs):
+        return url, url
+
+    client._download_image = fake_dl
+
+    async def run_round1(cfg):
+        return await provider.parse_response(
+            client=client,
+            response_data={
+                "data": [{"url": "http://img/a.png"}, {"url": "http://img/b.png"}]
+            },
+            session=object(),
+            http_status=200,
+            request_config=cfg,
+        )
+
+    u1, p1, _, _ = await asyncio.wait_for(
+        asyncio.create_task(run_round1(round_config)), timeout=5
+    )
+    assert round_config.http_download_source_urls == {p: p for p in p1}
+    shared_ref = round_config.http_download_source_urls
+
+    async def run_round2(cfg):
+        async def fake_dl2(url, session, **kwargs):
+            path = f"/tmp/new_{url.rsplit('/', 1)[-1]}"
+            return path, path
+
+        client._download_image = fake_dl2
+        return await provider.parse_response(
+            client=client,
+            response_data={"data": [{"url": "http://img/c.png"}]},
+            session=object(),
+            http_status=200,
+            request_config=cfg,
+        )
+
+    await asyncio.wait_for(asyncio.create_task(run_round2(round_config)), timeout=5)
+    assert round_config.http_download_source_urls is shared_ref
+    assert shared_ref == {"/tmp/new_c.png": "http://img/c.png"}
