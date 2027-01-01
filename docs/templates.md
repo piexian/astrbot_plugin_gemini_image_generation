@@ -31,12 +31,12 @@
 | `wallpaper` | 壁纸 | 4K | 16:9 | 可选 |
 | `card` | 卡片 | 1K | 3:2 | 可选 |
 | `mobile` | 手机壁纸 | 2K | 9:16 | 可选 |
-| `figure-pvc` | 手办化（PVC） | 2K | 3:2 | 可选 |
-| `figure-gk` | 手办化（树脂 GK） | 2K | 3:2 | 可选 |
+| `figure-pvc` | 手办化（PVC） | 2K | 3:2 | 必需 |
+| `figure-gk` | 手办化（树脂 GK） | 2K | 3:2 | 必需 |
 | `sticker` | 表情包（中文 Q 版） | 4K | 16:9 | 必需 |
 | `sticker-simple` | 表情包（英文 Q 版） | 4K | 16:9 | 必需 |
 
-`/快速` 的尺寸优先级是：该内置模板的覆盖、`quick_mode_settings`、上表默认值。表情包输入以“简单”开头时使用 `sticker-simple`。
+`reference` 为 `required` 时，生成前会拦截无参考图请求；LLM 工具会提示参考图参数，`/快速 手办化` 也必须附图或引用图片。`/快速` 的尺寸优先级是：该内置模板的覆盖、`quick_mode_settings`、上表默认值。表情包输入以“简单”开头时使用 `sticker-simple`。
 
 ## 存储
 

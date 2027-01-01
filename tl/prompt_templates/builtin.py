@@ -6,7 +6,7 @@ from .models import PromptTemplate, validate_template_data
 
 BUILTIN_TIMESTAMP = "2026-01-01T00:00:00Z"
 
-_PVC_CONTENT = """Create a high-quality 1/7 scale PVC figure based on the following description.
+_PVC_CONTENT = """Create a high-quality 1/7 scale PVC figure based on the provided reference image and the following instructions.
 The figure should be positioned on a circular plastic display base with a collectible box in the background.
 The box should feature a large clear window displaying the main artwork, product name, brand logo, barcode, and specifications panel.
 Include a small price tag on the corner of the box.
@@ -92,18 +92,18 @@ _DEFINITIONS: tuple[dict[str, object], ...] = (
     {
         "id": "figure-pvc",
         "name": "手办化（PVC）",
-        "ai_description": "按描述生成 1/7 比例的 PVC 收藏级手办展示图。",
+        "ai_description": "将参考图中的角色转为 1/7 比例 PVC 收藏级手办，需要参考图。",
         "content": _PVC_CONTENT,
         "defaults": {"resolution": "2K", "aspect_ratio": "3:2"},
-        "reference": "optional",
+        "reference": "required",
     },
     {
         "id": "figure-gk",
         "name": "手办化（树脂 GK）",
-        "ai_description": "把角色重塑为收藏级树脂手办，强调材质、光影和摄影质感。",
+        "ai_description": "将参考图中的角色重塑为收藏级树脂手办，强调材质与摄影质感，需要参考图。",
         "content": "将画面中的角色重塑为顶级收藏级树脂手办，全身动态姿势，置于角色主题底座，高精度材质，手工涂装，肌肤纹理与服装材质真实分明。戏剧性硬光为主光源，凸显立体感，无过曝；强效补光消除死黑，细节完整可见。背景为窗边景深模糊，侧后方隐约可见产品包装盒。博物馆级摄影质感，全身细节无损，面部结构精准。禁止：任何2D元素或照搬原图、塑料感、面部模糊、五官错位、细节丢失。",
         "defaults": {"resolution": "2K", "aspect_ratio": "3:2"},
-        "reference": "optional",
+        "reference": "required",
     },
     {
         "id": "sticker",
