@@ -74,7 +74,11 @@ def current_session_image_dir() -> Path | None:
     return bound if isinstance(bound, Path) else None
 
 
-def cleanup_session_images_by_size(max_size_mb: float) -> None:
+def cleanup_session_images_by_size(
+    max_size_mb: float,
+    *,
+    exclude_paths: set[Path] | None = None,
+) -> None:
     """按容量清理全部会话工作区生成图：总量超限时按最旧优先删除约 30%，防跨会话累积。"""
     if max_size_mb <= 0:
         return
@@ -94,6 +98,8 @@ def cleanup_session_images_by_size(max_size_mb: float) -> None:
         target_release = max(int(total * 0.3), 1)
         released = removed = 0
         for path in files:
+            if exclude_paths and path in exclude_paths:
+                continue
             try:
                 size = path.stat().st_size
                 path.unlink()

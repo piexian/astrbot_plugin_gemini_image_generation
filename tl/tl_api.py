@@ -57,11 +57,19 @@ _DURATION_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
 _MAX_DOWNLOAD_IMAGE_BYTES = 50 * 1024 * 1024
 _DOWNLOAD_EXT_BY_MIME = {
     "image/png": "png",
+    "image/x-png": "png",
     "image/jpeg": "jpg",
     "image/jpg": "jpg",
+    "image/pjpeg": "jpg",
     "image/webp": "webp",
     "image/gif": "gif",
     "image/bmp": "bmp",
+    "image/avif": "avif",
+    "image/heic": "heic",
+    "image/heif": "heic",
+    "image/tiff": "tiff",
+    "image/svg+xml": "svg",
+    "application/octet-stream": "png",
 }
 _MAX_ERROR_BODY_PREVIEW_BYTES = 4096
 _TEMP_DOWNLOAD_MAX_AGE_SECONDS = 6 * 3600
@@ -2547,10 +2555,8 @@ class GeminiAPIClient:
 
                     content_type = response.headers.get("Content-Type", "")
                     mime = content_type.split(";", 1)[0].strip().lower()
-                    if "/" in mime:
-                        subtype = mime.split("/", 1)[1]
-                        if not subtype.isalnum() or len(subtype) > 5:
-                            return None, None
+                    if mime and mime not in _DOWNLOAD_EXT_BY_MIME:
+                        return None, None
                     image_format = _DOWNLOAD_EXT_BY_MIME.get(mime, "png")
 
                     dl_dir = _http_download_target_dir()
@@ -2569,6 +2575,10 @@ class GeminiAPIClient:
                     return saved_candidate, saved_candidate
             except aiohttp.ClientError as e:
                 logger.error("下载图像发生网络异常: %s", redact_text(str(e))[:240])
+            except APIError as e:
+                if e.error_type == "workspace_unavailable":
+                    raise
+                logger.error("下载图像失败: %s", redact_text(str(e))[:240])
             except Exception as e:
                 logger.error("下载图像失败: %s", redact_text(str(e))[:240])
             finally:

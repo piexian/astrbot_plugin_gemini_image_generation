@@ -20,6 +20,7 @@ from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
 from ..generation_scheduler import emit_generation_preview
+from ..http_source import http_source_key as _http_source_key
 from ..openai_image_size import (
     derive_custom_size_from_preset_params,
     derive_custom_size_matching_aspect,
@@ -39,22 +40,6 @@ _SIZE_MAP_GPT_IMAGE: dict[str, str] = {
     "2K": "1536x1024",
     "4K": "auto",
 }
-
-
-def _http_source_key(url: str) -> str:
-    clean = url.replace("&amp;", "&")
-    try:
-        parts = urlsplit(clean.strip())
-        scheme = parts.scheme.lower()
-        host = (parts.hostname or "").lower()
-        netloc = f"[{host}]" if ":" in host else host
-        port = parts.port
-        if port and port != 80:
-            netloc += f":{port}"
-        query = f"?{parts.query}" if parts.query else ""
-        return f"{scheme}://{netloc}{parts.path or '/'}{query}"
-    except ValueError:
-        return clean
 
 
 def _is_gpt_image_model(model: str) -> bool:
@@ -474,6 +459,7 @@ class OpenAIImagesProvider:
                 retryable=True,
             )
 
+        saw_skipped_source = False
         try:
             for image_item in response_data["data"]:
                 if not isinstance(image_item, dict):
@@ -495,6 +481,8 @@ class OpenAIImagesProvider:
                     if is_http_url:
                         source_key = _http_source_key(image_url)
                         is_skipped = source_key in skip_source_urls
+                        if is_skipped:
+                            saw_skipped_source = True
                         if not is_skipped and source_key not in seen_download_urls:
                             seen_download_urls.add(source_key)
                             # 下载器会自行还原转义，归一化后的链接只用于标识来源。
@@ -537,7 +525,12 @@ class OpenAIImagesProvider:
                 elif not image_url and "b64_json" in image_item:
                     b64_data = image_item["b64_json"]
                     if isinstance(b64_data, str) and b64_data:
-                        image_path = await save_base64_image(b64_data, save_ext)
+                        image_path = await save_base64_image(
+                            b64_data,
+                            save_ext,
+                            exclude_paths={Path(p) for p in saved_download_paths}
+                            | {Path(p) for p in image_paths},
+                        )
                         if not image_path:
                             raise APIError(
                                 "图片已生成但保存失败，已停止自动重试。",
@@ -563,6 +556,8 @@ class OpenAIImagesProvider:
             logger.debug(f"[openai_images] 共 {len(image_urls)} 张图片")
             return image_urls, image_paths, text_content, thought_signature
 
+        if saw_skipped_source:
+            return image_urls, image_paths, text_content, thought_signature
         # 没有图片 → 提取错误信息
         error_obj = response_data.get("error") or {}
         error_msg = (

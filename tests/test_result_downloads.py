@@ -1050,3 +1050,46 @@ def test_http_download_target_dir_falls_back_outside_images_direct_scan(
     assert dl_dir == tmp_path / "images" / "downloads"
     assert dl_dir.is_dir()
     assert dl_dir.parent == tmp_path / "images"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mime", "suffix"),
+    [
+        ("application/octet-stream", ".png"),
+        ("image/svg+xml", ".svg"),
+        ("image/x-png", ".png"),
+        ("image/pjpeg", ".jpg"),
+    ],
+)
+async def test_download_image_accepts_octet_stream_and_image_variants(
+    image_save_dir, mime, suffix
+):
+    async def chunks(size):
+        yield _BLUE_PNG_BYTES
+
+    session = _download_session(200, chunks, headers={"Content-Type": mime})
+    _, saved = await GeminiAPIClient([])._download_image(
+        "http://example.test/img", session
+    )
+    assert saved is not None, f"{mime} should be accepted"
+    assert Path(saved).suffix == suffix
+
+
+@pytest.mark.asyncio
+async def test_download_image_propagates_workspace_unavailable_error(monkeypatch):
+    from tl.api_types import APIError as TlApiError
+
+    def raise_ws_error():
+        raise TlApiError("工作区未绑定", None, "workspace_unavailable")
+
+    monkeypatch.setattr("tl.tl_api._http_download_target_dir", raise_ws_error)
+
+    async def chunks(size):
+        yield _BLUE_PNG_BYTES
+
+    session = _download_session(200, chunks, headers={"Content-Type": "image/png"})
+    client = GeminiAPIClient([])
+    with pytest.raises(TlApiError) as exc:
+        await client._download_image("http://example.test/ws.png", session)
+    assert exc.value.error_type == "workspace_unavailable"

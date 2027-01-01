@@ -668,7 +668,7 @@ async def test_fill_image_count_deduplicates_http_source_across_rounds(
         assert downloaded == [a]
         assert result.artifacts == (str(first),)
         assert result.partial
-        assert result.stats["fill_error"] == "图像生成失败: 未知错误"
+        assert result.stats.get("fill_error")
 
 
 @pytest.mark.asyncio

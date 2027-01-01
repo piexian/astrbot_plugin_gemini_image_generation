@@ -140,7 +140,7 @@ async def test_native_stream_skips_non_object_frames_before_completion(
 
     image_path = tmp_path / "generated.png"
 
-    async def save_image(data, image_format):
+    async def save_image(data, image_format, **_kwargs):
         assert data == PNG_B64
         assert image_format == "png"
         return str(image_path)
@@ -522,7 +522,7 @@ async def test_http_download_cleanup_on_parse_error_or_cancellation(
     request_config = config(proxy="http://proxy.test:8080")
     failure = error_type("save interrupted")
 
-    async def save_image(data, image_format):
+    async def save_image(data, image_format, **_kwargs):
         if data == PNG_B64:
             return str(previous)
         raise failure
