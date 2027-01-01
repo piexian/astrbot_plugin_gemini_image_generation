@@ -8,12 +8,14 @@
 - 供应商条目新增 `download_attempt_timeout` 和 `download_total_timeout`。签名图下载和画廊远程归档均按每张图的实际供应商配置执行，默认单次 60 秒，每张图含重试共 120 秒。
 - WebUI 支持从公网源链接再次归档生成图，按来源覆盖原图或补回缺失文件。批量任务在子任务上操作，已存入参考图库的图片保持不变。
 - Google 与 Gemini Interactions 新增 Nano Banana 3（含 8K、4 个极端比例、原生透明背景、思考等级和图搜门控）及 Nano Banana 2.1 的模型分层支持；两个供应商新增可选 `background` 配置，Interactions 新增 `medium` 思考等级。
+- 开启豆包 5.5 `layer_text_recognition` 后，图层富文本 OCR 摘要会输出到插件 INFO 日志。
 
 ### Changed
 
 - `openai_images` 返回 `http://` 非加密图片链接时会先下载保存为本地文件再交付，链接下载失败时按结果未知停止自动重试；`https://` 链接行为不变。`http://` 链接落盘后历史记录按本地文件归档、不保留原始链接作为“重新归档”的源地址。
 - 手办化（`/快速 手办化` 及手办化模板）现在按需要参考图的改图模式处理；无参考图时会在生成前提示并拦截，不再按文生图处理，已有参考图时仍可附带补充说明。
 - Google 系参数面板和请求参数按模型声明分辨率、长宽比、思考等级与背景透明度；Interactions 支持 Nano Banana 3/2.1 的极端比例、`image_search` 和 `thinking_level`，非 Nano Banana 3 配置 `8K` 时自动降级。
+- 豆包 Seedream 参数门控对齐 5.5：5.0 Pro/Flash 仅允许图生透明并限制为 1 张参考图，自定义 `WxH` 按官方像素与宽高比范围校验并在超限时回退 `2K`，`background: transparent` 自动切换 PNG 输出。
 
 ### Fixed
 

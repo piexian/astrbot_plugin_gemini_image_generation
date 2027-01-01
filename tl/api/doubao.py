@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -34,6 +35,15 @@ _DOUBAO_SIZE_PRESETS: dict[str, frozenset[str]] = {
     "5.0-lite": frozenset({"2k", "2048", "3k", "3072", "4k", "4096"}),
     "4.5": frozenset({"2k", "2048", "4k", "4096"}),
     "4.0": frozenset({"1k", "1024", "2k", "2048", "4k", "4096"}),
+}
+
+# 官方像素尺寸模式的总像素上限（下限统一 921600、宽高比 1/16~16）
+_DOUBAO_CUSTOM_SIZE_MIN_PIXELS = 921600
+_DOUBAO_CUSTOM_SIZE_MAX_PIXELS: dict[str, int] = {
+    "5.5": 8294400,
+    "5.0-pro": 4624220,
+    "5.0-flash": 4624220,
+    "4.0": 16777216,
 }
 _DOUBAO_REFERENCE_LIMIT_FAMILIES = frozenset({"5.5", "5.0-pro", "5.0-flash"})
 _DOUBAO_SEQUENTIAL_FAMILIES = frozenset({"5.0-lite", "4.5", "4.0"})
@@ -336,6 +346,27 @@ class DoubaoProvider:
             else:
                 payload["background"] = background
 
+        if (
+            payload.get("background") == "transparent"
+            and family in {"5.0-pro", "5.0-flash"}
+            and not config.reference_images
+        ):
+            logger.warning(
+                "[doubao] 模型族 %s 不支持文生透明背景，已回退为 opaque",
+                family,
+            )
+            payload["background"] = "opaque"
+
+        if (
+            payload.get("background") == "transparent"
+            and payload.get("output_format") != "png"
+        ):
+            logger.warning(
+                "[doubao] background=transparent 需要 PNG 输出，output_format 已由 %s 自动调整为 png",
+                payload.get("output_format", "未发送"),
+            )
+            payload["output_format"] = "png"
+
         layer_decomposition = doubao_settings.get("layer_decomposition") is True
         if layer_decomposition and family not in _DOUBAO_LAYER_FAMILIES:
             logger.warning(
@@ -457,9 +488,28 @@ class DoubaoProvider:
 
         normalized = raw.lower().replace(" ", "").replace("×", "x")
 
-        # WxH 格式直接透传，不按模型族校验。
-        if re.match(r"^\d{3,5}x\d{3,5}$", normalized):
-            return normalized
+        size_match = re.fullmatch(r"(\d{3,5})x(\d{3,5})", normalized)
+        if size_match:
+            max_pixels = _DOUBAO_CUSTOM_SIZE_MAX_PIXELS.get(family)
+            if max_pixels is None:
+                return normalized
+
+            width = int(size_match.group(1))
+            height = int(size_match.group(2))
+            in_range = (
+                _DOUBAO_CUSTOM_SIZE_MIN_PIXELS <= width * height <= max_pixels
+                and width <= height * 16
+                and height <= width * 16
+            )
+            if in_range:
+                return normalized
+
+            logger.warning(
+                "[doubao] 模型族 %s 自定义尺寸 %s 超出官方像素或宽高比范围，已回退为 2K",
+                family,
+                normalized,
+            )
+            return "2K"
 
         size_map = {
             "1k": "1K",
@@ -519,6 +569,16 @@ class DoubaoProvider:
         if layer_decomposition:
             max_reference_images = 1
             logger.info("[doubao] 图层拆分已启用，参考图仅使用 1 张")
+        elif (
+            request_family in {"5.0-pro", "5.0-flash"}
+            and str(request_settings.get("background") or "").strip().lower()
+            == "transparent"
+        ):
+            max_reference_images = 1
+            logger.info(
+                "[doubao] 模型族 %s 透明背景图生图仅使用 1 张参考图",
+                request_family,
+            )
 
         force_b64 = (
             str(getattr(config, "image_input_mode", "auto")).lower() == "force_base64"
@@ -671,7 +731,7 @@ class DoubaoProvider:
 
         data_list = response_data.get("data") or []
         if isinstance(data_list, list):
-            for item in data_list:
+            for item_index, item in enumerate(data_list, 1):
                 if not isinstance(item, dict):
                     continue
                 # Check for per-image error
@@ -689,6 +749,19 @@ class DoubaoProvider:
                         friendly_message,
                     )
                     continue
+
+                ocr_info = item.get("text_recognition")
+                if ocr_info is not None:
+                    ocr_text = json.dumps(
+                        ocr_info, ensure_ascii=False, separators=(",", ":")
+                    )
+                    if len(ocr_text) > 4000:
+                        ocr_text = ocr_text[:4000] + "..."
+                    logger.info(
+                        "[doubao] 第 %d 项输出附带富文本 OCR: %s",
+                        item_index,
+                        ocr_text,
+                    )
                 url = item.get("url")
                 if isinstance(url, str) and url:
                     if client._request_has_proxy(request_config):
