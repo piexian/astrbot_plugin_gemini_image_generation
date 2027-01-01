@@ -544,3 +544,58 @@ async def test_http_download_failure_stops_provider_polling_before_next_candidat
     assert error.value.error_type == "outcome_unknown"
     assert error.value.retryable is False
     assert counts == {"a_post": 1, "b_post": 0, "download": 1}
+
+
+@pytest.mark.asyncio
+async def test_http_download_keeps_revised_prompt(tmp_path):
+    local_path = tmp_path / "downloaded.png"
+    local_path.write_bytes(_png_bytes())
+    client = _ImageClient([(str(local_path), str(local_path))])
+
+    urls, paths, text_content, _ = await OpenAIImagesProvider().parse_response(
+        client=client,
+        response_data={
+            "data": [
+                {
+                    "url": "http://image.test/generated.png",
+                    "revised_prompt": "修订后的手办提示词",
+                }
+            ]
+        },
+        session=object(),
+        http_status=200,
+        request_config=config(),
+    )
+
+    assert urls == [str(local_path)]
+    assert paths == [str(local_path)]
+    assert text_content == "修订提示词: 修订后的手办提示词"
+    assert len(client.download_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_malformed_url_scheme_handling_preserves_https_behavior():
+    client = _ImageClient([])
+    with pytest.raises(APIError) as error:
+        await OpenAIImagesProvider().parse_response(
+            client=client,
+            response_data={"data": [{"url": "http://[::1"}]},
+            session=object(),
+            http_status=200,
+            request_config=config(),
+        )
+    assert error.value.error_type == "outcome_unknown"
+    assert error.value.retryable is False
+    assert client.download_calls == []
+
+    https_client = _ImageClient([])
+    urls, paths, _, _ = await OpenAIImagesProvider().parse_response(
+        client=https_client,
+        response_data={"data": [{"url": "https://[::1"}]},
+        session=object(),
+        http_status=200,
+        request_config=config(),
+    )
+    assert urls == ["https://[::1"]
+    assert paths == []
+    assert https_client.download_calls == []

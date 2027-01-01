@@ -440,7 +440,18 @@ class OpenAIImagesProvider:
             if image_item.get("url"):
                 image_url = image_item["url"]
                 if isinstance(image_url, str) and image_url:
-                    if urlsplit(image_url).scheme.lower() == "http":
+                    try:
+                        is_http_url = urlsplit(image_url).scheme.lower() == "http"
+                    except ValueError as exc:
+                        if image_url.lstrip().lower().startswith("http://"):
+                            raise APIError(
+                                "图片链接无效，任务结果未知，已停止自动重试。",
+                                http_status,
+                                "outcome_unknown",
+                                retryable=False,
+                            ) from exc
+                        is_http_url = False
+                    if is_http_url:
                         # http 图片链接先在本机落盘，避免把直连地址交给下游平台。
                         _, image_path = await client._download_image(
                             image_url,
@@ -452,15 +463,14 @@ class OpenAIImagesProvider:
                         if image_path:
                             image_urls.append(image_path)
                             image_paths.append(image_path)
-                            continue
-                        raise APIError(
-                            "图片已生成但下载失败，已停止自动重试。",
-                            http_status,
-                            "outcome_unknown",
-                            retryable=False,
-                        )
-
-                    if client._request_has_proxy(request_config):
+                        else:
+                            raise APIError(
+                                "图片已生成但下载失败，已停止自动重试。",
+                                http_status,
+                                "outcome_unknown",
+                                retryable=False,
+                            )
+                    elif client._request_has_proxy(request_config):
                         _, image_path = await client._download_image(
                             image_url,
                             session,
@@ -472,8 +482,9 @@ class OpenAIImagesProvider:
                             image_urls.append(image_path)
                             image_paths.append(image_path)
                         continue
-                    image_urls.append(image_url)
-                    logger.debug(f"[openai_images] 图片 URL: {image_url[:80]}...")
+                    else:
+                        image_urls.append(image_url)
+                        logger.debug(f"[openai_images] 图片 URL: {image_url[:80]}...")
 
             # 处理 base64 图片
             elif "b64_json" in image_item:
