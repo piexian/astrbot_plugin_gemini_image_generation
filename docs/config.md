@@ -137,6 +137,8 @@ avatar / poster / wallpaper / card / mobile / figure / sticker
 | `enable_smart_retry` | `true` | 按错误类型智能重试；上游返回 `429` / `503` 时会遵循响应头 `Retry-After` 与 Google `RetryInfo.retryDelay` 冷却时间 |
 | `total_timeout` | `120` | 单次调用总超时，单位秒 |
 
+同一次调用在供应商候选之间共享这份总预算，切换候选不会重新计时；每个候选内部的重试也受当时的剩余预算限制。
+
 上游返回 `429` 或携带 `Retry-After` 的 `503` 且无法切换到未限流密钥时，重试退避会取默认退避与上游冷却时间的较大值；若所需等待时间已超过剩余超时预算，则立即停止重试并在失败提示中写明等待秒数，提示模型与用户在冷却期内不要立即重复调用。批量任务失败与内置限流兜底提示也会同步带出等待秒数。
 
 ## service_settings

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import date
 
@@ -185,3 +186,203 @@ async def test_candidate_polling_shares_total_timeout_across_candidates(
         )
 
     assert attempted == [("google#1", 10), ("google#2", 3)]
+
+
+@pytest.mark.asyncio
+async def test_http_failure_retry_timeout_falls_back_to_next_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = GeminiAPIClient(["fallback"])
+    first = _Candidate(
+        id="openai_images#1",
+        api_type="openai_images",
+        model="gpt-image-1",
+        settings={"api_keys": ["candidate-key"]},
+    )
+    second = _Candidate(
+        id="google#1",
+        api_type="google",
+        model="gemini-image",
+        settings={"api_keys": ["candidate-key"]},
+    )
+    client.set_provider_candidates([first, second])
+    original_config = ApiRequestConfig(model="", prompt="test", api_type="")
+    attempted: list[tuple[str, int | None]] = []
+    responses: list[object] = [
+        APIError("上游 504 timeout", 504, "timeout", retryable=None),
+        asyncio.TimeoutError("socket read timeout"),
+    ]
+    perform_calls = 0
+
+    async def get_session(_proxy):
+        return object()
+
+    async def perform(*_args, **_kwargs):
+        nonlocal perform_calls
+        perform_calls += 1
+        response = responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(client, "_get_session", get_session)
+    monkeypatch.setattr(client, "_perform_request", perform)
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", no_sleep)
+
+    async def fake_generate_image_single(**kwargs):
+        candidate_id = kwargs["config"].candidate_id
+        attempted.append((candidate_id, kwargs.get("max_total_time")))
+        if candidate_id == first.id:
+            return await client._make_request(
+                "https://provider.test/v1",
+                {},
+                {},
+                "openai_images",
+                "gpt-image-1",
+                max_retries=2,
+                total_timeout=1,
+                max_total_time=kwargs["max_total_time"],
+                config=kwargs["config"],
+            )
+        return (["fallback-image"], [], None, None)
+
+    client._generate_image_single = fake_generate_image_single  # type: ignore[method-assign]
+
+    result = await client._generate_image_with_candidates(
+        original_config,
+        max_retries=2,
+        total_timeout=1,
+        max_total_time=10,
+    )
+
+    assert result[0] == ["fallback-image"]
+    assert [candidate_id for candidate_id, _ in attempted] == [first.id, second.id]
+    assert all(remaining is not None and remaining > 0 for _, remaining in attempted)
+    assert perform_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_first_transport_timeout_still_stops_candidate_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = GeminiAPIClient(["fallback"])
+    first = _Candidate(
+        id="openai_images#1",
+        api_type="openai_images",
+        model="gpt-image-1",
+        settings={"api_keys": ["candidate-key"]},
+    )
+    second = _Candidate(
+        id="google#1",
+        api_type="google",
+        model="gemini-image",
+        settings={"api_keys": ["candidate-key"]},
+    )
+    client.set_provider_candidates([first, second])
+    original_config = ApiRequestConfig(model="", prompt="test", api_type="")
+    attempted: list[str] = []
+    perform_calls = 0
+
+    async def get_session(_proxy):
+        return object()
+
+    async def perform(*_args, **_kwargs):
+        nonlocal perform_calls
+        perform_calls += 1
+        raise asyncio.TimeoutError("socket read timeout")
+
+    monkeypatch.setattr(client, "_get_session", get_session)
+    monkeypatch.setattr(client, "_perform_request", perform)
+
+    async def fake_generate_image_single(**kwargs):
+        attempted.append(kwargs["config"].candidate_id)
+        if kwargs["config"].candidate_id == first.id:
+            return await client._make_request(
+                "https://provider.test/v1",
+                {},
+                {},
+                "openai_images",
+                "gpt-image-1",
+                max_retries=3,
+                total_timeout=1,
+                max_total_time=10,
+                config=kwargs["config"],
+            )
+        return (["must-not-be-used"], [], None, None)
+
+    client._generate_image_single = fake_generate_image_single  # type: ignore[method-assign]
+
+    with pytest.raises(APIError) as exc_info:
+        await client._generate_image_with_candidates(
+            original_config,
+            max_retries=3,
+            total_timeout=1,
+            max_total_time=10,
+        )
+
+    assert exc_info.value.error_type == "outcome_unknown"
+    assert attempted == [first.id]
+    assert perform_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_framework_cancellation_still_stops_candidate_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = GeminiAPIClient(["fallback"])
+    first = _Candidate(
+        id="openai_images#1",
+        api_type="openai_images",
+        model="gpt-image-1",
+        settings={"api_keys": ["candidate-key"]},
+    )
+    second = _Candidate(
+        id="google#1",
+        api_type="google",
+        model="gemini-image",
+        settings={"api_keys": ["candidate-key"]},
+    )
+    client.set_provider_candidates([first, second])
+    original_config = ApiRequestConfig(model="", prompt="test", api_type="")
+    attempted: list[str] = []
+
+    async def get_session(_proxy):
+        return object()
+
+    async def perform(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(client, "_get_session", get_session)
+    monkeypatch.setattr(client, "_perform_request", perform)
+
+    async def fake_generate_image_single(**kwargs):
+        attempted.append(kwargs["config"].candidate_id)
+        if kwargs["config"].candidate_id == first.id:
+            return await client._make_request(
+                "https://provider.test/v1",
+                {},
+                {},
+                "openai_images",
+                "gpt-image-1",
+                max_retries=3,
+                total_timeout=1,
+                max_total_time=10,
+                config=kwargs["config"],
+            )
+        return (["must-not-be-used"], [], None, None)
+
+    client._generate_image_single = fake_generate_image_single  # type: ignore[method-assign]
+
+    with pytest.raises(APIError) as exc_info:
+        await client._generate_image_with_candidates(
+            original_config,
+            max_retries=3,
+            total_timeout=1,
+            max_total_time=10,
+        )
+
+    assert exc_info.value.error_type == "cancelled"
+    assert attempted == [first.id]

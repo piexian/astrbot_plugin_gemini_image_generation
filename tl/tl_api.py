@@ -1263,6 +1263,23 @@ class GeminiAPIClient:
         rate_limited_keys: set[str] = set()
         key_scope = config.candidate_id if config and config.candidate_id else api_type
 
+        def can_failover_after_http_response(error: APIError | None) -> bool:
+            return (
+                error is not None
+                and isinstance(error.status_code, int)
+                and error.error_type not in {"cancelled", "outcome_unknown"}
+            )
+
+        def candidate_failover_error(previous_error: APIError, reason: str) -> APIError:
+            return APIError(
+                f"{previous_error.message}（{reason}，切换下一候选）",
+                previous_error.status_code,
+                "api_error",
+                previous_error.error_code,
+                retryable=False,
+                retry_after=previous_error.retry_after,
+            )
+
         async def rotate_key_if_possible(err: APIError) -> str | None:
             """在可用多 Key 且错误可能与 Key 相关时轮换，并更新 headers。"""
             if not enable_smart_retry or self._candidate_key_count(key_scope) <= 1:
@@ -1352,6 +1369,25 @@ class GeminiAPIClient:
         for attempt in range(effective_max_retries):
             if effective_deadline is not None:
                 remaining = effective_deadline - loop.time()
+                previous_error = last_error
+                # 避免单调时钟的微小浮点抖动把完整预算误判为不足。
+                if (
+                    attempt > 0
+                    and previous_error is not None
+                    and remaining < base_timeout_int - 0.01
+                    and can_failover_after_http_response(previous_error)
+                ):
+                    logger.warning(
+                        "明确 HTTP 失败后的重试预算不足，切换下一候选: "
+                        "remaining=%.1fs base_timeout=%ss status=%s",
+                        max(remaining, 0.0),
+                        base_timeout_int,
+                        previous_error.status_code,
+                    )
+                    raise candidate_failover_error(
+                        previous_error,
+                        f"剩余总预算 {max(remaining, 0.0):.1f} 秒不足以完成重试",
+                    ) from None
                 if remaining <= 0:
                     timeout_msg = "图像生成时间过长，已超时。"
                     raise APIError(timeout_msg, None, "timeout") from None
@@ -1459,17 +1495,34 @@ class GeminiAPIClient:
                         )
                         and not isinstance(e, aiohttp.ClientConnectorError)
                     ):
-                        logger.warning(
-                            "传输异常按 outcome_unknown 处理: %s: %s",
-                            type(e).__name__,
-                            redact_text(str(e))[:240],
-                        )
-                        err = APIError(
-                            "生图连接中断，任务结果未知，已停止自动重试。",
-                            status_code,
-                            "outcome_unknown",
-                            retryable=False,
-                        )
+                        previous_error = last_error
+                        if (
+                            attempt > 0
+                            and previous_error is not None
+                            and can_failover_after_http_response(previous_error)
+                        ):
+                            logger.warning(
+                                "明确 HTTP 失败后的重试传输中断，切换下一候选: "
+                                "status=%s error=%s",
+                                previous_error.status_code,
+                                redact_text(str(e))[:240],
+                            )
+                            raise candidate_failover_error(
+                                previous_error,
+                                "后续重试传输超时或中断",
+                            ) from e
+                        else:
+                            logger.warning(
+                                "传输异常按 outcome_unknown 处理: %s: %s",
+                                type(e).__name__,
+                                redact_text(str(e))[:240],
+                            )
+                            err = APIError(
+                                "生图连接中断，任务结果未知，已停止自动重试。",
+                                status_code,
+                                "outcome_unknown",
+                                retryable=False,
+                            )
 
                 # 首先检查是否为不可重试错误
                 if not is_retryable(err):

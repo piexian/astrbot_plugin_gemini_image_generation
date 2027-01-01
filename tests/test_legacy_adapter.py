@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -12,6 +13,7 @@ from tl.core.models import Job
 from tl.core.requests import GenerationRequest, ProviderAttempt
 from tl.core.router import ProviderCandidate, ProviderRouter
 from tl.core.states import JobState
+from tl.tl_api import GeminiAPIClient
 
 
 class FakeClient:
@@ -631,3 +633,85 @@ async def test_api_error_preserves_outcome_unknown_for_router_terminal_detection
     assert isinstance(cause, LegacyProviderError)
     assert cause.details["error_type"] == "outcome_unknown"
     assert cause.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_http_retry_budget_failure_falls_back_through_v2_legacy_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    legacy_client = GeminiAPIClient(["key-a"])
+    responses: list[object] = [
+        APIError("上游 504 timeout", 504, "timeout", retryable=None),
+        asyncio.TimeoutError("socket read timeout"),
+    ]
+    perform_calls = 0
+
+    async def get_session(_proxy):
+        return object()
+
+    async def perform(*_args, **_kwargs):
+        nonlocal perform_calls
+        perform_calls += 1
+        response = responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(legacy_client, "_get_session", get_session)
+    monkeypatch.setattr(legacy_client, "_perform_request", perform)
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", no_sleep)
+
+    class RetryingLegacyClient:
+        async def generate_image(self, config, **kwargs):
+            return await legacy_client._make_request(
+                "https://provider.test/v1",
+                {},
+                {},
+                "openai_images",
+                "gpt-image-1",
+                max_retries=kwargs["max_retries"],
+                total_timeout=kwargs["total_timeout"],
+                per_retry_timeout=kwargs["per_retry_timeout"],
+                max_total_time=kwargs["max_total_time"],
+                config=config,
+            )
+
+    fallback_client = FakeClient((["fallback-image"], [], None, None))
+    router = ProviderRouter(
+        [
+            ProviderCandidate(
+                LegacyClientAdapter(
+                    RetryingLegacyClient(),
+                    provider="openai_images",
+                    model="gpt-image-1",
+                    candidate_id="first",
+                ),
+                "first",
+            ),
+            ProviderCandidate(
+                LegacyClientAdapter(
+                    fallback_client,
+                    provider="google",
+                    model="gemini-image",
+                    candidate_id="second",
+                ),
+                "second",
+            ),
+        ],
+        max_attempts=1,
+        backoff=0,
+    )
+
+    result = await router.execute(
+        make_request(metadata={"max_attempts_per_key": 2, "total_timeout": 1}),
+        deadline_at=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+
+    assert result.artifacts == ("fallback-image",)
+    assert result.provider == "google"
+    assert result.candidate_id == "second"
+    assert perform_calls == 2
+    assert len(fallback_client.calls) == 1
