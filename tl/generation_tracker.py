@@ -234,6 +234,7 @@ async def record_generation_success(
     )
     try:
         image_files: list[str] = []
+        archive_failed = False
         archive_note = ""
         archive_attempted = bool(delivered) and archive_images_fn is not None
         if archive_attempted and archive_images_fn is not None:
@@ -254,6 +255,7 @@ async def record_generation_success(
                         image_urls, image_paths, **archive_options
                     )
             except Exception as archive_error:
+                archive_failed = True
                 # 图片仍按原始来源发送，归档失败只降级为部分成功。
                 archive_note = (
                     f"{type(archive_error).__name__}: {archive_error}".strip()
@@ -282,7 +284,8 @@ async def record_generation_success(
                     await tracker.update(job_id, source_urls=source_urls, stats=stats)
                 return
             status = "succeeded" if len(image_files) >= target else "partial_success"
-            image_files = image_files[:target]
+            if not archive_failed:
+                image_files = image_files[:target]
         else:
             if not delivered and not text_content:
                 await tracker.fail(job_id, error="供应商未返回图片或文本内容")
@@ -430,11 +433,13 @@ class GenerationTracker:
         try:
             await asyncio.shield(write)
         except asyncio.CancelledError:
-            # 写盘线程已提交：等它结束再退出，避免锁释放后与 close 的保存并发。
-            try:
-                await write
-            except asyncio.CancelledError:
-                pass
+            # 取消后仍等写盘线程真正结束再释放外层锁；后续取消只命中新的 shield 包装层，不传导给 write。
+            while not write.done():
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    continue
+            write.result()
             raise
 
     def import_legacy(self, records: list[dict[str, Any]]) -> int:
