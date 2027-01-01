@@ -599,7 +599,7 @@ class DoubaoProvider:
             log_prefix="[doubao] ",
         )
 
-        for image_input in image_inputs:
+        for image_input in image_inputs[:max_reference_images]:
             image_str = str(image_input).strip()
             if not image_str:
                 continue
@@ -613,8 +613,7 @@ class DoubaoProvider:
             )
             if result:
                 processed_images.append(result)
-            if len(processed_images) >= max_reference_images:
-                break
+
         if not processed_images:
             return None
 

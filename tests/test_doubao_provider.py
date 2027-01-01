@@ -499,21 +499,45 @@ async def test_seedream_5_transparent_falls_back_when_references_are_invalid(
 
 
 @pytest.mark.asyncio
-async def test_seedream_5_transparent_uses_next_valid_reference() -> None:
-    with patch("tl.api.doubao.logger") as logger:
+async def test_seedream_5_transparent_does_not_read_beyond_reference_cap() -> None:
+    async def fake_reference_data_uri(
+        client: Any,
+        config: ApiRequestConfig,
+        image_str: str,
+        **kwargs: Any,
+    ) -> str | None:
+        if "second" in image_str:
+            raise APIError(
+                "force_base64 decode failed",
+                None,
+                "APIError",
+                "InvalidImage",
+                retryable=False,
+            )
+        return None
+
+    with (
+        patch(
+            "tl.api.doubao.reference_data_uri",
+            new_callable=AsyncMock,
+            side_effect=fake_reference_data_uri,
+        ),
+        patch("tl.api.doubao.logger") as logger,
+    ):
         payload = await _prepare_payload(
             "doubao-seedream-5-0-pro-260628",
-            references=["", "https://example.com/good.png"],
+            references=[
+                "https://example.com/first-bad.png",
+                "https://example.com/second.png",
+            ],
             settings={"background": "transparent", "output_format": "jpeg"},
         )
 
-    assert payload["image"] == "https://example.com/good.png"
-    assert payload["background"] == "transparent"
-    assert payload["output_format"] == "png"
-    info_messages = _call_strings(logger.info.call_args_list)
-    assert any(
-        "透明背景图生图仅使用 1 张参考图" in message for message in info_messages
-    )
+    assert not payload.get("image")
+    assert payload["background"] == "opaque"
+    assert payload["output_format"] == "jpeg"
+    warnings = _call_strings(logger.warning.call_args_list)
+    assert any("不支持文生透明背景" in message for message in warnings)
 
 
 @pytest.mark.asyncio
