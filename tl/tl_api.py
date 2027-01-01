@@ -12,9 +12,12 @@ import base64
 import json
 import os
 import re
+import time
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -51,6 +54,16 @@ _DURATION_MILLIS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*ms\s*$", re.IGNORECASE)
 _DURATION_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
 _MAX_DOWNLOAD_IMAGE_BYTES = 50 * 1024 * 1024
 _MAX_ERROR_BODY_PREVIEW_BYTES = 4096
+_TEMP_DOWNLOAD_MAX_AGE_SECONDS = 6 * 3600
+
+
+def _cleanup_stale_temp_downloads(dl_dir: Path) -> None:
+    cutoff = time.time() - _TEMP_DOWNLOAD_MAX_AGE_SECONDS
+    with suppress(OSError):
+        for path in dl_dir.iterdir():
+            with suppress(OSError):
+                if path.is_file() and path.stat().st_mtime < cutoff:
+                    path.unlink(missing_ok=True)
 
 
 async def _read_download_error_preview(response: aiohttp.ClientResponse) -> str:
@@ -268,10 +281,7 @@ except ImportError:
     from pathlib import Path
 
     async def save_base64_image(
-        base64_data: str,
-        image_format: str = "png",
-        *,
-        protect_paths: set[str] | None = None,
+        base64_data: str, image_format: str = "png"
     ) -> str | None:
         """占位符函数"""
         return None
@@ -282,9 +292,7 @@ except ImportError:
         target_path: Path | None = None,
         *,
         max_bytes: int | None = None,
-        protect_paths: set[str] | None = None,
     ) -> str | None:
-        """占位符函数"""
         return None
 
     async def resolve_image_source_to_path(
@@ -2308,15 +2316,15 @@ class GeminiAPIClient:
         use_cache: bool = False,
         proxy: str | None | object = _DOWNLOAD_PROXY_DEFAULT,
         request_config: ApiRequestConfig | None = None,
-        protect_paths: set[str] | None = None,
     ) -> tuple[str | None, str | None]:
-        """下载并保存图像，可选择是否使用缓存（默认关闭以避免返回旧图）"""
-        cleaned_url = (
-            image_url.strip().replace("&amp;", "&")
-            if isinstance(image_url, str)
-            else image_url
-        )
+        """把下载的图片保存到独立目录，避免容量清理删除待交付的文件。"""
+        cleaned_url = image_url.strip().replace("&amp;", "&")
         parsed = urllib.parse.urlparse(cleaned_url)
+        max_bytes = (
+            _MAX_DOWNLOAD_IMAGE_BYTES
+            if cleaned_url.lower().startswith("http://")
+            else None
+        )
         is_http = parsed.scheme in {"http", "https"}
         cache_key = None
 
@@ -2369,7 +2377,9 @@ class GeminiAPIClient:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 break
+            attempt_deadline = min(deadline, loop.time() + attempt_timeout)
             saved_candidate: str | None = None
+            delivered = False
             try:
                 logger.debug(
                     "正在下载图像: %s 尝试 %s/%s",
@@ -2386,7 +2396,7 @@ class GeminiAPIClient:
 
                 # aiohttp 可能把超时向上取整，外层用绝对截止时间限制下载和写盘。
                 async with (
-                    asyncio.timeout_at(deadline),
+                    asyncio.timeout_at(attempt_deadline),
                     session.get(
                         cleaned_url,
                         timeout=aiohttp.ClientTimeout(
@@ -2488,24 +2498,21 @@ class GeminiAPIClient:
                             continue
                         return None, None
 
-                    is_http_download = cleaned_url.lower().startswith("http://")
-                    content_length = response.headers.get("Content-Length")
-                    try:
-                        content_length_exceeds_limit = (
-                            is_http_download
-                            and content_length is not None
-                            and int(content_length) > _MAX_DOWNLOAD_IMAGE_BYTES
-                        )
-                    except (TypeError, ValueError):
-                        content_length_exceeds_limit = False
-                    if content_length_exceeds_limit:
-                        logger.debug(
-                            "下载图像超过大小上限: url=%s content_length=%s limit=%s",
-                            redact_url(cleaned_url),
-                            content_length,
-                            _MAX_DOWNLOAD_IMAGE_BYTES,
-                        )
-                        return None, None
+                    if max_bytes is not None:
+                        try:
+                            content_length = int(
+                                response.headers.get("Content-Length", "0")
+                            )
+                        except (TypeError, ValueError):
+                            content_length = 0
+                        if content_length > max_bytes:
+                            logger.debug(
+                                "下载图像超过大小上限: url=%s content_length=%s limit=%s",
+                                redact_url(cleaned_url),
+                                content_length,
+                                max_bytes,
+                            )
+                            return None, None
 
                     content_type = response.headers.get("Content-Type", "")
 
@@ -2514,31 +2521,29 @@ class GeminiAPIClient:
                     else:
                         image_format = "png"
 
-                    max_bytes = _MAX_DOWNLOAD_IMAGE_BYTES if is_http_download else None
+                    dl_dir = get_plugin_data_dir() / "temp_downloads"
+                    dl_dir.mkdir(parents=True, exist_ok=True)
+                    _cleanup_stale_temp_downloads(dl_dir)
+                    target_path = dl_dir / f"{uuid.uuid4().hex}.{image_format}"
                     saved_candidate = await save_image_stream(
                         response.content,
                         image_format,
+                        target_path=target_path,
                         max_bytes=max_bytes,
-                        protect_paths=protect_paths,
                     )
                 if saved_candidate is not None:
-                    if loop.time() >= deadline:
-                        try:
-                            Path(saved_candidate).unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                    if loop.time() >= attempt_deadline:
                         return None, None
+                    delivered = True
                     return saved_candidate, saved_candidate
             except aiohttp.ClientError as e:
                 logger.error("下载图像发生网络异常: %s", redact_text(str(e))[:240])
             except Exception as e:
                 logger.error("下载图像失败: %s", redact_text(str(e))[:240])
-
-            if saved_candidate is not None:
-                try:
-                    Path(saved_candidate).unlink(missing_ok=True)
-                except OSError:
-                    pass
+            finally:
+                if saved_candidate is not None and not delivered:
+                    with suppress(OSError):
+                        Path(saved_candidate).unlink(missing_ok=True)
 
             if attempt < max_retries:
                 await asyncio.sleep(retry_interval * attempt)

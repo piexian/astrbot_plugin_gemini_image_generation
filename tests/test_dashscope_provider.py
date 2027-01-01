@@ -34,13 +34,7 @@ class _FakeClient:
         return None
 
     async def _download_image(
-        self,
-        url,
-        session,
-        use_cache=False,
-        proxy=None,
-        request_config=None,
-        protect_paths=None,
+        self, url, session, use_cache=False, proxy=None, request_config=None
     ):  # noqa: ANN001
         self.downloaded.append(url)
         if self.download_error:

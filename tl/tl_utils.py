@@ -117,10 +117,7 @@ def set_image_cache_max_size_mb(value: float) -> None:
 
 
 def cleanup_image_cache_by_size(
-    images_dir: Path | None = None,
-    max_size_mb: float | None = None,
-    *,
-    exclude_paths: set[Path] | None = None,
+    images_dir: Path | None = None, max_size_mb: float | None = None
 ) -> None:
     """按容量清理生成图保留区：超过上限时从最旧文件开始删除，释放约 30% 空间。
 
@@ -145,8 +142,6 @@ def cleanup_image_cache_by_size(
         released = 0
         removed = 0
         for file_path in files:
-            if exclude_paths and file_path in exclude_paths:
-                continue
             try:
                 size = file_path.stat().st_size
                 file_path.unlink()
@@ -167,22 +162,18 @@ def _image_save_dir() -> Path:
 
 
 def _build_image_path(
-    image_format: str = "png",
-    prefix: str = "gemini_advanced_image",
-    *,
-    protect_paths: set[str] | None = None,
+    image_format: str = "png", prefix: str = "gemini_advanced_image"
 ) -> Path:
     """生成规范的图片路径，避免重复逻辑"""
     # 生成图需要保留供发送与复用，按保存目录做容量自清理；
     # AstrBot 临时目录没有防清理机制，不适合存放待发送的生成图
-    exclude = {Path(path) for path in protect_paths} if protect_paths else None
     images_dir = _image_save_dir()
     images_dir.mkdir(parents=True, exist_ok=True)
     if current_session_image_dir() is not None:
         # 工作区按全部会话目录总量管理，避免按会话独立累积
-        cleanup_session_images_by_size(_image_cache_max_size_mb, exclude_paths=exclude)
+        cleanup_session_images_by_size(_image_cache_max_size_mb)
     else:
-        cleanup_image_cache_by_size(images_dir, exclude_paths=exclude)
+        cleanup_image_cache_by_size(images_dir)
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
     unique_suffix = uuid4().hex[:6]
@@ -293,12 +284,9 @@ async def save_image_stream(
     target_path: Path | None = None,
     *,
     max_bytes: int | None = None,
-    protect_paths: set[str] | None = None,
 ) -> str | None:
     """分块保存图片，在写入会超出字节上限的分块前停止并清理文件。"""
-    file_path = target_path or _build_image_path(
-        image_format, protect_paths=protect_paths
-    )
+    file_path = target_path or _build_image_path(image_format)
     partial_path = None
     try:
         file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -364,12 +352,7 @@ class _LRUCache(OrderedDict):
 _base64_image_cache: _LRUCache = _LRUCache(maxsize=_BASE64_CACHE_MAX_SIZE)
 
 
-async def save_base64_image(
-    base64_data: str,
-    image_format: str = "png",
-    *,
-    protect_paths: set[str] | None = None,
-) -> str | None:
+async def save_base64_image(base64_data: str, image_format: str = "png") -> str | None:
     """
     保存base64图像数据到文件
 
@@ -401,7 +384,7 @@ async def save_base64_image(
             del _base64_image_cache[cache_key]
 
     try:
-        file_path = _build_image_path(image_format, protect_paths=protect_paths)
+        file_path = _build_image_path(image_format)
 
         # 去掉空白并按块解码，避免一次性占用过大内存
         # 一次性解码完整数据，若失败则宽松清洗后再试

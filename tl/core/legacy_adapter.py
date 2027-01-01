@@ -164,7 +164,7 @@ class LegacyClientAdapter:
             return await self._send_filling(request, attempt, body_factory)
         config = body_factory()
         remaining = _remaining(attempt.deadline_at, None)
-        response, _ = await self._generate(request, config, remaining, attempt=attempt)
+        response = await self._generate(request, config, remaining, attempt=attempt)
         # config 随返回值传出：client 在其上回写 successful_*，供 parse_response 标注。
         return response, config
 
@@ -176,8 +176,8 @@ class LegacyClientAdapter:
         *,
         attempt: ProviderAttempt,
         allow_router_failover: bool = True,
-    ) -> tuple[Any, Any]:
-        """按剩余时限生成图片，并返回响应和本轮实际使用的客户端。"""
+    ) -> Any:
+        """按剩余 deadline 换算超时后调用 legacy client 一次；APIError 转不可重试错误。"""
 
         configured_retries = int(
             (request.metadata or {}).get("max_attempts_per_key", _LEGACY_MAX_RETRIES)
@@ -200,7 +200,7 @@ class LegacyClientAdapter:
         )
         try:
             client = self._resolve_client()
-            response = await client.generate_image(
+            return await client.generate_image(
                 config,
                 max_retries=max_retries,
                 total_timeout=total_timeout,
@@ -215,7 +215,6 @@ class LegacyClientAdapter:
                     and bool(attempt.context.get("has_next_candidate", False))
                 ),
             )
-            return response, client
         except APIError as error:
             # legacy client 内部已按密钥重试并做过候选回退，这里转为不可
             # 重试错误：Router 不再重复一轮，直接 fallback 到下一候选。
@@ -247,11 +246,9 @@ class LegacyClientAdapter:
         paths: list[str] = []
         texts: list[str] = []
         collected: dict[str, str | None] = {}
-        collected_source_for_item: dict[str, str] = {}
-        collected_items_by_source: dict[str, str] = {}
+        collected_sources: set[str] = set()
         config: Any = None
         fill_error: str | None = None
-        consecutive_replace_only_rounds = 0
         while len(collected) < target:
             first_round = config is None
             round_config = body_factory()
@@ -266,7 +263,7 @@ class LegacyClientAdapter:
                 remaining,
             )
             if first_round:
-                response, client = await self._generate(
+                response = await self._generate(
                     request, round_config, remaining, attempt=attempt
                 )
             else:
@@ -276,7 +273,7 @@ class LegacyClientAdapter:
                         fill_error = "已临近总时限，未能补足张数"
                         break
                 try:
-                    response, client = await asyncio.wait_for(
+                    response = await asyncio.wait_for(
                         self._generate(
                             request,
                             round_config,
@@ -289,87 +286,45 @@ class LegacyClientAdapter:
                 except Exception as error:
                     fill_error = self._fill_error_text(error)
                     break
-            source_map = getattr(round_config, "http_download_source_urls", None)
-            if not isinstance(source_map, dict):
-                source_map = {}
             round_urls, round_paths, round_text, _signature = response
-            round_items = list(
-                dict.fromkeys(
-                    str(item)
-                    for item in (*(round_urls or ()), *(round_paths or ()))
-                    if item
-                )
+            returned = dict.fromkeys(
+                str(item)
+                for item in (*(round_urls or ()), *(round_paths or ()))
+                if item
             )
-            round_id = round_config.successful_candidate_id or self._candidate_id
-            fresh: list[tuple[str, str]] = []
-            round_seen_sources: set[str] = set()
-            replaced_items: list[tuple[str, str]] = []
-            discard_items: list[str] = []
-            for item in round_items:
+            source_map = getattr(round_config, "http_download_source_urls", None) or {}
+            seen_round_sources: set[str] = set()
+            fresh: list[str] = []
+            for item in returned:
                 if item in collected:
-                    round_seen_sources.add(collected_source_for_item[item])
                     continue
                 source_key = source_map.get(item, item)
-                if source_key in round_seen_sources:
-                    discard_items.append(item)
-                    continue
-                round_seen_sources.add(source_key)
-                old_item = collected_items_by_source.get(source_key)
-                if old_item is None and len(fresh) < target - len(collected):
-                    fresh.append((item, source_key))
-                elif (
-                    old_item is not None
-                    and not item.startswith(("http://", "https://"))
-                    and not old_item.startswith(("http://", "https://"))
-                    and not Path(old_item).exists()
-                ):
-                    replaced_items.append((old_item, item))
-                else:
-                    discard_items.append(item)
-
-            # 缓存清理可能已删除首份文件，同源副本只替换原位置，不增加张数。
-            for old_item, item in replaced_items:
-                source_key = collected_source_for_item.pop(old_item)
-                collected.pop(old_item, None)
-                collected[item] = round_id
-                collected_source_for_item[item] = source_key
-                collected_items_by_source[source_key] = item
-                for items in (urls, paths):
-                    for index, value in enumerate(items):
-                        if value == old_item:
-                            items[index] = item
-
-            url_items = {str(item) for item in round_urls or ()}
-            for item, source_key in fresh:
-                (urls if item in url_items else paths).append(item)
-                collected[item] = round_id
-                collected_source_for_item[item] = source_key
-                collected_items_by_source[source_key] = item
-
-            for item in discard_items:
                 if (
-                    item not in source_map
-                    or item in collected
-                    or item.startswith(("http://", "https://"))
+                    source_key not in collected_sources
+                    and source_key not in seen_round_sources
+                    and len(fresh) < target - len(collected)
                 ):
-                    continue
-                try:
-                    Path(item).unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.debug(
-                        "清理未交付的下载图片失败: path=%s error=%s", item, exc
-                    )
-
-            if not fresh and not replaced_items:
+                    fresh.append(item)
+                    seen_round_sources.add(source_key)
+                elif item in source_map and item not in fresh:
+                    try:
+                        Path(item).unlink(missing_ok=True)
+                    except OSError as exc:
+                        logger.debug(
+                            "清理未交付的下载图片失败: path=%s error=%s", item, exc
+                        )
+            if not fresh:
                 if first_round:
                     # 首轮就没有图：交回原始响应，由 parse_response 按单次调用判定。
                     return response, round_config
                 fill_error = "供应商未返回新的图片"
                 break
-            if not fresh and replaced_items:
-                consecutive_replace_only_rounds += 1
-            else:
-                consecutive_replace_only_rounds = 0
+            url_items = {str(item) for item in round_urls or ()}
+            round_id = round_config.successful_candidate_id or self._candidate_id
+            for item in fresh:
+                (urls if item in url_items else paths).append(item)
+                collected[item] = round_id
+            collected_sources.update(seen_round_sources)
             if round_text:
                 texts.append(str(round_text))
             config = round_config
@@ -383,9 +338,6 @@ class LegacyClientAdapter:
             await emit_generation_count(
                 len(collected), self._progress_stats(round_config)
             )
-            if consecutive_replace_only_rounds >= 2:
-                fill_error = "供应商未返回足够的新图片"
-                break
         if fill_error:
             logger.info(
                 "legacy 候选 %s/%s 补足提前结束（%s/%s 张）: %s",

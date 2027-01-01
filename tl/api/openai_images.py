@@ -41,8 +41,13 @@ _SIZE_MAP_GPT_IMAGE: dict[str, str] = {
 }
 
 
-def _normalize_download_url(url: str) -> str:
-    return url.strip().replace("&amp;", "&")
+def _http_source_key(url: str) -> str:
+    clean = url.replace("&amp;", "&")
+    try:
+        parts = urlsplit(clean.strip())
+        return parts._replace(fragment="").geturl()
+    except ValueError:
+        return clean
 
 
 def _is_gpt_image_model(model: str) -> bool:
@@ -387,25 +392,18 @@ class OpenAIImagesProvider:
         text_content = None
         thought_signature = None
         saved_download_paths: list[str] = []
-        protected_paths: list[str] = []
         seen_download_urls: set[str] = set()
-        source_map: dict[str, str] = {}
-        if request_config is not None:
-            request_map = getattr(request_config, "http_download_source_urls", None)
-            if not isinstance(request_map, dict):
-                request_map = {}
-                request_config.http_download_source_urls = request_map
-            source_map = request_map
+        source_map = getattr(request_config, "http_download_source_urls", None)
+        if not isinstance(source_map, dict):
+            source_map = {}
+            if request_config is not None:
+                request_config.http_download_source_urls = source_map
+        # 候选配置是浅拷贝，原地更新才能让补图调用方读到本轮来源。
         source_map.clear()
 
-        def record_download(path: str, url: str) -> None:
-            saved_download_paths.append(path)
-            protected_paths.append(path)
-            source_map[str(path)] = url
-
         def cleanup_saved_downloads() -> None:
+            source_map.clear()
             for path in saved_download_paths:
-                source_map.pop(str(path), None)
                 try:
                     Path(path).unlink(missing_ok=True)
                 except OSError as cleanup_exc:
@@ -414,7 +412,6 @@ class OpenAIImagesProvider:
                         path,
                         cleanup_exc,
                     )
-            saved_download_paths.clear()
 
         # ---------- 解析 usage ----------
         usage = response_data.get("usage")
@@ -488,9 +485,9 @@ class OpenAIImagesProvider:
                             ) from exc
                         is_http_url = False
                     if is_http_url:
-                        clean_http_url = _normalize_download_url(image_url)
-                        if clean_http_url not in seen_download_urls:
-                            seen_download_urls.add(clean_http_url)
+                        source_key = _http_source_key(image_url)
+                        if source_key not in seen_download_urls:
+                            seen_download_urls.add(source_key)
                             # 下载器会自行还原转义，归一化后的链接只用于标识来源。
                             _, image_path = await client._download_image(
                                 image_url,
@@ -498,7 +495,6 @@ class OpenAIImagesProvider:
                                 use_cache=False,
                                 request_config=request_config,
                                 proxy=client._request_http_proxy(request_config),
-                                protect_paths=set(protected_paths),
                             )
                             if not image_path:
                                 raise APIError(
@@ -507,9 +503,10 @@ class OpenAIImagesProvider:
                                     "outcome_unknown",
                                     retryable=False,
                                 )
-                            record_download(image_path, clean_http_url)
                             image_urls.append(image_path)
                             image_paths.append(image_path)
+                            saved_download_paths.append(image_path)
+                            source_map[str(image_path)] = source_key
                     elif client._request_has_proxy(request_config):
                         _, image_path = await client._download_image(
                             image_url,
@@ -517,13 +514,11 @@ class OpenAIImagesProvider:
                             use_cache=False,
                             request_config=request_config,
                             proxy=client._request_http_proxy(request_config),
-                            protect_paths=set(protected_paths),
                         )
                         if image_path:
                             image_urls.append(image_path)
                             image_paths.append(image_path)
                             saved_download_paths.append(image_path)
-                            protected_paths.append(image_path)
                         continue
                     else:
                         image_urls.append(image_url)
@@ -532,11 +527,7 @@ class OpenAIImagesProvider:
                 elif not image_url and "b64_json" in image_item:
                     b64_data = image_item["b64_json"]
                     if isinstance(b64_data, str) and b64_data:
-                        image_path = await save_base64_image(
-                            b64_data,
-                            save_ext,
-                            protect_paths=set(protected_paths),
-                        )
+                        image_path = await save_base64_image(b64_data, save_ext)
                         if not image_path:
                             raise APIError(
                                 "图片已生成但保存失败，已停止自动重试。",
@@ -546,7 +537,6 @@ class OpenAIImagesProvider:
                             )
                         image_urls.append(image_path)
                         image_paths.append(image_path)
-                        protected_paths.append(image_path)
                         logger.debug(
                             f"[openai_images] base64 图片 ({save_ext}): {len(b64_data)} 字节"
                         )

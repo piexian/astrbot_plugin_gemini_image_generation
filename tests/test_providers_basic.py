@@ -47,7 +47,6 @@ class _BaseFakeClient:
         use_cache: bool = False,
         proxy: Any = None,
         request_config: Any = None,
-        protect_paths: set[str] | None = None,
     ) -> tuple[str | None, str]:
         self.downloaded.append(url)
         return None, f"/tmp/dl_{len(self.downloaded)}.png"

@@ -593,12 +593,15 @@ async def test_fill_image_count_deduplicates_and_truncates():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("with_new_image", [False, True])
 async def test_fill_image_count_deduplicates_http_source_across_rounds(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, with_new_image
 ):
     client = GeminiAPIClient([])
-    a, b = "http://img/a.png", "http://img/b.png"
-    rounds = iter([[a], [a, b]])
+    a = "http://img/a.png?x=1&amp;y=2#1"
+    same = "http://img/a.png?x=1&y=2#2"
+    b = "http://img/b.png"
+    rounds = iter([[a], [same, b] if with_new_image else [same]])
     first, duplicate, new = (tmp_path / name for name in ("p1.png", "p2.png", "p3.png"))
     targets = iter([first, duplicate, new])
     counts = []
@@ -612,7 +615,7 @@ async def test_fill_image_count_deduplicates_http_source_across_rounds(
 
     async def generate(config, **kwargs):
         counts.append(config.image_count)
-        # 候选使用配置副本解析响应，外层配置只能拿到显式回写的字段。
+        # 模拟候选使用本轮配置的浅拷贝解析响应。
         return await OpenAIImagesProvider().parse_response(
             client=client,
             response_data={"data": [{"url": url} for url in next(rounds)]},
@@ -625,139 +628,47 @@ async def test_fill_image_count_deduplicates_http_source_across_rounds(
     result = await run_fill(lambda: client, target=2)
 
     assert counts == [2, 1]
-    assert downloaded == [first, duplicate, new]
-    assert set(result.artifacts) == {str(first), str(new)}
-    assert result.partial is False
     assert first.read_text() == a
     assert not duplicate.exists()
-    assert new.read_text() == b
+    if with_new_image:
+        assert downloaded == [first, duplicate, new]
+        assert set(result.artifacts) == {str(first), str(new)}
+        assert new.read_text() == b
+        assert not result.partial
+    else:
+        assert downloaded == [first, duplicate]
+        assert result.artifacts == (str(first),)
+        assert result.partial
+        assert result.stats["fill_error"] == "供应商未返回新的图片"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("extra_source", ["http://img/c.png", "http://img/b.png"])
-async def test_fill_removes_only_surplus_http_downloads(tmp_path, extra_source):
-    first, new, extra, local = (
-        tmp_path / name for name in ("a.png", "b.png", "extra.png", "local.png")
+async def test_fill_removes_only_duplicate_and_surplus_http_downloads(tmp_path):
+    first, duplicate, new, extra, local = (
+        tmp_path / name for name in ("a.png", "copy.png", "b.png", "c.png", "local.png")
     )
-    for path in (first, new, extra, local):
+    for path in (first, duplicate, new, extra, local):
         path.write_bytes(b"image")
     client = SequenceClient(
-        [
-            ([str(first)], [first], None, None),
-            ([str(new), str(extra)], [new, extra, local], None, None),
-        ],
+        [([str(first)], [first, duplicate, new, extra, local], None, None)],
         source_maps=[
-            {str(first): "http://img/a.png"},
-            {str(new): "http://img/b.png", str(extra): extra_source},
+            {
+                str(first): "http://img/a.png",
+                str(duplicate): "http://img/a.png",
+                str(new): "http://img/b.png",
+                str(extra): "http://img/c.png",
+            }
         ],
     )
 
     result = await run_fill(client, target=2)
 
-    assert client.counts == [2, 1]
+    assert client.counts == [2]
     assert result.artifacts == (str(first), str(new))
-    assert result.partial is False
+    assert not result.partial
     assert first.is_file() and new.is_file()
-    assert not extra.exists()
+    assert not duplicate.exists() and not extra.exists()
     assert local.read_bytes() == b"image"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("in_urls", [True, False])
-async def test_fill_replaces_evicted_http_download_without_adding_an_image(
-    tmp_path, in_urls
-):
-    first, replacement, extra = (tmp_path / n for n in ("p1.png", "p2.png", "p3.png"))
-    counts = []
-
-    class EvictingClient:
-        async def generate_image(self, config, **kwargs):
-            counts.append(config.image_count)
-            if len(counts) == 1:
-                first.write_bytes(b"image")
-                config.successful_candidate_id = first.stem
-                config.http_download_source_urls.clear()
-                config.http_download_source_urls.update(
-                    {str(first): "http://img/a.png"}
-                )
-                if not in_urls:
-                    return [], [str(first)], None, None
-                return [str(first)], [str(first)], None, None
-            first.unlink(missing_ok=True)
-            replacement.write_bytes(b"image")
-            extra.write_bytes(b"image")
-            config.successful_candidate_id = replacement.stem
-            config.http_download_source_urls.clear()
-            config.http_download_source_urls.update(
-                {
-                    str(replacement): "http://img/a.png",
-                    str(extra): "http://img/b.png",
-                }
-            )
-            items = [str(replacement), str(extra)]
-            return items, items, None, None
-
-    adapter = LegacyClientAdapter(
-        EvictingClient(), provider="openai_images", model="gpt-image-2"
-    )
-    request = make_request(image_count=2, metadata={"fill_image_count": True})
-    attempt = ProviderAttempt(number=1)
-    url, headers, factory = await adapter.build_request(request, attempt)
-    response = await adapter.send(
-        request, attempt, url=url, headers=headers, body_factory=factory
-    )
-    result = await adapter.parse_response(response, request=request, attempt=attempt)
-
-    assert counts == [2, 1]
-    assert len(result.artifacts) == 2
-    assert {str(replacement), str(extra)}.issubset(set(result.artifacts))
-    assert str(first) not in result.artifacts
-    assert result.partial is False
-    assert not first.exists()
-    assert replacement.read_bytes() == b"image"
-    assert extra.read_bytes() == b"image"
-
-
-@pytest.mark.asyncio
-async def test_fill_stops_after_two_replace_only_rounds_without_deadline(tmp_path):
-    source = "http://img/a.png"
-
-    class AlwaysReplacedClient:
-        def __init__(self):
-            self.paths = []
-            self.calls = 0
-
-        async def generate_image(self, config, **kwargs):
-            self.calls += 1
-            if self.paths:
-                self.paths[-1].unlink(missing_ok=True)
-            path = tmp_path / f"round-{self.calls}.png"
-            path.write_bytes(b"image")
-            self.paths.append(path)
-            config.http_download_source_urls.clear()
-            config.http_download_source_urls.update({str(path): source})
-            return [str(path)], [str(path)], None, None
-
-    client = AlwaysReplacedClient()
-    adapter = LegacyClientAdapter(client, provider="openai_images", model="gpt-image-2")
-    request = make_request(
-        image_count=2,
-        metadata={"fill_image_count": True, "require_images": True},
-    )
-    attempt = ProviderAttempt(number=1)
-    url, headers, factory = await adapter.build_request(request, attempt)
-
-    response = await adapter.send(
-        request, attempt, url=url, headers=headers, body_factory=factory
-    )
-    result = await adapter.parse_response(response, request=request, attempt=attempt)
-
-    assert client.calls <= 4
-    assert client.calls == 3
-    assert result.partial is True
-    assert len(result.artifacts) == 1
-    assert client.paths[-1].is_file()
-    assert result.artifacts == (str(client.paths[-1]),)
 
 
 @pytest.mark.asyncio
@@ -973,50 +884,27 @@ async def test_http_retry_budget_failure_falls_back_through_v2_legacy_adapter(
 
 
 @pytest.mark.asyncio
-async def test_http_download_source_map_mutations_propagate_across_wait_for_tasks():
-    from tl.api.openai_images import OpenAIImagesProvider
-    from tl.tl_api import GeminiAPIClient
-
+async def test_http_download_source_map_mutations_propagate_across_wait_for_tasks(
+    tmp_path, monkeypatch
+):
     client = GeminiAPIClient([])
-    provider = OpenAIImagesProvider()
     round_config = ApiRequestConfig(model="gpt-image-2", prompt="test")
+    shared = round_config.http_download_source_urls
 
-    async def fake_dl(url, session, **kwargs):
-        return url, url
+    async def download(url, session, **kwargs):
+        path = tmp_path / url.rsplit("/", 1)[-1]
+        path.write_bytes(b"image")
+        return str(path), str(path)
 
-    client._download_image = fake_dl
-
-    async def run_round1(cfg):
-        return await provider.parse_response(
+    monkeypatch.setattr(client, "_download_image", download)
+    for name in ("a.png", "b.png"):
+        url = f"http://img/{name}"
+        parse = OpenAIImagesProvider().parse_response(
             client=client,
-            response_data={
-                "data": [{"url": "http://img/a.png"}, {"url": "http://img/b.png"}]
-            },
+            response_data={"data": [{"url": url}]},
             session=object(),
-            http_status=200,
-            request_config=cfg,
+            request_config=replace(round_config),
         )
-
-    u1, p1, _, _ = await asyncio.wait_for(
-        asyncio.create_task(run_round1(round_config)), timeout=5
-    )
-    assert round_config.http_download_source_urls == {p: p for p in p1}
-    shared_ref = round_config.http_download_source_urls
-
-    async def run_round2(cfg):
-        async def fake_dl2(url, session, **kwargs):
-            path = f"/tmp/new_{url.rsplit('/', 1)[-1]}"
-            return path, path
-
-        client._download_image = fake_dl2
-        return await provider.parse_response(
-            client=client,
-            response_data={"data": [{"url": "http://img/c.png"}]},
-            session=object(),
-            http_status=200,
-            request_config=cfg,
-        )
-
-    await asyncio.wait_for(asyncio.create_task(run_round2(round_config)), timeout=5)
-    assert round_config.http_download_source_urls is shared_ref
-    assert shared_ref == {"/tmp/new_c.png": "http://img/c.png"}
+        await asyncio.wait_for(asyncio.create_task(parse), timeout=3)
+        assert round_config.http_download_source_urls is shared
+        assert shared == {str(tmp_path / name): url}
