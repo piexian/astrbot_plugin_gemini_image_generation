@@ -97,6 +97,11 @@ def figure_mode(plugin, event: AstrMessageEvent, prompt: str):
         requested_provider=provider,
         requested_model=model,
         parse_route=False,
+        is_modification=True,
+        no_reference_hint=(
+            "请附上一张参考图片，或引用一张图片后再使用 /快速 手办化；"
+            "手办化属于改图模式，需要参考图。"
+        ),
     )
 
 
@@ -114,6 +119,8 @@ async def handle_quick_mode(
     requested_provider: str | None = None,
     requested_model: str | None = None,
     parse_route: bool = True,
+    is_modification: bool = False,
+    no_reference_hint: str | None = None,
 ):
     """在配置租约内检查群权限、选择候选并转交生成。"""
     if not plugin.rate_limiter.allows_group(event):
@@ -138,6 +145,8 @@ async def handle_quick_mode(
             requested_provider=requested_provider,
             requested_model=requested_model,
             template_id=template_id,
+            is_modification=is_modification,
+            no_reference_hint=no_reference_hint,
         )
     ) as results:
         async for result in results:

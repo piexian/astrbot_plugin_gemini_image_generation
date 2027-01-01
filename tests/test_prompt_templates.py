@@ -15,6 +15,7 @@ from tests.test_limit_admission import _command_class, _Event, _Limiter
 from tests.test_v2_command_paths import _FakeV2Service, _wire_sender
 from tests.test_web_studio_service import _config
 from tl.core.results import GenerationResult
+from tl.help_renderer import render_text
 from tl.image_generator import ImageGenerator
 from tl.keyword_trigger import KeywordTriggerService
 from tl.prompt_templates import (
@@ -159,6 +160,18 @@ def test_render_replaces_placeholders_once():
     plain = validate_template_data(_item(content="只要画面"))
     assert render_template(plain, "") == "只要画面"
     assert render_template(plain, " 一只猫 ") == "只要画面\n用户需求：一只猫"
+
+
+def test_builtin_figure_templates_require_reference_images():
+    assert builtin_template("figure-pvc").reference == "required"
+    assert builtin_template("figure-gk").reference == "required"
+    for template_id in ("avatar", "poster", "wallpaper", "card", "mobile"):
+        assert builtin_template(template_id).reference == "optional"
+
+
+def test_text_help_marks_figure_reference_requirement():
+    rendered = render_text({"total_timeout": 120})
+    assert "手办化（需附参考图）" in rendered
 
 
 @pytest.mark.asyncio
@@ -370,6 +383,104 @@ class _CaptureService(_FakeV2Service):
     async def submit(self, request, *, admission=None):
         self.request = request
         return await super().submit(request, admission=admission)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt", ["一只猫", "2 一只猫", ""])
+async def test_quick_figure_without_reference_is_rejected_before_submission(
+    tmp_path, prompt
+):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    plugin._check_command_generation_limit = AsyncMock(return_value=(True, None))
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, prompt))
+
+    assert any("参考图" in item and "手办化" in item for item in outputs)
+    assert not any("生成中" in item for item in outputs)
+    assert plugin._test_v2_service.request is None
+    plugin._check_command_generation_limit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_keeps_reference_requirement_after_template_override(
+    tmp_path,
+):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    plugin._check_command_generation_limit = AsyncMock(return_value=(True, None))
+    await plugin.prompt_templates.update("figure-pvc", {"reference": "optional"})
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "一只猫"))
+
+    assert any("参考图" in item and "手办化" in item for item in outputs)
+    assert plugin._test_v2_service.request is None
+    plugin._check_command_generation_limit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_with_reference_submits_additional_text(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+
+    outputs = await _collect(plugin.quick_figure(event, "2 一只猫"))
+
+    request = plugin._test_v2_service.request
+    assert request is not None
+    assert request.reference_images
+    assert request.metadata["template_id"] == "figure-gk"
+    assert "一只猫" in request.prompt
+    assert any("生成中" in item for item in outputs)
+
+
+@pytest.mark.asyncio
+async def test_quick_figure_accepts_keyword_reference_without_message_image(tmp_path):
+    plugin = _command_plugin(tmp_path)
+    plugin.api_client = object()
+    candidate = plugin.cfg.provider_candidates[0]
+    plugin.cfg.provider_candidates = [
+        replace(
+            candidate,
+            settings={**candidate.settings, "max_reference_images": 6},
+        )
+    ]
+    plugin.image_handler.fetch_images_from_event = AsyncMock(return_value=([], []))
+    keyword_image = tmp_path / "keyword.png"
+    keyword_image.write_bytes(b"fixture")
+    plugin.keyword_trigger = KeywordTriggerService(
+        lambda _: {"path": str(keyword_image), "label": "参考图"}
+    )
+    plugin.keyword_trigger.refresh(
+        {
+            "mode": "auto",
+            "bindings": [
+                {
+                    "words": ["绑定"],
+                    "ref_ids": ["ref-aaaaaaaaaaaa"],
+                    "prompt_append": "",
+                }
+            ],
+        }
+    )
+    _wire_sender(plugin)
+    event = _Event()
+    event.message_str = ""
+
+    await _collect(plugin.quick_figure(event, "绑定"))
+
+    request = plugin._test_v2_service.request
+    assert request is not None
+    assert str(keyword_image) in request.reference_images
+    assert request.metadata["template_id"] == "figure-pvc"
 
 
 @pytest.mark.asyncio

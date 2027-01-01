@@ -1195,6 +1195,53 @@ async def test_required_template_rejects_before_quota(make_env, tmp_path):
     assert await stored_jobs(env) == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("template_id", ["figure-pvc", "figure-gk"])
+async def test_figure_templates_reject_without_reference_before_quota(
+    make_env, tmp_path, template_id
+):
+    from tl.prompt_templates import PromptTemplateStore
+
+    quota = RecordingQuota()
+    env = await make_env(service_options={"quota": quota})
+    env.plugin.prompt_templates = PromptTemplateStore(tmp_path / "templates")
+
+    result = await call(env, prompt="一只猫", template=template_id)
+
+    assert "需要参考图" in result
+    assert quota.calls == []
+    assert await stored_jobs(env) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("template_id", ["figure-pvc", "figure-gk"])
+async def test_figure_templates_accept_current_reference(
+    make_env, tmp_path, template_id
+):
+    from tl.prompt_templates import PromptTemplateStore
+
+    env = await make_env()
+    env.plugin.prompt_templates = PromptTemplateStore(tmp_path / "templates")
+    env.plugin.image_handler.fetch_images_from_event = AsyncMock(
+        return_value=(
+            ["data:image/png;base64," + base64.b64encode(png_bytes()).decode()],
+            [],
+        )
+    )
+
+    await call(
+        env,
+        prompt="一只猫",
+        template=template_id,
+        references=["current"],
+    )
+
+    (config,) = env.client.configs
+    assert config.reference_images
+    assert "一只猫" in config.prompt
+    assert await stored_jobs(env)
+
+
 def _openai_quality_candidates():
     """legacy + openai_images：后者能力表声明 quality，用于跑通 options 白名单。"""
 

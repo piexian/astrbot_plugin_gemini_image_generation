@@ -729,6 +729,7 @@ class GeminiImageGenerationPlugin(Star):
         is_modification: bool = False,
         # 置 True 表示改图请求：参考图缺失时立即拦截；
         # 配合 preserve_reference_image_size 时保留原图尺寸。
+        no_reference_hint: str | None = None,
         override_resolution: str | None = None,
         override_aspect_ratio: str | None = None,
         requested_provider: str | None = None,
@@ -821,7 +822,7 @@ class GeminiImageGenerationPlugin(Star):
                 yield event.plain_result(
                     generation.no_reference_message(
                         "改图",
-                        "请附上一张参考图片后再使用 /改图 指令。",
+                        no_reference_hint or "请附上一张参考图片后再使用 /改图 指令。",
                     )
                 )
                 return
