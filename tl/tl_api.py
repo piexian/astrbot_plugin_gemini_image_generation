@@ -51,6 +51,17 @@ _DURATION_MILLIS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*ms\s*$", re.IGNORECASE)
 _DURATION_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
 
 
+def _can_failover_after_http_failure(error: APIError | None) -> bool:
+    """判断错误是否来自明确的 HTTP 失败响应并允许候选切换。"""
+
+    return (
+        error is not None
+        and isinstance(error.status_code, int)
+        and 400 <= error.status_code <= 599
+        and error.error_type not in {"cancelled", "outcome_unknown"}
+    )
+
+
 def _header_value(headers: Any, name: str) -> str:
     """按大小写不敏感的方式读取单个 HTTP 响应头。"""
 
@@ -519,6 +530,22 @@ class GeminiAPIClient:
             return bool(load_callable(spec.edit_capability_path)(settings))
         return supports_image_edit(api_type)
 
+    def _candidate_runnable(
+        self, candidate: Any, has_reference_images: bool
+    ) -> tuple[bool, str | None]:
+        candidate_id = str(
+            getattr(candidate, "id", None)
+            or normalize_api_type(getattr(candidate, "api_type", ""))
+        )
+        api_type = normalize_api_type(getattr(candidate, "api_type", ""))
+        if has_reference_images and not self._candidate_supports_image_edit(candidate):
+            return False, f"{candidate_id} 不支持参考图/改图"
+        if not getattr(candidate, "api_keys", None) and not candidate_is_keyless(
+            api_type, getattr(candidate, "settings", None)
+        ):
+            return False, f"{candidate_id} 未配置 API Key"
+        return True, None
+
     @staticmethod
     def _coerce_max_reference_images(value: Any) -> int:
         try:
@@ -890,6 +917,7 @@ class GeminiAPIClient:
         total_timeout: int = 120,
         per_retry_timeout: int | None = None,
         max_total_time: int | None = None,
+        allow_candidate_failover: bool = False,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         """
         生成图像
@@ -913,6 +941,7 @@ class GeminiAPIClient:
                 total_timeout=total_timeout,
                 per_retry_timeout=per_retry_timeout,
                 max_total_time=max_total_time,
+                allow_candidate_failover=allow_candidate_failover,
             )
 
         result = await self._generate_image_single(
@@ -921,6 +950,7 @@ class GeminiAPIClient:
             total_timeout=total_timeout,
             per_retry_timeout=per_retry_timeout,
             max_total_time=max_total_time,
+            allow_candidate_failover=allow_candidate_failover,
         )
         config.successful_candidate_id = config.candidate_id
         config.successful_provider = config.api_type
@@ -935,6 +965,7 @@ class GeminiAPIClient:
         total_timeout: int = 120,
         per_retry_timeout: int | None = None,
         max_total_time: int | None = None,
+        allow_candidate_failover: bool = False,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         has_reference_images = bool(config.reference_images)
         last_error: APIError | None = None
@@ -989,6 +1020,18 @@ class GeminiAPIClient:
                 retryable=False,
             )
 
+        runnable_candidates: list[Any] = []
+        runnable_indices: list[int] = []
+        for index, candidate in enumerate(candidates):
+            runnable = self._candidate_runnable(candidate, has_reference_images)[0]
+            if runnable:
+                runnable_candidates.append(candidate)
+                runnable_indices.append(index)
+        runnable_has_next_by_index = {
+            index: position + 1 < len(runnable_candidates)
+            for position, index in enumerate(runnable_indices)
+        }
+
         def coerce_positive_int(value: Any) -> int | None:
             try:
                 int_value = int(value)
@@ -1008,27 +1051,21 @@ class GeminiAPIClient:
                 raise APIError("图像生成时间过长，已超时。", None, "timeout")
             return max(int(remaining), 1)
 
-        for candidate in candidates:
+        for index, candidate in enumerate(candidates):
             candidate_id = str(
                 getattr(candidate, "id", None)
                 or normalize_api_type(getattr(candidate, "api_type", ""))
             )
             api_type = normalize_api_type(getattr(candidate, "api_type", ""))
 
-            if has_reference_images and not self._candidate_supports_image_edit(
-                candidate
-            ):
-                reason = f"{candidate_id} 不支持参考图/改图"
+            runnable, reason = self._candidate_runnable(candidate, has_reference_images)
+            if not runnable:
+                assert reason is not None
                 skipped_reasons.append(reason)
-                logger.info(f"[provider_polling] 跳过候选：{reason}")
-                continue
-
-            if not getattr(candidate, "api_keys", None) and not candidate_is_keyless(
-                api_type, getattr(candidate, "settings", None)
-            ):
-                reason = f"{candidate_id} 未配置 API Key"
-                skipped_reasons.append(reason)
-                logger.error(f"[provider_polling] 跳过候选：{reason}")
+                if reason.endswith("不支持参考图/改图"):
+                    logger.info(f"[provider_polling] 跳过候选：{reason}")
+                else:
+                    logger.error(f"[provider_polling] 跳过候选：{reason}")
                 continue
 
             try:
@@ -1046,6 +1083,10 @@ class GeminiAPIClient:
                     total_timeout=total_timeout,
                     per_retry_timeout=per_retry_timeout,
                     max_total_time=candidate_max_total_time,
+                    allow_candidate_failover=(
+                        allow_candidate_failover
+                        or runnable_has_next_by_index.get(index, False)
+                    ),
                 )
                 self._copy_request_stats(candidate_config, config)
                 return result
@@ -1105,6 +1146,7 @@ class GeminiAPIClient:
         total_timeout: int = 120,
         per_retry_timeout: int | None = None,
         max_total_time: int | None = None,
+        allow_candidate_failover: bool = False,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         # 单并发渠道：同一候选串行执行完整请求生命周期（含重试与轮询），
         # 不同候选（独立凭证）互不阻塞；成功/失败/超时/取消均经 async with 释放
@@ -1116,6 +1158,7 @@ class GeminiAPIClient:
                 total_timeout=total_timeout,
                 per_retry_timeout=per_retry_timeout,
                 max_total_time=max_total_time,
+                allow_candidate_failover=allow_candidate_failover,
             )
         async with semaphore:
             return await self._generate_image_single_inner(
@@ -1124,6 +1167,7 @@ class GeminiAPIClient:
                 total_timeout=total_timeout,
                 per_retry_timeout=per_retry_timeout,
                 max_total_time=max_total_time,
+                allow_candidate_failover=allow_candidate_failover,
             )
 
     async def _generate_image_single_inner(
@@ -1133,6 +1177,7 @@ class GeminiAPIClient:
         total_timeout: int = 120,
         per_retry_timeout: int | None = None,
         max_total_time: int | None = None,
+        allow_candidate_failover: bool = False,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         keyless_candidate = candidate_is_keyless(
             config.api_type, config.provider_settings
@@ -1193,6 +1238,7 @@ class GeminiAPIClient:
             per_retry_timeout=per_retry_timeout,
             max_total_time=max_total_time,
             config=config,
+            allow_candidate_failover=allow_candidate_failover,
         )
 
     async def _make_request(
@@ -1209,6 +1255,7 @@ class GeminiAPIClient:
         per_retry_timeout: int | None = None,
         max_total_time: int | None = None,
         config: ApiRequestConfig | None = None,
+        allow_candidate_failover: bool = False,
     ) -> tuple[list[str], list[str], str | None, str | None]:
         """执行 API 请求并处理响应（支持重试、总耗时上限与多 Key 轮换）"""
 
@@ -1260,8 +1307,20 @@ class GeminiAPIClient:
         if config is not None:
             config.request_deadline = effective_deadline
         last_error: APIError | None = None
+        last_http_failure: APIError | None = None
         rate_limited_keys: set[str] = set()
+        key_rotated_for_retry = False
         key_scope = config.candidate_id if config and config.candidate_id else api_type
+
+        def candidate_failover_error(previous_error: APIError, reason: str) -> APIError:
+            return APIError(
+                f"{previous_error.message}（{reason}，切换下一候选）",
+                previous_error.status_code,
+                "api_error",
+                previous_error.error_code,
+                retryable=False,
+                retry_after=previous_error.retry_after,
+            )
 
         async def rotate_key_if_possible(err: APIError) -> str | None:
             """在可用多 Key 且错误可能与 Key 相关时轮换，并更新 headers。"""
@@ -1349,9 +1408,38 @@ class GeminiAPIClient:
                 return self._candidate_key_count(key_scope) > 1
             return False
 
+        min_retry_window = (
+            float(per_retry_timeout)
+            if per_retry_timeout is not None
+            else min(float(base_timeout_int), 60.0)
+        )
+
         for attempt in range(effective_max_retries):
+            if config is not None:
+                setattr(config, "_last_attempt_http_status", None)
+            rotated_for_attempt = key_rotated_for_retry
+            key_rotated_for_retry = False
             if effective_deadline is not None:
                 remaining = effective_deadline - loop.time()
+                if (
+                    allow_candidate_failover
+                    and attempt > 0
+                    and last_http_failure is not None
+                    and _can_failover_after_http_failure(last_http_failure)
+                    and not rotated_for_attempt
+                    and remaining < min_retry_window
+                ):
+                    logger.warning(
+                        "明确 HTTP 失败后的重试预算不足，切换下一候选: "
+                        "remaining=%.1fs retry_window=%.1fs status=%s",
+                        max(remaining, 0.0),
+                        min_retry_window,
+                        last_http_failure.status_code,
+                    )
+                    raise candidate_failover_error(
+                        last_http_failure,
+                        "剩余预算不足以完成一次有效重试",
+                    ) from None
                 if remaining <= 0:
                     timeout_msg = "图像生成时间过长，已超时。"
                     raise APIError(timeout_msg, None, "timeout") from None
@@ -1433,7 +1521,11 @@ class GeminiAPIClient:
             except Exception as e:
                 if isinstance(e, APIError):
                     err = e
-                    if not err.error_type:
+                    if not err.error_type or (
+                        err.error_type == "timeout"
+                        and isinstance(err.status_code, int)
+                        and 400 <= err.status_code <= 599
+                    ):
                         err.error_type = self._classify_error(e, err.message)
                 else:
                     err_msg = str(e)
@@ -1471,6 +1563,38 @@ class GeminiAPIClient:
                             retryable=False,
                         )
 
+                last_http_status = (
+                    getattr(config, "_last_attempt_http_status", None)
+                    if config is not None
+                    else None
+                )
+                if last_http_status == 200:
+                    last_http_failure = None
+                elif (
+                    isinstance(last_http_status, int) and 400 <= last_http_status <= 599
+                ):
+                    last_http_failure = APIError(
+                        err.message,
+                        last_http_status,
+                        e.error_type if isinstance(e, APIError) else "api_error",
+                        retryable=False,
+                    )
+                elif (
+                    last_http_status is None
+                    and isinstance(e, APIError)
+                    and _can_failover_after_http_failure(e)
+                ):
+                    # 兼容直接替换请求执行器的测试；真实请求会记录 HTTP 状态。
+                    last_http_failure = err
+                elif (
+                    isinstance(e, aiohttp.ClientConnectorError)
+                    and last_http_status is None
+                ):
+                    # 连接建立前未收到响应，保留上一次明确的 HTTP 失败记忆。
+                    pass
+                else:
+                    last_http_failure = None
+
                 # 首先检查是否为不可重试错误
                 if not is_retryable(err):
                     logger.error(f"不可重试错误: {err.message}")
@@ -1505,6 +1629,7 @@ class GeminiAPIClient:
                     and rotated_key != previous_key
                     and rotated_key not in rate_limited_keys
                 )
+                key_rotated_for_retry = switched_to_fresh_key
 
                 default_delay = float(min(2 ** (attempt + 2), 10))
                 delay = (
@@ -1537,6 +1662,11 @@ class GeminiAPIClient:
 
     def _classify_error(self, exception: Exception, error_msg: str) -> str:
         """分类错误类型"""
+        status_code = getattr(exception, "status_code", None)
+        if not isinstance(status_code, int):
+            status_code = getattr(exception, "status", None)
+        if isinstance(status_code, int) and 400 <= status_code <= 599:
+            return "api_error"
         if isinstance(exception, asyncio.TimeoutError):
             return "timeout"
         elif "timeout" in error_msg.lower():
@@ -1618,6 +1748,10 @@ class GeminiAPIClient:
             post_kwargs["json"] = send_payload
 
         async with session.post(url, **post_kwargs) as response:
+            if request_config is not None:
+                setattr(
+                    request_config, "_last_attempt_http_status", int(response.status)
+                )
             logger.debug(f"响应状态: {response.status}")
             header_retry_after = (
                 parse_retry_after_header(response.headers)

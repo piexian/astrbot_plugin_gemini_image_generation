@@ -12,6 +12,7 @@ from tl.core.models import Job
 from tl.core.requests import GenerationRequest, ProviderAttempt
 from tl.core.router import ProviderCandidate, ProviderRouter
 from tl.core.states import JobState
+from tl.tl_api import GeminiAPIClient
 
 
 class FakeClient:
@@ -29,6 +30,7 @@ class FakeClient:
         total_timeout=120,
         per_retry_timeout=None,
         max_total_time=None,
+        allow_candidate_failover=False,
     ):
         self.calls.append(
             {
@@ -37,6 +39,7 @@ class FakeClient:
                 "total_timeout": total_timeout,
                 "per_retry_timeout": per_retry_timeout,
                 "max_total_time": max_total_time,
+                "allow_candidate_failover": allow_candidate_failover,
             }
         )
         return self.response
@@ -74,6 +77,31 @@ async def test_contract_via_dispatch_merges_urls_and_paths():
     assert result.attempt_count == 1
     assert result.partial is False
     assert client.calls[0]["max_retries"] == 3
+    assert client.calls[0]["allow_candidate_failover"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_next_candidate", [False, True])
+async def test_legacy_adapter_uses_next_candidate_context_for_failover(
+    has_next_candidate: bool,
+):
+    client = FakeClient((["u"], [], None, None))
+    adapter = LegacyClientAdapter(client, provider="gemini", model="gemini-x")
+    attempt = ProviderAttempt(
+        number=1, context={"has_next_candidate": has_next_candidate}
+    )
+    request = make_request()
+    url, headers, body_factory = await adapter.build_request(request, attempt)
+
+    await adapter.send(
+        request,
+        attempt,
+        url=url,
+        headers=headers,
+        body_factory=body_factory,
+    )
+
+    assert client.calls[-1]["allow_candidate_failover"] is has_next_candidate
 
 
 @pytest.mark.asyncio
@@ -443,9 +471,11 @@ class SequenceClient:
     def __init__(self, responses):
         self.responses = list(responses)
         self.counts = []
+        self.failover_flags = []
 
     async def generate_image(self, config, **kwargs):
         self.counts.append(config.image_count)
+        self.failover_flags.append(kwargs.get("allow_candidate_failover"))
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
@@ -472,6 +502,29 @@ async def test_fill_image_count_accumulates_until_target():
     assert result.text == "第一轮\n第二轮"
     assert result.partial is False
     assert client.counts == [3, 2]
+
+
+@pytest.mark.asyncio
+async def test_fill_later_round_disables_router_candidate_failover():
+    client = SequenceClient([(["a"], [], None, None), APIError("后续失败", 504)])
+    adapter = LegacyClientAdapter(client, provider="gemini", model="gemini-x")
+    request = make_request(
+        image_count=2,
+        metadata={"fill_image_count": True, "require_images": True},
+    )
+    attempt = ProviderAttempt(number=1, context={"has_next_candidate": True})
+    url, headers, body_factory = await adapter.build_request(request, attempt)
+
+    await adapter.send(
+        request,
+        attempt,
+        url=url,
+        headers=headers,
+        body_factory=body_factory,
+    )
+
+    assert client.failover_flags == [True, False]
+    assert client.counts == [2, 1]
 
 
 @pytest.mark.asyncio
@@ -631,3 +684,89 @@ async def test_api_error_preserves_outcome_unknown_for_router_terminal_detection
     assert isinstance(cause, LegacyProviderError)
     assert cause.details["error_type"] == "outcome_unknown"
     assert cause.retryable is False
+
+
+@pytest.mark.asyncio
+async def test_http_retry_budget_failure_falls_back_through_v2_legacy_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    legacy_client = GeminiAPIClient(["key-a"])
+    http_errors = [
+        APIError("OpenAI image result polling timed out", 504),
+        APIError("OpenAI image result polling timed out", 504),
+    ]
+    responses: list[object] = list(http_errors)
+    perform_calls = 0
+
+    async def get_session(_proxy):
+        return object()
+
+    async def perform(*_args, **_kwargs):
+        nonlocal perform_calls
+        perform_calls += 1
+        response = responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(legacy_client, "_get_session", get_session)
+    monkeypatch.setattr(legacy_client, "_perform_request", perform)
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", no_sleep)
+
+    class RetryingLegacyClient:
+        async def generate_image(self, config, **kwargs):
+            return await legacy_client._make_request(
+                "https://provider.test/v1",
+                {},
+                {},
+                "openai_images",
+                "gpt-image-1",
+                max_retries=kwargs["max_retries"],
+                total_timeout=kwargs["total_timeout"],
+                per_retry_timeout=kwargs["per_retry_timeout"],
+                max_total_time=kwargs["max_total_time"],
+                config=config,
+                allow_candidate_failover=kwargs["allow_candidate_failover"],
+            )
+
+    fallback_client = FakeClient((["fallback-image"], [], None, None))
+    router = ProviderRouter(
+        [
+            ProviderCandidate(
+                LegacyClientAdapter(
+                    RetryingLegacyClient(),
+                    provider="openai_images",
+                    model="gpt-image-1",
+                    candidate_id="first",
+                ),
+                "first",
+            ),
+            ProviderCandidate(
+                LegacyClientAdapter(
+                    fallback_client,
+                    provider="google",
+                    model="gemini-image",
+                    candidate_id="second",
+                ),
+                "second",
+            ),
+        ],
+        max_attempts=1,
+        backoff=0,
+    )
+
+    result = await router.execute(
+        make_request(metadata={"max_attempts_per_key": 2, "total_timeout": 1}),
+        deadline_at=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+
+    assert result.artifacts == ("fallback-image",)
+    assert result.provider == "google"
+    assert result.candidate_id == "second"
+    assert [error.error_type for error in http_errors] == ["api_error", "api_error"]
+    assert perform_calls == 2
+    assert len(fallback_client.calls) == 1
+    assert fallback_client.calls[0]["allow_candidate_failover"] is False

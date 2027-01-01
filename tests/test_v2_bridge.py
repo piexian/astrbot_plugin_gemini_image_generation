@@ -211,6 +211,7 @@ class _StatsWritingClient:
         total_timeout=120,
         per_retry_timeout=None,
         max_total_time=None,
+        allow_candidate_failover=False,
     ):
         config.retry_count = 2
         config.retry_note = "上游 429 后重试成功"

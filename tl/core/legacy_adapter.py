@@ -164,12 +164,18 @@ class LegacyClientAdapter:
             return await self._send_filling(request, attempt, body_factory)
         config = body_factory()
         remaining = _remaining(attempt.deadline_at, None)
-        response = await self._generate(request, config, remaining)
+        response = await self._generate(request, config, remaining, attempt=attempt)
         # config 随返回值传出：client 在其上回写 successful_*，供 parse_response 标注。
         return response, config
 
     async def _generate(
-        self, request: GenerationRequest, config: Any, remaining: float | None
+        self,
+        request: GenerationRequest,
+        config: Any,
+        remaining: float | None,
+        *,
+        attempt: ProviderAttempt,
+        allow_router_failover: bool = True,
     ) -> Any:
         """按剩余 deadline 换算超时后调用 legacy client 一次；APIError 转不可重试错误。"""
 
@@ -203,6 +209,10 @@ class LegacyClientAdapter:
                     max(int(remaining), 1)
                     if remaining is not None
                     else configured_timeout * 2
+                ),
+                allow_candidate_failover=(
+                    allow_router_failover
+                    and bool(attempt.context.get("has_next_candidate", False))
                 ),
             )
         except APIError as error:
@@ -252,7 +262,9 @@ class LegacyClientAdapter:
                 remaining,
             )
             if first_round:
-                response = await self._generate(request, round_config, remaining)
+                response = await self._generate(
+                    request, round_config, remaining, attempt=attempt
+                )
             else:
                 if remaining is not None:
                     remaining -= _FILL_DEADLINE_MARGIN_SECONDS
@@ -261,7 +273,13 @@ class LegacyClientAdapter:
                         break
                 try:
                     response = await asyncio.wait_for(
-                        self._generate(request, round_config, remaining),
+                        self._generate(
+                            request,
+                            round_config,
+                            remaining,
+                            attempt=attempt,
+                            allow_router_failover=False,
+                        ),
                         timeout=remaining,
                     )
                 except Exception as error:
