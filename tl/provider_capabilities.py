@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .api_normalize import normalize_api_type
@@ -67,6 +68,10 @@ def gemini_image_family(model: str) -> str:
         return "pro"
     if "2.5-flash-image" in m:
         return "legacy2_5"
+    if re.search(r"nano-banana-3(?![a-z0-9.])", m):
+        return "nb3"
+    if re.search(r"nano-banana-2\.1(?![a-z0-9.])", m):
+        return "nb21"
     return "unknown"
 
 
@@ -92,6 +97,21 @@ def gemini_image_capability(candidate: Any) -> dict[str, Any]:
         "enum": ["1K", "2K", "4K"],
         "default_source": "provider_config",
     }
+    thinking_legacy = {
+        "type": "string",
+        "enum": ["minimal", "high"],
+        "default_source": "provider_config",
+    }
+    thinking_new = {
+        "type": "string",
+        "enum": ["minimal", "medium", "high"],
+        "default_source": "provider_config",
+    }
+    background_nb3 = {
+        "type": "string",
+        "enum": ["", "auto", "transparent", "opaque"],
+        "default_source": "provider_config",
+    }
     if family == "lite":
         profile = _profile(
             candidate,
@@ -102,31 +122,89 @@ def gemini_image_capability(candidate: Any) -> dict[str, Any]:
                     "default_source": "provider_config",
                 },
                 "aspect_ratio": ratio_full,
+                "thinking_level": dict(thinking_legacy),
             },
         )
-        # lite 不支持接地；image_search 仅 3.1 flash 支持
-        profile["unsupported_settings"] = {"enable_grounding", "image_search"}
+        # lite 不支持接地和背景；image_search 仅 3.1 flash 支持
+        profile["unsupported_settings"] = {
+            "enable_grounding",
+            "image_search",
+            "background",
+        }
         return profile
     if family == "legacy2_5":
         # 2.5 系固定 ~1K 输出：不声明 resolution（运行时跳过 image_size 注入）
-        profile = _profile(candidate, parameters={"aspect_ratio": ratio_standard})
+        profile = _profile(
+            candidate,
+            parameters={
+                "aspect_ratio": ratio_standard,
+                "thinking_level": dict(thinking_legacy),
+            },
+        )
         profile["unsupported_settings"] = {
             "resolution",
             "enable_grounding",
             "image_search",
+            "background",
         }
         return profile
     if family == "pro":
-        return _profile(
+        profile = _profile(
             candidate,
-            parameters={"resolution": tiers, "aspect_ratio": ratio_standard},
+            parameters={
+                "resolution": tiers,
+                "aspect_ratio": ratio_standard,
+                "thinking_level": dict(thinking_legacy),
+            },
         )
+        profile["unsupported_settings"] = {"background"}
+        return profile
     if family == "flash31":
+        profile = _profile(
+            candidate,
+            parameters={
+                "resolution": tiers,
+                "aspect_ratio": ratio_full,
+                "thinking_level": dict(thinking_legacy),
+            },
+        )
+        profile["unsupported_settings"] = {"background"}
+        return profile
+    if family == "nb3":
         return _profile(
             candidate,
-            parameters={"resolution": tiers, "aspect_ratio": ratio_full},
+            parameters={
+                "resolution": {
+                    "type": "string",
+                    "enum": ["1K", "2K", "4K", "8K"],
+                    "default_source": "provider_config",
+                },
+                "aspect_ratio": ratio_full,
+                "thinking_level": dict(thinking_new),
+                "background": dict(background_nb3),
+            },
         )
-    return _profile(candidate)
+    if family == "nb21":
+        profile = _profile(
+            candidate,
+            parameters={
+                "resolution": {
+                    "type": "string",
+                    "enum": ["1K", "2K", "4K"],
+                    "default_source": "provider_config",
+                },
+                "aspect_ratio": ratio_full,
+                "thinking_level": dict(thinking_new),
+            },
+        )
+        profile["unsupported_settings"] = {"background"}
+        return profile
+    profile = _profile(
+        candidate,
+        parameters={"thinking_level": dict(thinking_legacy)},
+    )
+    profile["unsupported_settings"] = {"background"}
+    return profile
 
 
 def _model(candidate: Any) -> str:

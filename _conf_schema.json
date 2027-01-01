@@ -124,7 +124,8 @@
                 "options": [
                   "1K",
                   "2K",
-                  "4K"
+                  "4K",
+                  "8K"
                 ]
               },
               "aspect_ratio": {
@@ -147,6 +148,18 @@
                   "1:8",
                   "4:1",
                   "8:1"
+                ]
+              },
+              "background": {
+                "description": "背景透明度",
+                "type": "string",
+                "hint": "背景透明度模式，留空或 auto 由模型自动决定；仅部分模型支持，详见 docs/config.md。",
+                "default": "",
+                "options": [
+                  "",
+                  "auto",
+                  "transparent",
+                  "opaque"
                 ]
               },
               "max_reference_images": {
@@ -259,7 +272,8 @@
                 "options": [
                   "1K",
                   "2K",
-                  "4K"
+                  "4K",
+                  "8K"
                 ]
               },
               "aspect_ratio": {
@@ -282,6 +296,18 @@
                   "1:8",
                   "4:1",
                   "8:1"
+                ]
+              },
+              "background": {
+                "description": "背景透明度",
+                "type": "string",
+                "hint": "背景透明度模式，留空或 auto 由模型自动决定；仅部分模型支持，详见 docs/config.md。",
+                "default": "",
+                "options": [
+                  "",
+                  "auto",
+                  "transparent",
+                  "opaque"
                 ]
               },
               "max_reference_images": {
@@ -316,6 +342,7 @@
                 "options": [
                   "",
                   "minimal",
+                  "medium",
                   "high"
                 ]
               }
@@ -420,7 +447,8 @@
                 "options": [
                   "1K",
                   "2K",
-                  "4K"
+                  "4K",
+                  "8K"
                 ]
               },
               "aspect_ratio": {
