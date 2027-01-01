@@ -7,12 +7,15 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
+import aiohttp
 import pytest
+from aiohttp.client_reqrep import ConnectionKey
 
 from tl.api_types import APIError, ApiRequestConfig
 from tl.core.errors import normalize_retry_after
 from tl.tl_api import (
     GeminiAPIClient,
+    _can_failover_after_http_failure,
     extract_retry_after,
     parse_google_retry_delay,
     parse_retry_after_header,
@@ -332,6 +335,7 @@ async def test_make_request_skips_truncated_retry_after_http_failure(
             total_timeout=10,
             max_total_time=5,
             config=config,
+            allow_candidate_failover=True,
         )
 
     error = exc_info.value
@@ -339,7 +343,7 @@ async def test_make_request_skips_truncated_retry_after_http_failure(
     assert error.status_code == 504
     assert error.retryable is False
     assert "上游 504 timeout" in error.message
-    assert "剩余总预算 5.0 秒不足以完成重试" in error.message
+    assert "剩余预算不足以完成一次有效重试" in error.message
     assert perform.await_count == 1
     assert sleeps == [4.0]
 
@@ -384,12 +388,184 @@ async def test_make_request_stops_after_retry_transport_timeout_without_extra_re
         )
 
     error = exc_info.value
-    assert error.error_type == "api_error"
-    assert error.error_type not in {"cancelled", "timeout", "outcome_unknown"}
-    assert error.status_code == 504
+    assert error.error_type == "outcome_unknown"
+    assert error.status_code is None
     assert error.retryable is False
     assert perform.await_count == 2
     assert sleeps == [4.0]
+
+
+def test_http_failure_predicate_requires_a_failure_status_code():
+    assert not _can_failover_after_http_failure(APIError("no task", 200, "no_image"))
+    assert _can_failover_after_http_failure(APIError("bad gateway", 502, "api_error"))
+    assert not _can_failover_after_http_failure(
+        APIError("unknown result", 504, "outcome_unknown")
+    )
+
+
+def test_error_classification_keeps_transport_timeout_distinct_from_http_failure():
+    client = GeminiAPIClient(["key-1"])
+    assert (
+        client._classify_error(
+            APIError("OpenAI image result polling timed out", 504),
+            "OpenAI image result polling timed out",
+        )
+        == "api_error"
+    )
+    assert client._classify_error(asyncio.TimeoutError(), "socket timeout") == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_make_request_retries_with_sufficient_default_retry_window(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client = GeminiAPIClient(["key-1"])
+    monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=object()))
+
+    class _FakeLoop:
+        def __init__(self) -> None:
+            self.times = iter([0.0, 0.0, 10.0, 10.0])
+
+        def time(self) -> float:
+            return next(self.times, 10.0)
+
+    monkeypatch.setattr("tl.tl_api.asyncio.get_running_loop", lambda: _FakeLoop())
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", AsyncMock())
+    first_error = APIError("temporary gateway", 500)
+    perform = AsyncMock(
+        side_effect=[first_error, (["https://img.example/ok.png"], [], None, None)]
+    )
+    monkeypatch.setattr(client, "_perform_request", perform)
+
+    result = await client._make_request(
+        "https://api.example/v1/generate",
+        {},
+        {},
+        "google",
+        "gemini-image",
+        max_retries=2,
+        total_timeout=120,
+        max_total_time=120,
+        config=ApiRequestConfig(
+            model="gemini-image", prompt="cat", api_type="google", api_key="key-1"
+        ),
+        allow_candidate_failover=True,
+    )
+
+    assert result[0] == ["https://img.example/ok.png"]
+    assert first_error.error_type == "api_error"
+    assert perform.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_key_rotation_gets_a_retry_before_budget_failover(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client = GeminiAPIClient(["key-1", "key-2"])
+    monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=object()))
+    rotate_key = AsyncMock(return_value="key-2")
+    monkeypatch.setattr(client, "rotate_key_for_scope", rotate_key)
+
+    class _FakeLoop:
+        def __init__(self) -> None:
+            self.times = iter([0.0, 0.0, 250.0, 250.0])
+
+        def time(self) -> float:
+            return next(self.times, 250.0)
+
+    monkeypatch.setattr("tl.tl_api.asyncio.get_running_loop", lambda: _FakeLoop())
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", AsyncMock())
+    headers_seen: list[dict[str, str]] = []
+
+    async def perform(*args, **_kwargs):
+        headers_seen.append(args[3])
+        if len(headers_seen) == 1:
+            raise APIError("unauthorized", 401)
+        return (["https://img.example/ok.png"], [], None, None)
+
+    monkeypatch.setattr(client, "_perform_request", perform)
+    result = await client._make_request(
+        "https://api.example/v1/generate",
+        {},
+        {"Authorization": "Bearer key-1"},
+        "google",
+        "gemini-image",
+        max_retries=2,
+        total_timeout=300,
+        per_retry_timeout=120,
+        max_total_time=300,
+        config=ApiRequestConfig(
+            model="gemini-image",
+            prompt="cat",
+            api_type="google",
+            api_key="key-1",
+        ),
+        allow_candidate_failover=True,
+    )
+
+    assert result[0] == ["https://img.example/ok.png"]
+    assert rotate_key.await_count == 1
+    assert len(headers_seen) == 2
+    assert headers_seen[1]["Authorization"] == "Bearer key-2"
+
+
+@pytest.mark.asyncio
+async def test_http_failure_memory_survives_intermediate_connector_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    client = GeminiAPIClient(["key-1"])
+    monkeypatch.setattr(client, "_get_session", AsyncMock(return_value=object()))
+
+    class _FakeLoop:
+        def __init__(self) -> None:
+            self.times = iter([0.0, 0.0, 0.0, 0.0, 0.0, 250.0])
+
+        def time(self) -> float:
+            return next(self.times, 250.0)
+
+    monkeypatch.setattr("tl.tl_api.asyncio.get_running_loop", lambda: _FakeLoop())
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", AsyncMock())
+    connector_error = aiohttp.ClientConnectorError(
+        ConnectionKey("api.example", 443, False, False, None, None, None),
+        OSError("connection refused"),
+    )
+    responses: list[BaseException] = [
+        APIError("首次网关 504", 504),
+        connector_error,
+    ]
+    perform_calls = 0
+
+    async def perform(*_args, **_kwargs):
+        nonlocal perform_calls
+        perform_calls += 1
+        raise responses.pop(0)
+
+    monkeypatch.setattr(client, "_perform_request", perform)
+    with pytest.raises(APIError) as exc_info:
+        await client._make_request(
+            "https://api.example/v1/generate",
+            {},
+            {},
+            "google",
+            "gemini-image",
+            max_retries=3,
+            total_timeout=300,
+            per_retry_timeout=120,
+            max_total_time=300,
+            config=ApiRequestConfig(
+                model="gemini-image",
+                prompt="cat",
+                api_type="google",
+                api_key="key-1",
+            ),
+            allow_candidate_failover=True,
+        )
+
+    error = exc_info.value
+    assert error.error_type == "api_error"
+    assert error.status_code == 504
+    assert "首次网关 504" in error.message
+    assert perform_calls == 2
 
 
 @pytest.mark.asyncio

@@ -204,6 +204,7 @@ class LegacyClientAdapter:
                     if remaining is not None
                     else configured_timeout * 2
                 ),
+                allow_candidate_failover=True,
             )
         except APIError as error:
             # legacy client 内部已按密钥重试并做过候选回退，这里转为不可

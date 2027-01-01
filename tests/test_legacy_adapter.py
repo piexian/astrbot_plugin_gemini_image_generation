@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -31,6 +30,7 @@ class FakeClient:
         total_timeout=120,
         per_retry_timeout=None,
         max_total_time=None,
+        allow_candidate_failover=False,
     ):
         self.calls.append(
             {
@@ -39,6 +39,7 @@ class FakeClient:
                 "total_timeout": total_timeout,
                 "per_retry_timeout": per_retry_timeout,
                 "max_total_time": max_total_time,
+                "allow_candidate_failover": allow_candidate_failover,
             }
         )
         return self.response
@@ -76,6 +77,7 @@ async def test_contract_via_dispatch_merges_urls_and_paths():
     assert result.attempt_count == 1
     assert result.partial is False
     assert client.calls[0]["max_retries"] == 3
+    assert client.calls[0]["allow_candidate_failover"] is True
 
 
 @pytest.mark.asyncio
@@ -640,10 +642,11 @@ async def test_http_retry_budget_failure_falls_back_through_v2_legacy_adapter(
     monkeypatch: pytest.MonkeyPatch,
 ):
     legacy_client = GeminiAPIClient(["key-a"])
-    responses: list[object] = [
-        APIError("上游 504 timeout", 504, "timeout", retryable=None),
-        asyncio.TimeoutError("socket read timeout"),
+    http_errors = [
+        APIError("OpenAI image result polling timed out", 504),
+        APIError("OpenAI image result polling timed out", 504),
     ]
+    responses: list[object] = list(http_errors)
     perform_calls = 0
 
     async def get_session(_proxy):
@@ -677,6 +680,7 @@ async def test_http_retry_budget_failure_falls_back_through_v2_legacy_adapter(
                 per_retry_timeout=kwargs["per_retry_timeout"],
                 max_total_time=kwargs["max_total_time"],
                 config=config,
+                allow_candidate_failover=kwargs["allow_candidate_failover"],
             )
 
     fallback_client = FakeClient((["fallback-image"], [], None, None))
@@ -713,5 +717,7 @@ async def test_http_retry_budget_failure_falls_back_through_v2_legacy_adapter(
     assert result.artifacts == ("fallback-image",)
     assert result.provider == "google"
     assert result.candidate_id == "second"
+    assert [error.error_type for error in http_errors] == ["api_error", "api_error"]
     assert perform_calls == 2
     assert len(fallback_client.calls) == 1
+    assert fallback_client.calls[0]["allow_candidate_failover"] is True
