@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from tl.generation_tracker import (
+    TERMINAL_STATUSES,
     GenerationTracker,
     record_generation_success,
     requester_from_event,
@@ -363,6 +364,109 @@ async def test_record_generation_success_archives_with_job_and_candidate() -> No
     assert tracker.completed[1]["status"] == "succeeded"
     assert tracker.completed[1]["stats"]["successful_model"] == "image-model"
     assert tracker.failed is None
+
+
+@pytest.mark.asyncio
+async def test_record_generation_success_archive_within_budget_succeeds() -> None:
+    tracker = _RecordingTracker()
+
+    async def archive(urls, paths, **kwargs):
+        await asyncio.sleep(0.02)
+        return ["gallery.png"]
+
+    await record_generation_success(
+        tracker,
+        "job-one",
+        image_urls=["https://cdn.example/a.png"],
+        image_paths=[],
+        text_content=None,
+        stats={},
+        archive_images_fn=archive,
+        archive_timeout_seconds=1.0,
+    )
+
+    assert tracker.completed[1]["status"] == "succeeded"
+    assert tracker.completed[1]["image_files"] == ["gallery.png"]
+    assert tracker.updates == []
+
+
+@pytest.mark.asyncio
+async def test_record_generation_success_archive_timeout_completes_partial(tmp_path):
+    tracker = GenerationTracker(tmp_path, max_records=20)
+    started = await tracker.begin(
+        source="command", prompt="draw", params={}, requester={}
+    )
+    entered = asyncio.Event()
+
+    async def slow_archive(urls, paths, **kwargs):
+        entered.set()
+        await asyncio.sleep(30)
+
+    try:
+        await asyncio.wait_for(
+            record_generation_success(
+                tracker,
+                started["job_id"],
+                image_urls=["https://cdn.example/a.png"],
+                image_paths=[],
+                text_content=None,
+                stats={},
+                archive_images_fn=slow_archive,
+                archive_timeout_seconds=0.05,
+            ),
+            timeout=1.0,
+        )
+        assert entered.is_set()
+        record = tracker.get(started["job_id"])
+        assert record is not None
+        assert record["status"] == "partial_success"
+        assert record["status"] in TERMINAL_STATUSES
+        assert "TimeoutError" in record["error"]
+        assert record["images"] == []
+        assert record["source_urls"] == ["https://cdn.example/a.png"]
+    finally:
+        await tracker.close()
+
+
+@pytest.mark.asyncio
+async def test_record_generation_success_external_cancel_is_not_downgraded(tmp_path):
+    tracker = GenerationTracker(tmp_path, max_records=20)
+    started = await tracker.begin(
+        source="command", prompt="draw", params={}, requester={}
+    )
+    entered = asyncio.Event()
+
+    async def slow_archive(urls, paths, **kwargs):
+        entered.set()
+        await asyncio.sleep(30)
+
+    task = asyncio.create_task(
+        record_generation_success(
+            tracker,
+            started["job_id"],
+            image_urls=["https://cdn.example/a.png"],
+            image_paths=[],
+            text_content=None,
+            stats={},
+            archive_images_fn=slow_archive,
+            archive_timeout_seconds=10.0,
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=1.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        record = tracker.get(started["job_id"])
+        assert record is not None
+        assert record["status"] == "running"
+        assert record["status"] not in {"succeeded", "partial_success"}
+    finally:
+        if not task.done():
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        await tracker.close()
 
 
 @pytest.mark.asyncio

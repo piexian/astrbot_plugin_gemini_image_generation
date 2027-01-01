@@ -12,8 +12,8 @@ from tl.core.results import GenerationResult
 from tl.core.stack import build_generation_stack
 from tl.core.states import JobState
 from tl.generation_scheduler import _PROGRESS
-from tl.generation_tracker import GenerationTracker
-from tl.v2_tracking import TrackerProjection
+from tl.generation_tracker import TERMINAL_STATUSES, GenerationTracker
+from tl.v2_tracking import TrackerProjection, archive_budget_seconds
 
 
 class _RecordingClient:
@@ -40,6 +40,18 @@ class _RecordingClient:
 
 async def _archive_ok(urls, paths, **kwargs):
     return [f"gallery-{index}.png" for index in range(len(urls) + len(paths))]
+
+
+@pytest.mark.parametrize(
+    "observer_timeout",
+    (0.05, 0.1, 0.2, 1.0, 5.0, 10.0, 120.0, 600.0),
+)
+def test_archive_budget_is_positive_and_strictly_below_observer_timeout(
+    observer_timeout,
+):
+    budget = archive_budget_seconds(observer_timeout)
+
+    assert 0 < budget < observer_timeout
 
 
 @pytest.mark.asyncio
@@ -477,12 +489,77 @@ async def test_successful_job_finished_retries_timed_out_result_projection(tmp_p
         await tracker.close()
 
 
+@pytest.mark.asyncio
+async def test_timed_out_projection_is_terminal_and_job_finished_does_not_retry(
+    tmp_path,
+):
+    tracker = GenerationTracker(tmp_path, 30)
+    calls = 0
+
+    async def slow_archive(urls, paths, **kwargs):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(30)
+
+    projection = TrackerProjection(tracker, slow_archive, archive_timeout_seconds=0.05)
+    job = _accepted_job("job-archive-timeout")
+    result = GenerationResult(artifacts=("https://img.test/slow.png",))
+    try:
+        await projection.job_accepted(job)
+        await asyncio.wait_for(projection.job_result(job, result), timeout=1.0)
+
+        record = tracker.get(job.job_id)
+        assert calls == 1
+        assert record is not None
+        assert record["status"] == "partial_success"
+        assert record["status"] in TERMINAL_STATUSES
+        assert record["images"] == []
+        assert record["source_urls"] == ["https://img.test/slow.png"]
+
+        job.state = JobState.SUCCEEDED
+        job.result = result
+        await asyncio.wait_for(projection.job_finished(job), timeout=1.0)
+        assert calls == 1
+        assert job.state is JobState.SUCCEEDED
+    finally:
+        await tracker.close()
+
+
 def _studio_job(job_id: str, count: int = 2):
     job = _accepted_job(job_id)
     job.request.source = "webui"
     job.request.image_count = count
     job.request.metadata = {"completion_policy": "studio"}
     return job
+
+
+@pytest.mark.asyncio
+async def test_studio_archive_timeout_fails_with_terminal_record(tmp_path):
+    tracker = GenerationTracker(tmp_path, 30)
+
+    async def slow_archive(urls, paths, **kwargs):
+        await asyncio.sleep(30)
+
+    projection = TrackerProjection(tracker, slow_archive, archive_timeout_seconds=0.05)
+    job = _studio_job("job-studio-archive-timeout", 1)
+    result = GenerationResult(artifacts=("https://img.test/slow.png",))
+    try:
+        await projection.job_accepted(job)
+        await asyncio.wait_for(projection.job_result(job, result), timeout=1.0)
+
+        record = tracker.get(job.job_id)
+        assert record is not None
+        assert record["status"] == "failed"
+        assert record["status"] in TERMINAL_STATUSES
+        assert record["error"] == "生成结果归档失败"
+        assert record["source_urls"] == ["https://img.test/slow.png"]
+
+        job.state = JobState.SUCCEEDED
+        job.result = result
+        assert projection._finished_with_result(job)
+        await asyncio.wait_for(projection.job_finished(job), timeout=1.0)
+    finally:
+        await tracker.close()
 
 
 @pytest.mark.asyncio
