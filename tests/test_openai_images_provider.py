@@ -84,6 +84,15 @@ class Response:
         return False
 
 
+class RawResponse(Response):
+    def __init__(self, frames, *, chunk_size=7):
+        self.raw = "".join(
+            f"data: {json.dumps(frame, ensure_ascii=False)}\r\n\r\n" for frame in frames
+        ).encode()
+        self.chunk_size = chunk_size
+        self.content = self
+
+
 def config(**overrides):
     return ApiRequestConfig(
         model=overrides.pop("model", "gpt-image-2.5-flare"),
@@ -109,6 +118,53 @@ async def test_native_stream_without_completion_is_not_retried():
             )
         )
     assert error.value.error_type == "outcome_unknown"
+
+
+@pytest.mark.asyncio
+async def test_native_stream_skips_non_object_frames_before_completion(
+    tmp_path, monkeypatch
+):
+    response_data = await read_images_response(
+        response=RawResponse(
+            [
+                [],
+                123,
+                "heartbeat",
+                {"type": ["not-a-string-type"]},
+                {"type": "image_generation.completed", "b64_json": PNG_B64},
+            ]
+        )
+    )
+
+    assert response_data["data"][0]["b64_json"] == PNG_B64
+
+    image_path = tmp_path / "generated.png"
+
+    async def save_image(data, image_format):
+        assert data == PNG_B64
+        assert image_format == "png"
+        return str(image_path)
+
+    monkeypatch.setitem(
+        OpenAIImagesProvider.parse_response.__globals__, "save_base64_image", save_image
+    )
+    _, paths, _, _ = await OpenAIImagesProvider().parse_response(
+        client=_ImageClient([]),
+        response_data=response_data,
+        session=object(),
+        http_status=200,
+        request_config=config(),
+    )
+    assert paths == [str(image_path)]
+
+
+@pytest.mark.asyncio
+async def test_native_stream_with_only_non_object_frames_is_outcome_unknown():
+    with pytest.raises(APIError) as error:
+        await read_images_response(response=RawResponse([[], "x"]))
+
+    assert error.value.error_type == "outcome_unknown"
+    assert error.value.retryable is False
 
 
 def test_native_batch_and_reference_limits():
@@ -492,6 +548,44 @@ async def test_http_url_downloads_real_bytes_and_generation_posts_once(
     assert saved.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert saved.stat().st_size > 0
     assert not paths[0].startswith("http://")
+
+
+@pytest.mark.asyncio
+async def test_native_stream_outcome_unknown_does_not_repeat_post(monkeypatch):
+    for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(key, raising=False)
+    counts = {"post": 0}
+
+    async def generate(_request):
+        counts["post"] += 1
+        return web.Response(
+            text="data: []\n\ndata: 123\n\n", content_type="text/event-stream"
+        )
+
+    app = web.Application()
+    app.router.add_post("/local/v1/images/generations", generate)
+
+    async with TestServer(app) as server:
+        candidate = ProviderCandidate(
+            id="local",
+            api_type="openai_images",
+            settings={
+                "api_base": str(server.make_url("/local")),
+                "api_keys": ["local-key"],
+                "model": "gpt-image-1",
+            },
+        )
+        client = GeminiAPIClient(["local-key"])
+        client.set_provider_candidates([candidate])
+        try:
+            with pytest.raises(APIError) as error:
+                await client.generate_image(config(), max_retries=3, total_timeout=10)
+        finally:
+            await client.close()
+
+    assert error.value.error_type == "outcome_unknown"
+    assert error.value.retryable is False
+    assert counts["post"] == 1
 
 
 @pytest.mark.asyncio

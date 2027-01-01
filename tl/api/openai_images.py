@@ -151,7 +151,10 @@ async def read_images_response(*, response: aiohttp.ClientResponse) -> dict[str,
         if raw.strip() == "[DONE]":
             return None
         event = json.loads(raw)
-        kind = event.get("type", "")
+        if not isinstance(event, dict):
+            return None
+        raw_kind = event.get("type")
+        kind = raw_kind if isinstance(raw_kind, str) else ""
         if kind in {"image_generation.partial_image", "image_edit.partial_image"}:
             await emit_generation_preview(
                 event.get("b64_json"), event.get("output_format") or "png"
