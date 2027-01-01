@@ -4,6 +4,7 @@ import asyncio
 import base64
 import os
 import struct
+import threading
 import zlib
 from dataclasses import replace
 from pathlib import Path
@@ -328,6 +329,287 @@ async def test_archive_accepts_file_uri_sources(tmp_path) -> None:
     archived = tmp_path / "gallery" / names[0]
     assert archived.is_file()
     assert archived.read_bytes() == local.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_archive_download_does_not_hold_gallery_lock(
+    tmp_path, monkeypatch
+) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    data = _png(tmp_path / "download.png").read_bytes()
+
+    async def fake_download(url: str, *, candidate_id=None) -> bytes:
+        started.set()
+        await release.wait()
+        return data
+
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(None, tracker, _config(), tmp_path)
+    monkeypatch.setattr(service, "_download_remote_image", fake_download)
+
+    task = asyncio.create_task(
+        service.archive_sources(["https://example.test/blocked.png"])
+    )
+    await asyncio.wait_for(started.wait(), timeout=0.5)
+    await asyncio.wait_for(service.enforce_gallery_quota(), timeout=0.2)
+    assert not task.done()
+
+    release.set()
+    names = await task
+    assert len(names) == 1
+    assert (service.gallery_dir / names[0]).is_file()
+
+
+@pytest.mark.asyncio
+async def test_archive_downloads_are_limited_and_keep_input_order(
+    tmp_path, monkeypatch
+) -> None:
+    sources = [f"https://example.test/{index}.png" for index in range(8)]
+    data_by_source = {
+        source: _png(tmp_path / f"source-{index}.png", index).read_bytes()
+        for index, source in enumerate(sources)
+    }
+    active = 0
+    peak = 0
+    counter_lock = asyncio.Lock()
+
+    async def fake_download(url: str, *, candidate_id=None) -> bytes:
+        nonlocal active, peak
+        async with counter_lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.03)
+            return data_by_source[url]
+        finally:
+            async with counter_lock:
+                active -= 1
+
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(None, tracker, _config(), tmp_path)
+    monkeypatch.setattr(service, "_download_remote_image", fake_download)
+
+    names = await service.archive_sources(sources)
+
+    assert peak <= 3
+    assert [(service.gallery_dir / name).read_bytes() for name in names] == [
+        data_by_source[source] for source in sources
+    ]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_archives_merge_same_job_record(tmp_path, monkeypatch) -> None:
+    sources = [
+        "https://example.test/a.png",
+        "https://example.test/b.png",
+        "https://example.test/c.png",
+    ]
+    data_by_source = {
+        source: _png(tmp_path / f"{index}.png", index).read_bytes()
+        for index, source in enumerate(sources)
+    }
+
+    async def fake_download(url: str, *, candidate_id=None) -> bytes:
+        await asyncio.sleep(0.03 if url.endswith("b.png") else 0.01)
+        return data_by_source[url]
+
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(None, tracker, _config(), tmp_path)
+    monkeypatch.setattr(service, "_download_remote_image", fake_download)
+    job = await tracker.begin(source="webui", prompt="draw", params={}, requester={})
+
+    first = await service.archive_sources(
+        [sources[0]],
+        candidate_ids={sources[0]: "candidate-a-old"},
+        job_id=job["job_id"],
+    )
+    results = await asyncio.gather(
+        service.archive_sources(
+            sources[:2],
+            candidate_ids={sources[0]: "candidate-a-new", sources[1]: "candidate-b"},
+            job_id=job["job_id"],
+        ),
+        service.archive_sources(
+            [sources[2]],
+            candidate_ids={sources[2]: "candidate-c"},
+            job_id=job["job_id"],
+        ),
+    )
+
+    record = tracker.get(job["job_id"])
+    assert record is not None
+    assert set(first + results[0] + results[1]) == set(record["images"])
+    entries = {item["url"]: item for item in record["source_images"]}
+    assert entries[sources[0]] == {
+        "url": sources[0],
+        "image": results[0][0],
+        "candidate_id": "candidate-a-new",
+    }
+    assert entries[sources[1]]["image"] == results[0][1]
+    assert entries[sources[1]]["candidate_id"] == "candidate-b"
+    assert entries[sources[2]]["image"] == results[1][0]
+    assert entries[sources[2]]["candidate_id"] == "candidate-c"
+
+
+@pytest.mark.asyncio
+async def test_archive_failure_keeps_existing_image_and_candidate_id(
+    tmp_path, monkeypatch
+) -> None:
+    source = "https://example.test/existing.png"
+    missing = "https://example.test/missing.png"
+    data = _png(tmp_path / "source.png").read_bytes()
+    should_fail = False
+
+    async def fake_download(url: str, *, candidate_id=None) -> bytes:
+        if should_fail:
+            raise RuntimeError("download failed")
+        return data
+
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(None, tracker, _config(), tmp_path)
+    monkeypatch.setattr(service, "_download_remote_image", fake_download)
+    job = await tracker.begin(source="webui", prompt="draw", params={}, requester={})
+
+    first = await service.archive_sources(
+        [source], candidate_ids={source: "candidate-first"}, job_id=job["job_id"]
+    )
+    should_fail = True
+    assert (
+        await service.archive_sources(
+            [source, missing],
+            candidate_ids={source: "candidate-second", missing: "candidate-missing"},
+            job_id=job["job_id"],
+        )
+        == []
+    )
+
+    record = tracker.get(job["job_id"])
+    assert record is not None
+    entries = {item["url"]: item for item in record["source_images"]}
+    assert entries[source]["image"] == first[0]
+    assert entries[source]["candidate_id"] == "candidate-first"
+    assert entries[missing] == {
+        "url": missing,
+        "image": None,
+        "candidate_id": "candidate-missing",
+    }
+
+
+@pytest.mark.asyncio
+async def test_archive_download_cancellation_leaves_gallery_unchanged(
+    tmp_path, monkeypatch
+) -> None:
+    started = asyncio.Event()
+
+    async def fake_download(url: str, *, candidate_id=None) -> bytes:
+        started.set()
+        await asyncio.Event().wait()
+        return b"unused"
+
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(None, tracker, _config(), tmp_path)
+    service.gallery_dir.mkdir()
+    existing = _png(service.gallery_dir / "existing.png")
+    before = sorted(path.name for path in service.gallery_dir.iterdir())
+    monkeypatch.setattr(service, "_download_remote_image", fake_download)
+
+    task = asyncio.create_task(
+        service.archive_sources(["https://example.test/blocked.png"])
+    )
+    await asyncio.wait_for(started.wait(), timeout=0.5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert existing.is_file()
+    assert sorted(path.name for path in service.gallery_dir.iterdir()) == before
+
+
+@pytest.mark.asyncio
+async def test_archive_write_cancellation_removes_uncommitted_file(
+    tmp_path, monkeypatch
+) -> None:
+    write_started = threading.Event()
+    release_write = threading.Event()
+    data = _png(tmp_path / "source.png").read_bytes()
+
+    async def fake_download(url: str, *, candidate_id=None) -> bytes:
+        return data
+
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(None, tracker, _config(), tmp_path)
+    service.gallery_dir.mkdir()
+    existing = _png(service.gallery_dir / "existing.png")
+    before = sorted(path.name for path in service.gallery_dir.iterdir())
+    original_write = service._write_atomic
+
+    def slow_write(path, payload) -> None:
+        write_started.set()
+        release_write.wait(2)
+        original_write(path, payload)
+
+    monkeypatch.setattr(service, "_download_remote_image", fake_download)
+    monkeypatch.setattr(service, "_write_atomic", slow_write)
+    task = asyncio.create_task(
+        service.archive_sources(["https://example.test/slow.png"])
+    )
+    assert await asyncio.to_thread(write_started.wait, 1)
+    task.cancel()
+    release_write.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.05)
+
+    assert existing.is_file()
+    assert sorted(path.name for path in service.gallery_dir.iterdir()) == before
+
+
+@pytest.mark.asyncio
+async def test_archive_quota_failure_rolls_back_new_files_only(tmp_path) -> None:
+    source = _png(tmp_path / "source.png")
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(
+        None,
+        tracker,
+        _config(webui_gallery_max_size_mb=source.stat().st_size / 1024**2 * 0.5),
+        tmp_path,
+    )
+    service.gallery_dir.mkdir()
+    old = _png(service.gallery_dir / "old.png")
+    job = await tracker.begin(source="webui", prompt="draw", params={}, requester={})
+    await tracker.update(job["job_id"], images=[old.name])
+
+    with pytest.raises(StudioServiceError) as error:
+        await service.archive_sources([str(source)], job_id=job["job_id"])
+
+    assert error.value.status_code == 507
+    assert old.is_file()
+    assert [path.name for path in service.gallery_dir.iterdir()] == [old.name]
+    assert tracker.get(job["job_id"])["images"] == [old.name]
+
+
+@pytest.mark.asyncio
+async def test_archive_keeps_files_without_or_with_missing_job_record(
+    tmp_path, monkeypatch
+) -> None:
+    data = _png(tmp_path / "source.png").read_bytes()
+
+    async def fake_download(url: str, *, candidate_id=None) -> bytes:
+        return data
+
+    tracker = GenerationTracker(tmp_path, 20)
+    service = WebStudioService(None, tracker, _config(), tmp_path)
+    monkeypatch.setattr(service, "_download_remote_image", fake_download)
+
+    without_job = await service.archive_sources(["https://example.test/no-job.png"])
+    missing_job = await service.archive_sources(
+        ["https://example.test/missing-job.png"], job_id="job-does-not-exist"
+    )
+
+    assert all((service.gallery_dir / name).is_file() for name in without_job)
+    assert all((service.gallery_dir / name).is_file() for name in missing_job)
+    assert tracker.get("job-does-not-exist") is None
 
 
 @pytest.mark.asyncio
