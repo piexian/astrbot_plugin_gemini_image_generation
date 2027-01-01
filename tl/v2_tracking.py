@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from astrbot.api import logger
@@ -17,6 +18,19 @@ from .generation_tracker import (
     record_generation_success,
 )
 from .v2_bridge import split_artifacts
+
+DEFAULT_OBSERVER_TIMEOUT_SECONDS = 120.0
+
+
+def archive_budget_seconds(observer_timeout: float) -> float:
+    """把观察器超时换算成严格更短的归档操作预算。"""
+
+    timeout = float(observer_timeout)
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("observer_timeout 必须是正有限数")
+    reserve = min(15.0, max(2.0, timeout * 0.15))
+    return min(timeout * 0.85, max(timeout * 0.5, timeout - reserve))
+
 
 # 这些终态没有（或不再有）可记入历史的产出，job_finished 才需要改写记录。
 _ABORTED_STATES = frozenset(
@@ -38,9 +52,20 @@ class TrackerProjection:
     投递阶段被取消或失败），记录保持原样，不被改写成 interrupted/failed。
     """
 
-    def __init__(self, tracker: Any, archive_images_fn: Any = None) -> None:
+    def __init__(
+        self,
+        tracker: Any,
+        archive_images_fn: Any = None,
+        *,
+        archive_timeout_seconds: float | None = None,
+    ) -> None:
         self._tracker = tracker
         self._archive_images_fn = archive_images_fn
+        self._archive_timeout_seconds = (
+            archive_budget_seconds(DEFAULT_OBSERVER_TIMEOUT_SECONDS)
+            if archive_timeout_seconds is None
+            else float(archive_timeout_seconds)
+        )
         # 批量父记录的 generated_images 累计：{父 job_id: {子 job_id: 张数}}，
         # 父 Job 收尾时清理。
         self._batch_images: dict[str, dict[str, int]] = {}
@@ -163,6 +188,7 @@ class TrackerProjection:
             candidate_ids=result.archive_candidate_ids,
             completion_policy=completion_policy,
             requested_images=getattr(request, "image_count", None),
+            archive_timeout_seconds=self._archive_timeout_seconds,
             generation_error=(
                 stats_source.get("fill_error")
                 if completion_policy == "studio"

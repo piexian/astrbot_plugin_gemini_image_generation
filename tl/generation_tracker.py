@@ -217,6 +217,7 @@ async def record_generation_success(
     completion_policy: str | None = None,
     requested_images: int | None = None,
     generation_error: str | None = None,
+    archive_timeout_seconds: float | None = None,
 ) -> None:
     """入口共享的记录完成路径：归档 → succeeded/partial_success → 失败降级。
 
@@ -240,9 +241,18 @@ async def record_generation_success(
                 archive_options = {"candidate_id": candidate_id, "job_id": job_id}
                 if candidate_ids:
                     archive_options["candidate_ids"] = candidate_ids
-                image_files = await archive_images_fn(
-                    image_urls, image_paths, **archive_options
-                )
+                if archive_timeout_seconds is not None and archive_timeout_seconds > 0:
+                    loop = asyncio.get_running_loop()
+                    async with asyncio.timeout_at(
+                        loop.time() + float(archive_timeout_seconds)
+                    ):
+                        image_files = await archive_images_fn(
+                            image_urls, image_paths, **archive_options
+                        )
+                else:
+                    image_files = await archive_images_fn(
+                        image_urls, image_paths, **archive_options
+                    )
             except Exception as archive_error:
                 # 图片仍按原始来源发送，归档失败只降级为部分成功。
                 archive_note = (
