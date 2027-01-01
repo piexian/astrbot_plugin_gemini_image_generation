@@ -554,15 +554,20 @@ async def test_http_download_cleanup_on_parse_error_or_cancellation(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "first_url",
-    ["http://img.test/pic?a=1&b=2#1", " http://img.test/pic?a=1&amp;b=2 "],
+    ("first_url", "image_url"),
+    [
+        ("http://img.test/pic?a=1&b=2#1", "http://img.test/pic?a=1&b=2"),
+        (" http://img.test/pic?a=1&amp;b=2 ", "http://img.test/pic?a=1&b=2"),
+        ("http://IMG.test:80/a.png", "http://img.test/a.png"),
+        ("http://[2001:DB8::1]:80", "http://[2001:db8::1]/"),
+        ("HTTP://[2001:DB8::1]:8080/a#1", "http://[2001:db8::1]:8080/a"),
+    ],
 )
 async def test_http_url_is_downloaded_only_once_when_response_repeats_it(
-    tmp_path, first_url
+    tmp_path, first_url, image_url
 ):
     local_path = tmp_path / "downloaded.png"
     local_path.write_bytes(_png_bytes())
-    image_url = "http://img.test/pic?a=1&b=2"
     client = _ImageClient([(str(local_path), str(local_path))])
     request_config = config()
 

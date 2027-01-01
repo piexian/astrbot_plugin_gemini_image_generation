@@ -21,7 +21,7 @@ from aiohttp.test_utils import TestServer
 from PIL import Image
 
 from tl.api.openai_images import OpenAIImagesProvider
-from tl.api_types import ApiRequestConfig
+from tl.api_types import APIError, ApiRequestConfig
 from tl.core.requests import GenerationRequest
 from tl.core.stack import build_generation_stack
 from tl.core.states import JobState
@@ -179,13 +179,10 @@ async def test_fill_downloads_http_images_before_archiving(downloads, tmp_path):
     assert [name for name, _ in timeouts] == [
         "a.png",
         "public-a.png",
-        "public-a.png",
         "b.png",
         "public-b.png",
     ]
-    assert [timeout for _, timeout in timeouts] == pytest.approx(
-        [2, 2, 3, 3, 3], abs=0.1
-    )
+    assert [timeout for _, timeout in timeouts] == pytest.approx([2, 2, 3, 3], abs=0.1)
     timeouts.clear()
     with pytest.raises(StudioServiceError, match="没有可重新归档的公网图片地址"):
         await studio.rearchive_history(handle.job_id)
@@ -523,6 +520,57 @@ def _download_session(status, iter_chunked, *, headers=None):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("url", [None, 42, "", " \t\r\n"])
+async def test_download_image_skips_non_string_or_blank_url(image_save_dir, url):
+    session = Mock()
+    assert await GeminiAPIClient([])._download_image(url, session) == (None, None)
+    session.get.assert_not_called()
+    assert not image_save_dir.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content_type", "suffix"),
+    [
+        ("image/png", ".png"),
+        (" IMAGE/JPEG ; charset=binary", ".jpg"),
+        ("image/jpg", ".jpg"),
+        ("image/webp", ".webp"),
+        ("image/gif", ".gif"),
+        ("image/bmp", ".bmp"),
+    ],
+)
+async def test_download_image_uses_mime_extension(image_save_dir, content_type, suffix):
+    async def chunks(size):
+        yield _BLUE_PNG_BYTES
+
+    session = _download_session(200, chunks, headers={"Content-Type": content_type})
+    _, saved = await GeminiAPIClient([])._download_image("http://img/a", session)
+
+    assert Path(saved).parent == image_save_dir
+    assert Path(saved).suffix == suffix
+    assert Path(saved).read_bytes() == _BLUE_PNG_BYTES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_type",
+    [r"image/..%2f..\evil", r"image/..\..\evil", "image/x/y", "image/abcdef"],
+)
+async def test_download_image_rejects_unsafe_mime_subtype(image_save_dir, content_type):
+    image_save_dir.mkdir(parents=True)
+
+    async def chunks(size):
+        yield _BLUE_PNG_BYTES
+
+    session = _download_session(200, chunks, headers={"Content-Type": content_type})
+    result = await GeminiAPIClient([])._download_image("http://img/a", session)
+
+    assert result == (None, None)
+    assert not list(image_save_dir.iterdir())
+
+
+@pytest.mark.asyncio
 async def test_mixed_downloads_survive_image_cache_eviction(
     tmp_path, image_save_dir, monkeypatch
 ):
@@ -663,8 +711,9 @@ async def test_download_image_streams_to_disk_before_eof(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scheme", ["http", "H\tt\rT\np"])
 async def test_download_image_max_bytes_only_applies_to_http(
-    image_save_dir, monkeypatch
+    image_save_dir, monkeypatch, scheme
 ):
     monkeypatch.setattr("tl.tl_api._MAX_DOWNLOAD_IMAGE_BYTES", 64)
 
@@ -680,7 +729,7 @@ async def test_download_image_max_bytes_only_applies_to_http(
     assert Path(https[1]).read_bytes() == b"x" * 100
 
     http = await GeminiAPIClient([])._download_image(
-        "http://img/b.png",
+        f"{scheme}://img/b.png",
         _download_session(200, chunks),
         proxy="http://proxy.test:8080",
     )
@@ -863,14 +912,17 @@ async def test_download_image_with_expired_request_deadline_skips_http_request()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scheme", ["http", "H\tt\rT\np"])
 async def test_download_rejects_declared_size_over_50_mib_before_reading(
-    image_save_dir,
+    image_save_dir, scheme
 ):
     chunks = Mock()
     session = _download_session(
         200, chunks, headers={"Content-Length": str(50 * 1024**2 + 1)}
     )
-    result = await GeminiAPIClient([])._download_image("http://img/large.png", session)
+    result = await GeminiAPIClient([])._download_image(
+        f"{scheme}://img/large.png", session
+    )
     assert result == (None, None)
     chunks.assert_not_called()
     assert not image_save_dir.exists()
@@ -941,6 +993,50 @@ async def test_download_in_session_workspace_subdir_survives_size_cleanup(
         assert fresh_dl.exists()
     finally:
         _session_image_dir.reset(token)
+
+
+@pytest.mark.parametrize("symlink_at", ["parent", "target", "during_mkdir"])
+def test_http_download_target_dir_rejects_symlinks(tmp_path, monkeypatch, symlink_at):
+    from tl import tl_api
+
+    session_dir = tmp_path / "session"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setattr(tl_api, "current_session_image_dir", lambda: session_dir)
+
+    def create_symlink(path, **kwargs):
+        path.symlink_to(outside, target_is_directory=True)
+
+    if symlink_at == "parent":
+        create_symlink(session_dir)
+    else:
+        session_dir.mkdir()
+        if symlink_at == "target":
+            create_symlink(session_dir / "downloads")
+        else:
+            monkeypatch.setattr(Path, "mkdir", create_symlink)
+
+    with pytest.raises(APIError, match="下载目录异常") as exc:
+        tl_api._http_download_target_dir()
+    assert exc.value.error_type == "api_error"
+    assert exc.value.retryable is False
+    assert not list(outside.iterdir())
+
+
+def test_cleanup_stale_temp_downloads_skips_symlink(tmp_path):
+    from tl import tl_api
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    stale = outside / "old.png"
+    stale.write_bytes(b"keep")
+    os.utime(stale, (1, 1))
+    downloads = tmp_path / "downloads"
+    downloads.symlink_to(outside, target_is_directory=True)
+
+    tl_api._cleanup_stale_temp_downloads(downloads)
+
+    assert stale.read_bytes() == b"keep"
 
 
 def test_http_download_target_dir_falls_back_outside_images_direct_scan(

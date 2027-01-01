@@ -47,6 +47,7 @@ class ApiRequestConfig:
     http_download_source_urls: dict[str, str] = field(
         default_factory=dict, repr=False, compare=False
     )  # 本次调用落盘来源映射
+    skip_source_urls: set[str] = field(default_factory=set, repr=False, compare=False)
 
     # 官方文档推荐参数
     temperature: float = 0.7  # 控制生成随机性，0.0-1.0

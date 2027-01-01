@@ -59,7 +59,7 @@
 
 这两项只在插件从供应商返回的 URL 下载生成图时生效，包括签名链接下载和画廊远程归档。多轮补图切换供应商时，每张图都使用实际出图条目的配置，重复的远程归档地址按首次出现的条目处理。单次尝试不超过剩余总时限。新建条目或缺少字段时使用默认值，已保存的值保持不变。参考图抓取和生图 API 请求的超时不受影响。
 
-插件直接下载生成图时，会分块写入插件数据目录下的 `temp_downloads/`。该目录不受 `image_cache_max_size_mb` 限制。每次保存新下载的图片前，插件只清理该目录中最后修改时间距今超过 6 小时的文件。画廊从远程归档时会分块读取，在内存中校验整张图片后再保存。
+插件直接下载生成图时，会分块写入会话工作区内插件目录下的 `downloads/`，没有绑定会话时则写入插件数据目录下的 `images/downloads/`。下载目录不受 `image_cache_max_size_mb` 限制。插件在每次下载时只清理当前目录中最后修改时间距今超过 6 小时的文件，其他会话的残留文件等到对应会话下次下载时再清理；会话工作区由框架负责清理。画廊从远程归档时会分块读取，在内存中校验整张图片后再保存。
 
 LLM 工具的 `aspect_ratio` 全局枚举为各渠道官方支持比例的并集（标准 10 种 + Gemini 3.1 Flash 极端比例 `1:4`/`1:8`/`4:1`/`8:1` + xAI 宽幅 `2:1`/`1:2`/`19.5:9`/`9:19.5`/`20:9`/`9:20`）；渠道不支持的比例由 provider 层忽略并记录日志，xAI 按官方白名单精确声明（含 `auto`，不含 `4:5`/`5:4`/`21:9`）。
 
@@ -156,7 +156,7 @@ avatar / poster / wallpaper / card / mobile / figure / sticker
 | `show_duration_stats` | `true` | 生成完成后是否展示耗时统计 |
 | `show_retry_stats` | `true` | 生成完成后是否展示重试次数 |
 | `show_token_usage_stats` | `true` | 生成完成后是否展示上游返回的 token 用量 |
-| `image_cache_max_size_mb` | `512.0` | 生成图缓存容量上限（MB）：插件分别统计全部会话工作区的 `astrbot_plugin_gemini_image_generation/` 子目录总量和插件数据目录的 `images/` 总量，超限时优先删除最旧的文件。`0` 关闭容量清理。此项不适用于 `temp_downloads/` |
+| `image_cache_max_size_mb` | `512.0` | 生成图缓存容量上限（MB）：插件分别统计全部会话工作区的 `astrbot_plugin_gemini_image_generation/` 子目录总量和插件数据目录的 `images/` 总量，超限时优先删除最旧的文件。`0` 关闭容量清理。此项不适用于 `downloads/` 子目录 |
 | `theme_settings.mode` | `cycle` | 帮助页主题模式 |
 
 NapCat v4.8.115+ 支持 Stream API。插件默认仍先按 `max_inline_image_size_mb` 规则发送本地图片；只有原始发送失败且文件大小达到 `napcat_stream_threshold_mb` 时，才会复用当前 NapCat/OneBot 连接调用 `upload_file_stream` 并重试一次。Docker / docker compose 部署仍建议共享 `AstrBot/data` 目录，以兼容普通本地文件发送路径。

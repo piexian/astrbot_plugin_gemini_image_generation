@@ -45,7 +45,14 @@ def _http_source_key(url: str) -> str:
     clean = url.replace("&amp;", "&")
     try:
         parts = urlsplit(clean.strip())
-        return parts._replace(fragment="").geturl()
+        scheme = parts.scheme.lower()
+        host = (parts.hostname or "").lower()
+        netloc = f"[{host}]" if ":" in host else host
+        port = parts.port
+        if port and port != 80:
+            netloc += f":{port}"
+        query = f"?{parts.query}" if parts.query else ""
+        return f"{scheme}://{netloc}{parts.path or '/'}{query}"
     except ValueError:
         return clean
 
@@ -393,6 +400,7 @@ class OpenAIImagesProvider:
         thought_signature = None
         saved_download_paths: list[str] = []
         seen_download_urls: set[str] = set()
+        skip_source_urls = getattr(request_config, "skip_source_urls", None) or set()
         source_map = getattr(request_config, "http_download_source_urls", None)
         if not isinstance(source_map, dict):
             source_map = {}
@@ -486,7 +494,8 @@ class OpenAIImagesProvider:
                         is_http_url = False
                     if is_http_url:
                         source_key = _http_source_key(image_url)
-                        if source_key not in seen_download_urls:
+                        is_skipped = source_key in skip_source_urls
+                        if not is_skipped and source_key not in seen_download_urls:
                             seen_download_urls.add(source_key)
                             # 下载器会自行还原转义，归一化后的链接只用于标识来源。
                             _, image_path = await client._download_image(
@@ -519,6 +528,7 @@ class OpenAIImagesProvider:
                             image_urls.append(image_path)
                             image_paths.append(image_path)
                             saved_download_paths.append(image_path)
+                            source_map[str(image_path)] = str(image_path)
                         continue
                     else:
                         image_urls.append(image_url)

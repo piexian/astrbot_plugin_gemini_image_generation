@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 from astrbot.api import logger
@@ -54,6 +55,14 @@ _DURATION_SECONDS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s\s*$", re.IGNORECASE)
 _DURATION_MILLIS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*ms\s*$", re.IGNORECASE)
 _DURATION_NUMBER_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
 _MAX_DOWNLOAD_IMAGE_BYTES = 50 * 1024 * 1024
+_DOWNLOAD_EXT_BY_MIME = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/bmp": "bmp",
+}
 _MAX_ERROR_BODY_PREVIEW_BYTES = 4096
 _TEMP_DOWNLOAD_MAX_AGE_SECONDS = 6 * 3600
 
@@ -65,11 +74,17 @@ def _http_download_target_dir() -> Path:
         target = Path(session_dir) / "downloads"
     else:
         target = get_plugin_data_dir() / "images" / "downloads"
+    if target.parent.is_symlink() or target.is_symlink():
+        raise APIError("下载目录异常", None, "api_error", retryable=False)
     target.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink():
+        raise APIError("下载目录异常", None, "api_error", retryable=False)
     return target
 
 
 def _cleanup_stale_temp_downloads(dl_dir: Path) -> None:
+    if dl_dir.is_symlink() or not dl_dir.is_dir():
+        return
     cutoff = time.time() - _TEMP_DOWNLOAD_MAX_AGE_SECONDS
     with suppress(OSError):
         for path in dl_dir.iterdir():
@@ -2330,19 +2345,21 @@ class GeminiAPIClient:
         request_config: ApiRequestConfig | None = None,
     ) -> tuple[str | None, str | None]:
         """把下载的图片保存到独立目录，避免容量清理删除待交付的文件。"""
+        if not isinstance(image_url, str) or not image_url.strip():
+            return None, None
         cleaned_url = image_url.strip().replace("&amp;", "&")
-        parsed = urllib.parse.urlparse(cleaned_url)
-        max_bytes = (
-            _MAX_DOWNLOAD_IMAGE_BYTES
-            if cleaned_url.lower().startswith("http://")
-            else None
-        )
-        is_http = parsed.scheme in {"http", "https"}
+        try:
+            parts = urlsplit(cleaned_url)
+            is_http_download = parts.scheme.lower() == "http"
+        except ValueError:
+            parts = None
+            is_http_download = cleaned_url.lower().startswith("http://")
+        max_bytes = _MAX_DOWNLOAD_IMAGE_BYTES if is_http_download else None
         cache_key = None
 
         # 针对 CQ 码图服务器增加专用请求头
         headers: dict[str, str] = {}
-        if is_http:
+        if parts is not None and parts.scheme in {"http", "https"}:
             headers.update(
                 {
                     "User-Agent": (
@@ -2354,10 +2371,10 @@ class GeminiAPIClient:
                     "Connection": "keep-alive",
                 }
             )
-            if "gchat.qpic.cn" in (parsed.netloc or ""):
+            if "gchat.qpic.cn" in parts.netloc:
                 headers["Referer"] = "https://qun.qq.com"
-            elif parsed.scheme and parsed.netloc:
-                headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}"
+            elif parts.netloc:
+                headers["Referer"] = f"{parts.scheme}://{parts.netloc}"
 
         # 缓存命中直接返回，减少重复下载与内存占用
         if cache_key:
@@ -2429,7 +2446,9 @@ class GeminiAPIClient:
 
                         response_reason = response.reason or ""
                         response_content_type = response.headers.get("Content-Type", "")
-                        query_params = urllib.parse.parse_qs(parsed.query)
+                        query_params = urllib.parse.parse_qs(
+                            parts.query if parts else ""
+                        )
                         param_issues: list[str] = []
 
                         # 仅在出现 400 错误时进行参数合法性检查
@@ -2510,14 +2529,14 @@ class GeminiAPIClient:
                             continue
                         return None, None
 
-                    if max_bytes is not None:
+                    if is_http_download:
                         try:
                             content_length = int(
                                 response.headers.get("Content-Length", "0")
                             )
                         except (TypeError, ValueError):
                             content_length = 0
-                        if content_length > max_bytes:
+                        if content_length > _MAX_DOWNLOAD_IMAGE_BYTES:
                             logger.debug(
                                 "下载图像超过大小上限: url=%s content_length=%s limit=%s",
                                 redact_url(cleaned_url),
@@ -2527,11 +2546,12 @@ class GeminiAPIClient:
                             return None, None
 
                     content_type = response.headers.get("Content-Type", "")
-
-                    if "/" in content_type:
-                        image_format = content_type.split("/")[1].split(";")[0] or "png"
-                    else:
-                        image_format = "png"
+                    mime = content_type.split(";", 1)[0].strip().lower()
+                    if "/" in mime:
+                        subtype = mime.split("/", 1)[1]
+                        if not subtype.isalnum() or len(subtype) > 5:
+                            return None, None
+                    image_format = _DOWNLOAD_EXT_BY_MIME.get(mime, "png")
 
                     dl_dir = _http_download_target_dir()
                     _cleanup_stale_temp_downloads(dl_dir)

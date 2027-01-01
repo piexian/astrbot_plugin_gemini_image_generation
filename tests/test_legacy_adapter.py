@@ -484,7 +484,7 @@ class SequenceClient:
             config.http_download_source_urls.clear()
             config.http_download_source_urls.update(self.source_maps.pop(0))
         response = self.responses.pop(0)
-        if isinstance(response, Exception):
+        if isinstance(response, BaseException):
             raise response
         return response
 
@@ -561,6 +561,33 @@ async def test_fill_image_count_preserves_output_after_later_error():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [asyncio.CancelledError, RuntimeError])
+async def test_fill_cleans_download_on_cancellation_but_keeps_partial_result(
+    tmp_path, error_type
+):
+    first = tmp_path / "first.png"
+    first.write_bytes(b"first")
+    failure = error_type("补图中断")
+    client = SequenceClient(
+        [([str(first)], [str(first)], None, None), failure],
+        source_maps=[{str(first): "http://img/first.png"}],
+    )
+
+    if error_type is asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError) as exc:
+            await run_fill(client, target=2)
+        assert exc.value is failure
+        assert not first.exists()
+    else:
+        result = await run_fill(client, target=2)
+        assert result.partial
+        assert result.stats["fill_error"] == "补图中断"
+        assert result.artifacts == (str(first),)
+        assert first.read_bytes() == b"first"
+    assert client.counts == [2, 1]
+
+
+@pytest.mark.asyncio
 async def test_fill_image_count_first_error_is_not_downgraded():
     client = SequenceClient([APIError("首次失败", 500, "server")])
 
@@ -601,16 +628,18 @@ async def test_fill_image_count_deduplicates_http_source_across_rounds(
     a = "http://img/a.png?x=1&amp;y=2#1"
     same = "http://img/a.png?x=1&y=2#2"
     b = "http://img/b.png"
-    rounds = iter([[a], [same, b] if with_new_image else [same]])
-    first, duplicate, new = (tmp_path / name for name in ("p1.png", "p2.png", "p3.png"))
-    targets = iter([first, duplicate, new])
+    second_round = [{"url": a, "revised_prompt": "补图"}, {"url": b}]
+    rounds = iter([[{"url": a}], second_round if with_new_image else [{"url": same}]])
+    first, new = tmp_path / "a.png", tmp_path / "b.png"
     counts = []
     downloaded = []
 
     async def download(url, session, **kwargs):
-        path = next(targets)
+        downloaded.append(url)
+        path = new if url == b else first
+        if path.exists():
+            raise APIError("一次性链接已失效", 403)
         path.write_text(url)
-        downloaded.append(path)
         return str(path), str(path)
 
     async def generate(config, **kwargs):
@@ -618,7 +647,7 @@ async def test_fill_image_count_deduplicates_http_source_across_rounds(
         # 模拟候选使用本轮配置的浅拷贝解析响应。
         return await OpenAIImagesProvider().parse_response(
             client=client,
-            response_data={"data": [{"url": url} for url in next(rounds)]},
+            response_data={"data": next(rounds)},
             session=object(),
             request_config=replace(config),
         )
@@ -629,17 +658,47 @@ async def test_fill_image_count_deduplicates_http_source_across_rounds(
 
     assert counts == [2, 1]
     assert first.read_text() == a
-    assert not duplicate.exists()
     if with_new_image:
-        assert downloaded == [first, duplicate, new]
+        assert downloaded == [a, b]
         assert set(result.artifacts) == {str(first), str(new)}
         assert new.read_text() == b
+        assert result.text == "修订提示词: 补图"
         assert not result.partial
     else:
-        assert downloaded == [first, duplicate]
+        assert downloaded == [a]
         assert result.artifacts == (str(first),)
         assert result.partial
-        assert result.stats["fill_error"] == "供应商未返回新的图片"
+        assert result.stats["fill_error"] == "图像生成失败: 未知错误"
+
+
+@pytest.mark.asyncio
+async def test_fill_removes_surplus_proxied_https_download(tmp_path, monkeypatch):
+    client = GeminiAPIClient([])
+    downloaded = []
+
+    async def download(url, session, **kwargs):
+        path = tmp_path / f"{len(downloaded)}.png"
+        path.write_text(url)
+        downloaded.append(path)
+        return str(path), str(path)
+
+    async def generate(config, **kwargs):
+        return await OpenAIImagesProvider().parse_response(
+            client=client,
+            response_data={"data": [{"url": "https://img/a.png"}] * 3},
+            session=object(),
+            request_config=replace(config, proxy="http://proxy.test:8080"),
+        )
+
+    monkeypatch.setattr(client, "_download_image", download)
+    monkeypatch.setattr(client, "generate_image", generate)
+    result = await run_fill(client, target=2)
+
+    first, second, surplus = downloaded
+    assert result.artifacts == (str(first), str(second))
+    assert not result.partial
+    assert first.is_file() and second.is_file()
+    assert not surplus.exists()
 
 
 @pytest.mark.asyncio
