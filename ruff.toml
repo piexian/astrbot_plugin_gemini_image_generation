@@ -19,6 +19,14 @@ ignore = [
 
 [lint.per-file-ignores]
 "__init__.py" = ["F401"]
+# 探针脚本启动真实宿主需传入内部 LogBroker，豁免此文件的 TID251
+"scripts/native_image_service_probe.py" = ["TID251"]
 
 [lint.flake8-tidy-imports.banned-api]
 "logging".msg = "禁止直接使用标准库 logging，请从 astrbot.api 导入 logger"
+"loguru".msg = "禁止直接使用 loguru，请从 astrbot.api 导入 logger"
+"structlog".msg = "禁止直接使用 structlog，请从 astrbot.api 导入 logger"
+"astrbot.logger".msg = "禁止从根包导入非插件上下文 logger，请从 astrbot.api 导入 logger"
+"astrbot.core.logger".msg = "禁止从内部模块导入 logger，请从 astrbot.api 导入 logger"
+"astrbot.core.log".msg = "禁止导入内部日志模块，请从 astrbot.api 导入 logger"
+"astrbot.core.LogManager".msg = "禁止直接使用 LogManager 创建 logger，请从 astrbot.api 导入 logger"
