@@ -484,27 +484,26 @@ class OpenAIImagesProvider:
                         is_http_url = False
                     if is_http_url:
                         clean_http_url = _normalize_download_url(image_url)
-                        if clean_http_url in seen_download_urls:
-                            continue
-                        seen_download_urls.add(clean_http_url)
-                        # http 图片链接先在本机落盘，避免把直连地址交给下游平台。
-                        _, image_path = await client._download_image(
-                            clean_http_url,
-                            session,
-                            use_cache=False,
-                            request_config=request_config,
-                            proxy=client._request_http_proxy(request_config),
-                        )
-                        if not image_path:
-                            raise APIError(
-                                "图片已生成但下载失败，已停止自动重试。",
-                                http_status,
-                                "outcome_unknown",
-                                retryable=False,
+                        if clean_http_url not in seen_download_urls:
+                            seen_download_urls.add(clean_http_url)
+                            # 下载器会自行还原转义，归一化后的链接只用于标识来源。
+                            _, image_path = await client._download_image(
+                                image_url,
+                                session,
+                                use_cache=False,
+                                request_config=request_config,
+                                proxy=client._request_http_proxy(request_config),
                             )
-                        record_download(image_path, clean_http_url)
-                        image_urls.append(image_path)
-                        image_paths.append(image_path)
+                            if not image_path:
+                                raise APIError(
+                                    "图片已生成但下载失败，已停止自动重试。",
+                                    http_status,
+                                    "outcome_unknown",
+                                    retryable=False,
+                                )
+                            record_download(image_path, clean_http_url)
+                            image_urls.append(image_path)
+                            image_paths.append(image_path)
                     elif client._request_has_proxy(request_config):
                         _, image_path = await client._download_image(
                             image_url,

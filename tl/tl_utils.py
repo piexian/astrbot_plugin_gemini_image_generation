@@ -306,6 +306,8 @@ async def save_image_stream(
                 f.write(chunk)
                 written += len(chunk)
 
+        if written == 0:
+            raise ValueError("image stream is empty")
         logger.debug(f"图像已流式保存: {file_path}")
         return str(file_path)
     except asyncio.CancelledError:

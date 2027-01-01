@@ -2321,7 +2321,9 @@ class GeminiAPIClient:
     ) -> tuple[str | None, str | None]:
         """下载并保存图像，可选择是否使用缓存（默认关闭以避免返回旧图）"""
         cleaned_url = (
-            image_url.replace("&amp;", "&") if isinstance(image_url, str) else image_url
+            image_url.strip().replace("&amp;", "&")
+            if isinstance(image_url, str)
+            else image_url
         )
         parsed = urllib.parse.urlparse(cleaned_url)
         is_http = parsed.scheme in {"http", "https"}
@@ -2390,14 +2392,18 @@ class GeminiAPIClient:
                     else (proxy if isinstance(proxy, str) else None)
                 )
 
-                async with session.get(
-                    cleaned_url,
-                    timeout=aiohttp.ClientTimeout(
-                        total=min(attempt_timeout, remaining)
-                    ),
-                    proxy=request_proxy,
-                    headers=headers or None,
-                ) as response:
+                # aiohttp 可能把超时向上取整，外层用绝对截止时间限制下载和写盘。
+                async with (
+                    asyncio.timeout_at(deadline),
+                    session.get(
+                        cleaned_url,
+                        timeout=aiohttp.ClientTimeout(
+                            total=min(attempt_timeout, remaining)
+                        ),
+                        proxy=request_proxy,
+                        headers=headers or None,
+                    ) as response,
+                ):
                     if response.status != 200:
                         try:
                             err_text = await _read_download_error_preview(response)

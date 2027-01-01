@@ -565,8 +565,30 @@ async def test_http_url_is_downloaded_only_once_when_response_repeats_it(
 
     assert urls == [str(local_path)]
     assert paths == [str(local_path)]
-    assert [call[0] for call in client.download_calls] == [image_url]
+    assert [call[0] for call in client.download_calls] == [first_url]
     assert client._http_download_source_urls == {str(local_path): image_url}
+
+
+@pytest.mark.asyncio
+async def test_http_download_normalizes_escaped_urls_only_once(tmp_path):
+    double_escaped = "http://img.test/pic?a=1&amp;amp;b=2"
+    escaped = "http://img.test/pic?a=1&amp;b=2"
+    plain = "http://img.test/pic?a=1&b=2"
+    first, second = (str(tmp_path / name) for name in ("first.png", "second.png"))
+    client = _ImageClient([(first, first), (second, second)])
+
+    urls, paths, _, _ = await OpenAIImagesProvider().parse_response(
+        client=client,
+        response_data={
+            "data": [{"url": url} for url in (double_escaped, escaped, plain)]
+        },
+        session=object(),
+        request_config=config(),
+    )
+
+    assert urls == paths == [first, second]
+    assert [call[0] for call in client.download_calls] == [double_escaped, escaped]
+    assert client._http_download_source_urls == {first: escaped, second: plain}
 
 
 @pytest.mark.asyncio
@@ -617,15 +639,16 @@ async def test_http_url_downloads_real_bytes_and_generation_posts_once(
 
     png = _png_bytes()
     counts = {"post": 0, "get": 0}
+    requested_paths = []
 
     async def generate(_request):
         counts["post"] += 1
-        return web.json_response(
-            {"data": [{"url": str(server.make_url("/generated.png"))}]}
-        )
+        url = f" {server.make_url('/generated.png')}?a=1&amp;amp;b=2 "
+        return web.json_response({"data": [{"url": url}]})
 
-    async def download(_request):
+    async def download(request):
         counts["get"] += 1
+        requested_paths.append(request.raw_path)
         return web.Response(body=png, content_type="image/png")
 
     app = web.Application()
@@ -644,6 +667,7 @@ async def test_http_url_downloads_real_bytes_and_generation_posts_once(
             await client.close()
 
     assert counts == {"post": 1, "get": 1}
+    assert requested_paths == ["/generated.png?a=1&amp;b=2"]
     assert urls == paths
     assert len(paths) == 1
     saved = Path(paths[0])
@@ -744,21 +768,19 @@ async def test_http_download_failure_stops_provider_polling_before_next_candidat
 
 
 @pytest.mark.asyncio
-async def test_http_download_keeps_revised_prompt(tmp_path):
+@pytest.mark.parametrize("duplicate", [False, True])
+async def test_http_download_keeps_revised_prompt(tmp_path, duplicate):
     local_path = tmp_path / "downloaded.png"
     local_path.write_bytes(_png_bytes())
     client = _ImageClient([(str(local_path), str(local_path))])
+    image_url = "http://img.test/a.png"
+    data = [{"url": image_url, "revised_prompt": "修订版"}]
+    if duplicate:
+        data.insert(0, {"url": image_url})
 
     urls, paths, text_content, _ = await OpenAIImagesProvider().parse_response(
         client=client,
-        response_data={
-            "data": [
-                {
-                    "url": "http://image.test/generated.png",
-                    "revised_prompt": "修订后的手办提示词",
-                }
-            ]
-        },
+        response_data={"data": data},
         session=object(),
         http_status=200,
         request_config=config(),
@@ -766,8 +788,8 @@ async def test_http_download_keeps_revised_prompt(tmp_path):
 
     assert urls == [str(local_path)]
     assert paths == [str(local_path)]
-    assert text_content == "修订提示词: 修订后的手办提示词"
-    assert len(client.download_calls) == 1
+    assert text_content == "修订提示词: 修订版"
+    assert [call[0] for call in client.download_calls] == [image_url]
 
 
 @pytest.mark.asyncio

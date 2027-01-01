@@ -640,6 +640,63 @@ async def test_save_image_data_removes_partial_file_on_write_failure(
 
 
 @pytest.mark.asyncio
+async def test_download_image_rejects_empty_http_200(image_save_dir):
+    async def empty(_request):
+        return web.Response(status=200, body=b"", content_type="image/png")
+
+    app = web.Application()
+    app.router.add_get("/empty.png", empty)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        url = str(server.make_url("/empty.png"))
+        result = await GeminiAPIClient([])._download_image(url, session, proxy=None)
+        assert result == (None, None)
+        async with session.get(url) as response:
+            assert await _REAL_TL_UTILS.save_image_stream(response.content) is None
+
+    assert not list(image_save_dir.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 503])
+async def test_download_image_deadline_interrupts_response_stream(
+    image_save_dir, status
+):
+    interrupted = asyncio.Event()
+
+    async def chunks(size):
+        yield b"partial"
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            interrupted.set()
+            raise
+
+    # 模拟底层客户端未按时中断读取，验证请求时限仍能截断图片和错误摘要。
+    session = _download_session(status, chunks)
+    config = SimpleNamespace(request_deadline=asyncio.get_running_loop().time() + 0.05)
+    async with asyncio.timeout(2):
+        result = await GeminiAPIClient([])._download_image(
+            "http://img/a.png", session, request_config=config
+        )
+
+    assert interrupted.is_set()
+    assert result == (None, None)
+    assert not list(image_save_dir.glob("*"))
+
+
+@pytest.mark.asyncio
+async def test_download_image_propagates_external_cancellation(image_save_dir):
+    async def chunks(size):
+        yield b"partial"
+        raise asyncio.CancelledError
+
+    session = _download_session(200, chunks)
+    with pytest.raises(asyncio.CancelledError):
+        await GeminiAPIClient([])._download_image("http://img/a.png", session)
+    assert not list(image_save_dir.iterdir())
+
+
+@pytest.mark.asyncio
 async def test_download_image_is_cut_off_by_remaining_request_deadline():
     hits = 0
 

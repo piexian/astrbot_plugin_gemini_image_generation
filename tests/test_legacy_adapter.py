@@ -633,6 +633,85 @@ async def test_fill_image_count_deduplicates_http_source_across_rounds(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("extra_source", ["http://img/c.png", "http://img/b.png"])
+async def test_fill_removes_only_surplus_http_downloads(tmp_path, extra_source):
+    first, new, extra, local = (
+        tmp_path / name for name in ("a.png", "b.png", "extra.png", "local.png")
+    )
+    for path in (first, new, extra, local):
+        path.write_bytes(b"image")
+    client = SequenceClient(
+        [
+            ([str(first)], [first], None, None),
+            ([str(new), str(extra)], [new, extra, local], None, None),
+        ],
+        source_maps=[
+            {str(first): "http://img/a.png"},
+            {str(new): "http://img/b.png", str(extra): extra_source},
+        ],
+    )
+
+    result = await run_fill(client, target=2)
+
+    assert client.counts == [2, 1]
+    assert result.artifacts == (str(first), str(new))
+    assert result.partial is False
+    assert first.is_file() and new.is_file()
+    assert not extra.exists()
+    assert local.read_bytes() == b"image"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_urls", [True, False])
+async def test_fill_replaces_evicted_http_download_without_adding_an_image(
+    tmp_path, in_urls
+):
+    first, replacement, extra = (tmp_path / n for n in ("p1.png", "p2.png", "p3.png"))
+    counts = []
+
+    class EvictingClient:
+        async def generate_image(self, config, **kwargs):
+            counts.append(config.image_count)
+            if len(counts) == 1:
+                first.write_bytes(b"image")
+                config.successful_candidate_id = first.stem
+                self._http_download_source_urls = {str(first): "http://img/a.png"}
+                if not in_urls:
+                    return [], [str(first)], None, None
+                return [str(first)], [str(first)], None, None
+            first.unlink(missing_ok=True)
+            replacement.write_bytes(b"image")
+            extra.write_bytes(b"image")
+            config.successful_candidate_id = replacement.stem
+            self._http_download_source_urls = {
+                str(replacement): "http://img/a.png",
+                str(extra): "http://img/b.png",
+            }
+            items = [str(replacement), str(extra)]
+            return items, items, None, None
+
+    adapter = LegacyClientAdapter(
+        EvictingClient(), provider="openai_images", model="gpt-image-2"
+    )
+    request = make_request(image_count=2, metadata={"fill_image_count": True})
+    attempt = ProviderAttempt(number=1)
+    url, headers, factory = await adapter.build_request(request, attempt)
+    response = await adapter.send(
+        request, attempt, url=url, headers=headers, body_factory=factory
+    )
+    result = await adapter.parse_response(response, request=request, attempt=attempt)
+
+    assert counts == [2, 1]
+    assert len(result.artifacts) == 2
+    assert {str(replacement), str(extra)}.issubset(set(result.artifacts))
+    assert str(first) not in result.artifacts
+    assert result.partial is False
+    assert not first.exists()
+    assert replacement.read_bytes() == b"image"
+    assert extra.read_bytes() == b"image"
+
+
+@pytest.mark.asyncio
 async def test_fill_matches_http_sources_after_merging_repeated_urls_and_paths(
     tmp_path,
 ):

@@ -246,8 +246,9 @@ class LegacyClientAdapter:
         urls: list[str] = []
         paths: list[str] = []
         texts: list[str] = []
-        collected_sources: set[str] = set()
         collected: dict[str, str | None] = {}
+        collected_source_for_item: dict[str, str] = {}
+        collected_items_by_source: dict[str, str] = {}
         config: Any = None
         fill_error: str | None = None
         while len(collected) < target:
@@ -298,38 +299,72 @@ class LegacyClientAdapter:
                     if item
                 )
             )
+            round_id = round_config.successful_candidate_id or self._candidate_id
             fresh: list[tuple[str, str]] = []
-            round_sources: set[str] = set()
+            round_seen_sources: set[str] = set()
+            replaced_items: list[tuple[str, str]] = []
+            discard_items: list[str] = []
             for item in round_items:
                 if item in collected:
+                    round_seen_sources.add(collected_source_for_item[item])
                     continue
                 source_key = source_map.get(item, item)
-                if source_key in collected_sources or source_key in round_sources:
-                    if item in source_map and not item.startswith(
-                        ("http://", "https://")
-                    ):
-                        try:
-                            Path(item).unlink(missing_ok=True)
-                        except OSError as exc:
-                            logger.debug(
-                                "清理重复下载的图片失败: path=%s error=%s", item, exc
-                            )
+                if source_key in round_seen_sources:
+                    discard_items.append(item)
                     continue
-                if len(fresh) < target - len(collected):
-                    round_sources.add(source_key)
+                round_seen_sources.add(source_key)
+                old_item = collected_items_by_source.get(source_key)
+                if old_item is None and len(fresh) < target - len(collected):
                     fresh.append((item, source_key))
-            if not fresh:
+                elif (
+                    old_item is not None
+                    and not item.startswith(("http://", "https://"))
+                    and not old_item.startswith(("http://", "https://"))
+                    and not Path(old_item).exists()
+                ):
+                    replaced_items.append((old_item, item))
+                else:
+                    discard_items.append(item)
+
+            # 缓存清理可能已删除首份文件，同源副本只替换原位置，不增加张数。
+            for old_item, item in replaced_items:
+                source_key = collected_source_for_item.pop(old_item)
+                collected.pop(old_item, None)
+                collected[item] = round_id
+                collected_source_for_item[item] = source_key
+                collected_items_by_source[source_key] = item
+                for items in (urls, paths):
+                    for index, value in enumerate(items):
+                        if value == old_item:
+                            items[index] = item
+
+            url_items = {str(item) for item in round_urls or ()}
+            for item, source_key in fresh:
+                (urls if item in url_items else paths).append(item)
+                collected[item] = round_id
+                collected_source_for_item[item] = source_key
+                collected_items_by_source[source_key] = item
+
+            for item in discard_items:
+                if (
+                    item not in source_map
+                    or item in collected
+                    or item.startswith(("http://", "https://"))
+                ):
+                    continue
+                try:
+                    Path(item).unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.debug(
+                        "清理未交付的下载图片失败: path=%s error=%s", item, exc
+                    )
+
+            if not fresh and not replaced_items:
                 if first_round:
                     # 首轮就没有图：交回原始响应，由 parse_response 按单次调用判定。
                     return response, round_config
                 fill_error = "供应商未返回新的图片"
                 break
-            url_items = {str(item) for item in round_urls or ()}
-            round_id = round_config.successful_candidate_id or self._candidate_id
-            for item, source_key in fresh:
-                (urls if item in url_items else paths).append(item)
-                collected[item] = round_id
-                collected_sources.add(source_key)
             if round_text:
                 texts.append(str(round_text))
             config = round_config
