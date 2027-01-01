@@ -228,18 +228,29 @@ def test_gemini_image_capability_family_layering() -> None:
 
     lite = _cap("gemini-3.1-flash-lite-image")
     assert lite["parameters"]["resolution"]["enum"] == ["1K"]
-    assert lite["unsupported_settings"] == {"enable_grounding", "image_search"}
+    assert lite["unsupported_settings"] == {
+        "enable_grounding",
+        "image_search",
+        "background",
+    }
 
     flash31 = _cap("gemini-3.1-flash-image")
     assert flash31["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
-    assert "unsupported_settings" not in flash31
+    assert flash31["unsupported_settings"] == {"background"}
 
     pro = _cap("gemini-3-pro-image")
     assert pro["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
 
+    assert pro["unsupported_settings"] == {"background"}
     legacy = _cap("gemini-2.5-flash-image")
     # base 合并会保留 resolution 键：隐藏由 generation_fields 按 unsupported_settings 实现
     assert "resolution" in legacy["unsupported_settings"]
+    assert legacy["unsupported_settings"] == {
+        "resolution",
+        "enable_grounding",
+        "image_search",
+        "background",
+    }
 
 
 def test_generation_fields_hides_unsupported_settings(tmp_path) -> None:
@@ -276,7 +287,11 @@ def test_gemini_nano_banana_family_capabilities_and_studio_validation() -> None:
 
     assert gemini_image_family("gemini-nano-banana-3") == "nb3"
     assert gemini_image_family("gemini-nano-banana-3-preview") == "nb3"
+    assert gemini_image_family("gemini-nano-banana-30") == "unknown"
+    assert gemini_image_family("gemini-nano-banana-3.1") == "unknown"
     assert gemini_image_family("gemini-nano-banana-2.1") == "nb21"
+    assert gemini_image_family("gemini-nano-banana-2.1-preview") == "nb21"
+    assert gemini_image_family("gemini-nano-banana-2.10") == "unknown"
     assert gemini_image_family("gemini-3.1-flash-image") == "flash31"
     assert gemini_image_family("gemini-3.1-flash-lite-image") == "lite"
     assert gemini_image_family("gemini-3-pro-image") == "pro"
@@ -299,28 +314,36 @@ def test_gemini_nano_banana_family_capabilities_and_studio_validation() -> None:
     assert {"1:4", "1:8", "4:1", "8:1"}.issubset(
         nb3["parameters"]["aspect_ratio"]["enum"]
     )
+    assert "unsupported_settings" not in nb3
 
     nb21 = _cap("gemini-nano-banana-2.1")
     assert nb21["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
     assert "8K" not in nb21["parameters"]["resolution"]["enum"]
     assert len(nb21["parameters"]["aspect_ratio"]["enum"]) == 14
+    assert nb21["unsupported_settings"] == {"background"}
 
     lite = _cap("gemini-3.1-flash-lite-image")
     assert lite["parameters"]["resolution"]["enum"] == ["1K"]
-    assert lite["unsupported_settings"] == {"enable_grounding", "image_search"}
+    assert lite["unsupported_settings"] == {
+        "enable_grounding",
+        "image_search",
+        "background",
+    }
     legacy = _cap("gemini-2.5-flash-image")
     assert legacy["unsupported_settings"] == {
         "resolution",
         "enable_grounding",
         "image_search",
+        "background",
     }
     pro = _cap("gemini-3-pro-image")
     assert pro["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
     assert len(pro["parameters"]["aspect_ratio"]["enum"]) == 10
+    assert pro["unsupported_settings"] == {"background"}
     flash31 = _cap("gemini-3.1-flash-image")
     assert flash31["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
     assert len(flash31["parameters"]["aspect_ratio"]["enum"]) == 14
-    assert "unsupported_settings" not in flash31
+    assert flash31["unsupported_settings"] == {"background"}
 
     nb3_candidate = _candidate("google", "gemini-nano-banana-3")
     assert validate_generation_settings(
@@ -334,6 +357,68 @@ def test_gemini_nano_banana_family_capabilities_and_studio_validation() -> None:
         )
     with pytest.raises(ValueError):
         validate_generation_settings(nb3_candidate, {"background": "invalid"})
+
+
+def test_gemini_interactions_generation_fields_for_nano_banana() -> None:
+    from tl.studio_parameters import generation_fields, validate_generation_settings
+
+    nb3 = _candidate("gemini_interactions", "gemini-nano-banana-3")
+    fields = generation_fields(nb3)
+    assert fields["thinking_level"]["enum"] == ["", "minimal", "medium", "high"]
+    assert "background" in fields
+    assert validate_generation_settings(
+        nb3, {"thinking_level": "medium", "background": "transparent"}
+    ) == {"thinking_level": "medium", "background": "transparent"}
+
+    nb21 = _candidate("gemini_interactions", "gemini-nano-banana-2.1")
+    fields = generation_fields(nb21)
+    assert fields["thinking_level"]["enum"] == ["", "minimal", "medium", "high"]
+    assert validate_generation_settings(nb21, {"thinking_level": "medium"}) == {
+        "thinking_level": "medium"
+    }
+    assert "background" not in fields
+    with pytest.raises(ValueError):
+        validate_generation_settings(nb21, {"background": "transparent"})
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gemini-3.1-flash-image",
+        "gemini-3.1-flash-lite-image",
+        "gemini-3-pro-image",
+    ],
+)
+def test_gemini_interactions_generation_fields_limit_legacy_models(model: str) -> None:
+    from tl.studio_parameters import generation_fields, validate_generation_settings
+
+    candidate = _candidate("gemini_interactions", model)
+    fields = generation_fields(candidate)
+    assert fields["thinking_level"]["enum"] == ["", "minimal", "high"]
+    with pytest.raises(ValueError):
+        validate_generation_settings(candidate, {"thinking_level": "medium"})
+    assert validate_generation_settings(candidate, {"thinking_level": "high"}) == {
+        "thinking_level": "high"
+    }
+    assert "background" not in fields
+    with pytest.raises(ValueError):
+        validate_generation_settings(candidate, {"background": "transparent"})
+
+
+def test_gemini_generation_fields_follow_template_and_unknown_family() -> None:
+    from tl.provider_capabilities import gemini_image_family
+    from tl.studio_parameters import generation_fields
+
+    google_nb3 = generation_fields(_candidate("google", "gemini-nano-banana-3"))
+    assert "thinking_level" not in google_nb3
+    assert "background" in google_nb3
+
+    google_pro = generation_fields(_candidate("google", "gemini-3-pro-image"))
+    assert "background" not in google_pro
+
+    custom = _candidate("google", "custom-model-x")
+    assert gemini_image_family(custom.settings["model"]) == "unknown"
+    assert "background" not in generation_fields(custom)
 
 
 def test_minimax_capability_model_aware() -> None:

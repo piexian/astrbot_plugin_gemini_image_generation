@@ -778,6 +778,7 @@ Gemini 官方 Interactions 端点（2026-06 GA），承载 Nano Banana 系列模
 - 请求固定 `store: false`，请求内容不在 Google 侧留存；Interactions API 暂不支持自定义 safety settings，配置了也会忽略并记录日志。
 - 自定义 `api_base` 缺版本前缀时自动补 `/v1beta`。
 - 官方文档：<https://ai.google.dev/gemini-api/docs/image-generation>；Imagen 系列已于 2026-08-17 停服，请勿再配置 Imagen 模型。
+- 工作台临时参数面板按模型家族展示可生效的选项：仅 Nano Banana 3 显示背景透明度配置，仅 Nano Banana 3 与 Nano Banana 2.1 提供 medium 思考等级；其它模型不展示不支持的选项。
 
 ## vertex_settings（Vertex AI 专用配置）
 

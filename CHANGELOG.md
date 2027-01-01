@@ -13,7 +13,7 @@
 
 - `openai_images` 返回 `http://` 非加密图片链接时会先下载保存为本地文件再交付，链接下载失败时按结果未知停止自动重试；`https://` 链接行为不变。`http://` 链接落盘后历史记录按本地文件归档、不保留原始链接作为“重新归档”的源地址。
 - 手办化（`/快速 手办化` 及手办化模板）现在按需要参考图的改图模式处理；无参考图时会在生成前提示并拦截，不再按文生图处理，已有参考图时仍可附带补充说明。
-- Google 系参数面板和请求参数按模型声明分辨率与长宽比；Interactions 支持 Nano Banana 3/2.1 的极端比例、`image_search` 和 `thinking_level`，非 Nano Banana 3 配置 `8K` 时自动降级。
+- Google 系参数面板和请求参数按模型声明分辨率、长宽比、思考等级与背景透明度；Interactions 支持 Nano Banana 3/2.1 的极端比例、`image_search` 和 `thinking_level`，非 Nano Banana 3 配置 `8K` 时自动降级。
 
 ### Fixed
 
