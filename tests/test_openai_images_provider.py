@@ -169,12 +169,15 @@ async def test_native_stream_with_only_non_object_frames_is_outcome_unknown():
 
 
 @pytest.mark.asyncio
-async def test_native_stream_logs_one_warning_for_skipped_anomaly_frames():
+@pytest.mark.parametrize(
+    "frame", [["synthetic-payload"], {"type": ["synthetic-payload"]}]
+)
+async def test_native_stream_logs_one_warning_for_skipped_anomaly_frames(frame):
     with patch("tl.api.openai_images.logger") as mock_logger:
         response_data = await read_images_response(
             response=RawResponse(
                 [
-                    [],
+                    frame,
                     123,
                     {"type": [1]},
                     {"type": "response.created"},
@@ -186,6 +189,7 @@ async def test_native_stream_logs_one_warning_for_skipped_anomaly_frames():
     assert response_data["data"][0]["b64_json"] == PNG_B64
     assert mock_logger.warning.call_count == 1
     assert "跳过" in mock_logger.warning.call_args.args[0]
+    assert "synthetic-payload" not in repr(mock_logger.warning.call_args)
 
 
 @pytest.mark.asyncio
