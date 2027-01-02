@@ -26,6 +26,7 @@
 ### Removed
 
 - 移除官方已下架的 `sensenova-u1.5-lite` 与 `sensenova-u1.5-fast` 支持，旧配置需将 `model` 改为新模型 ID。
+- 下架官方 API 域名已失效（DNS 返回 NXDOMAIN）的 `senseaudio` 渠道，移除对应模板、Provider 实现与配置项；旧配置中残留的 `senseaudio` 条目会自动忽略，请改用其他供应商模板。
 
 ### Fixed
 
