@@ -456,9 +456,10 @@ def dashscope_edit_capability(settings: dict[str, Any]) -> bool:
 
 
 def modelscope_edit_capability(settings: dict[str, Any]) -> bool:
-    """ModelScope 模型 ID 含 edit（如 Qwen/Qwen-Image-Edit）才支持参考图。"""
-    model = str(settings.get("model") or "").strip().lower()
-    return "edit" in model
+    """ModelScope：含 edit 的模型与官方实测支持参考图的模型支持参考图。"""
+    from .api.modelscope import _is_edit_model
+
+    return _is_edit_model(str(settings.get("model") or ""))
 
 
 def siliconflow_edit_capability(settings: dict[str, Any]) -> bool:

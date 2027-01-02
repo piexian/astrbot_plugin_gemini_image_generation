@@ -5,7 +5,7 @@
   立即返回 ``{"task_id": ...}``；
 - 轮询 ``GET {base}/v1/tasks/{task_id}``，请求头 ``X-ModelScope-Task-Type: image_generation``；
 - 终态 ``task_status`` = SUCCEED（``output_images``）/ FAILED。
-免费单并发定位（非主渠道）；官方无批量参数，单任务单图。
+免费非商业渠道：同令牌串行、官方无批量参数，提交遇 429 不重试以保护账号。
 """
 
 from __future__ import annotations
@@ -51,6 +51,16 @@ _POLL_REQUEST_TIMEOUT: Final[aiohttp.ClientTimeout] = aiohttp.ClientTimeout(tota
 # sd 段级边界匹配：token 等于 sd/sdxl，或形如 sd3/sd15/sd21，避免无关 ID 误入
 _SD_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"^(sd\d*|sdxl)$")
 
+# 官方 API-Inference 当前 InferenceType=img2img 且示例含 image_url 的不含 edit 字样模型
+_VERIFIED_EDIT_MODEL_IDS: Final[frozenset[str]] = frozenset(
+    {
+        "qwen/qwen-image-2.1",
+        "black-forest-labs/flux.2-klein-9b",
+        "black-forest-labs/flux.2-klein-4b",
+        "black-forest-labs/flux.2-klein-base-9b",
+    }
+)
+
 
 def _model_bounds(model: str) -> tuple[int, int]:
     """按模型名小写匹配尺寸上下限；未知模型走保守档。"""
@@ -70,7 +80,9 @@ def _model_bounds(model: str) -> tuple[int, int]:
 
 
 def _is_edit_model(model: str) -> bool:
-    return "edit" in (model or "").strip().lower()
+    """模型名含 edit 或在官方实测支持参考图的模型集合中，判定支持参考图。"""
+    text = (model or "").strip().lower()
+    return "edit" in text or text in _VERIFIED_EDIT_MODEL_IDS
 
 
 def _normalize_ratio(value: Any) -> float | None:
@@ -225,7 +237,7 @@ class ModelScopeProvider:
             if not _is_edit_model(model):
                 raise APIError(
                     f"ModelScope 模型 {model} 不支持参考图，"
-                    "请改用含 edit 的编辑模型（如 Qwen/Qwen-Image-Edit）或去掉参考图",
+                    "请改用支持编辑的模型或去掉参考图",
                     None,
                     "invalid_reference_image",
                     retryable=False,
@@ -536,8 +548,15 @@ class ModelScopeProvider:
         return image_urls, image_paths
 
     def _error_from_body(self, response_data: Any, http_status: int | None) -> APIError:
-        """非 200 错误体解析；retryable=None 交框架通用判断（429/5xx 重试）。"""
+        """非 200 错误体解析；429 限流不可重试防账号封禁，其余交框架通用判断。"""
         message = self._extract_error_message(response_data) or f"HTTP {http_status}"
+        if http_status == 429 or "queue is full" in message.lower():
+            return APIError(
+                f"ModelScope 触发限流/队列已满（HTTP {http_status}），为避免账号被判定滥用已停止在魔搭重试: {message}",
+                http_status,
+                "api_error",
+                retryable=False,
+            )
         return APIError(
             f"ModelScope 请求失败: {message}",
             http_status,

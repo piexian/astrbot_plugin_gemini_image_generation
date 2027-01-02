@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
@@ -1111,6 +1112,7 @@ class GeminiAPIClient:
                 raise APIError("图像生成时间过长，已超时。", None, "timeout")
             return max(int(remaining), 1)
 
+        modelscope_rate_limited = False
         for index, candidate in enumerate(candidates):
             candidate_id = str(
                 getattr(candidate, "id", None)
@@ -1118,6 +1120,14 @@ class GeminiAPIClient:
             )
             api_type = normalize_api_type(getattr(candidate, "api_type", ""))
 
+            if modelscope_rate_limited and api_type == "modelscope":
+                skipped_reasons.append(
+                    f"{candidate_id}: 魔搭已触发限流，跳过同渠道其它候选"
+                )
+                logger.info(
+                    f"[provider_polling] 跳过候选 {candidate_id}：魔搭限流窗口内不再重复请求魔搭"
+                )
+                continue
             runnable, reason = self._candidate_runnable(candidate, has_reference_images)
             if not runnable:
                 assert reason is not None
@@ -1152,6 +1162,8 @@ class GeminiAPIClient:
                 return result
             except APIError as e:
                 last_error = e
+                if api_type == "modelscope" and e.status_code == 429:
+                    modelscope_rate_limited = True
                 if e.error_type in {"cancelled", "timeout", "outcome_unknown"}:
                     logger.warning(
                         f"[provider_polling] 候选 {candidate_id} 因 {e.error_type} 中止：{e.message}"
@@ -1187,11 +1199,30 @@ class GeminiAPIClient:
     def _candidate_semaphore(
         self, config: ApiRequestConfig
     ) -> asyncio.Semaphore | None:
-        """按 spec.max_concurrency 返回候选级信号量；未声明返回 None（零开销）。"""
+        """按 spec.max_concurrency 返回并发信号量；ModelScope 同组令牌跨候选共享。"""
         spec = get_provider_spec(config.api_type)
         if spec is None or spec.max_concurrency <= 0:
             return None
-        key = config.candidate_id or config.api_type
+        candidate_key = str(config.candidate_id or config.api_type)
+        pool = [
+            str(k).strip()
+            for k in (self._candidate_key_pools.get(candidate_key) or [])
+            if str(k).strip()
+        ]
+        if not pool and config.provider_settings:
+            raw_keys = config.provider_settings.get("api_keys") or []
+            if isinstance(raw_keys, list):
+                pool = [str(k).strip() for k in raw_keys if str(k).strip()]
+        if not pool and str(config.api_key or "").strip():
+            pool = [str(config.api_key).strip()]
+        if pool:
+            digest = hashlib.sha256(
+                "\n".join(sorted(set(pool))).encode("utf-8")
+            ).hexdigest()[:16]
+            base = str(config.api_base or "").strip().rstrip("/")
+            key = f"{config.api_type}:tokens:{digest}:{base}"
+        else:
+            key = candidate_key
         semaphore = self._candidate_semaphores.get(key)
         if semaphore is None:
             semaphore = asyncio.Semaphore(spec.max_concurrency)
