@@ -89,17 +89,29 @@ def _client_with_pools() -> GeminiAPIClient:
     return client
 
 
-def test_modelscope_semaphore_is_shared_by_token_pool() -> None:
+@pytest.mark.asyncio
+async def test_modelscope_semaphore_is_shared_by_token_pool() -> None:
     client = _client_with_pools()
     first = _config("modelscope#1", api_key=None, provider_settings={})
     second = _config("modelscope#2", api_key=None, provider_settings={})
     other = _config("modelscope#3", api_key=None, provider_settings={})
 
-    shared = client._candidate_semaphore(first)
-    assert shared is not None
-    assert shared is client._candidate_semaphore(second)
-    assert client._candidate_semaphore(other) is not shared
-    assert all("tok-shared" not in key for key in client._candidate_semaphores)
+    async with client._candidate_concurrency_guard(first):
+        assert set(client._candidate_semaphores) == {"tok-shared"}
+        shared = client._candidate_semaphores["tok-shared"]
+        assert isinstance(shared, asyncio.Semaphore)
+        assert shared._value == 0
+
+    assert shared._value == 1
+    async with client._candidate_concurrency_guard(second):
+        assert client._candidate_semaphores["tok-shared"] is shared
+        assert shared._value == 0
+
+    async with client._candidate_concurrency_guard(first):
+        async with client._candidate_concurrency_guard(other):
+            assert set(client._candidate_semaphores) == {"tok-shared", "tok-other"}
+            assert client._candidate_semaphores["tok-shared"]._value == 0
+            assert client._candidate_semaphores["tok-other"]._value == 0
 
 
 @pytest.mark.asyncio
@@ -170,6 +182,106 @@ async def test_different_tokens_can_run_in_parallel(
     await asyncio.gather(*tasks)
 
 
+@pytest.mark.asyncio
+async def test_overlapping_token_pools_share_each_token_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = GeminiAPIClient(["fallback"])
+    client._candidate_key_pools = {
+        "modelscope#1": ["K1", "K2"],
+        "modelscope#2": ["K1", "K3"],
+    }
+    entered: list[str | None] = []
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def inner(**kwargs: Any) -> tuple[list[str], list[str], None, None]:
+        entered.append(kwargs["config"].candidate_id)
+        if len(entered) == 1:
+            first_entered.set()
+            await asyncio.wait_for(release_first.wait(), timeout=2)
+        return [], ["https://example.com/x.png"], None, None
+
+    monkeypatch.setattr(client, "_generate_image_single_inner", inner)
+    tasks = [
+        asyncio.create_task(
+            client._generate_image_single(
+                _config(candidate_id), max_retries=1, total_timeout=10
+            )
+        )
+        for candidate_id in ("modelscope#1", "modelscope#2")
+    ]
+    await asyncio.wait_for(first_entered.wait(), timeout=2)
+    await asyncio.sleep(0.05)
+    assert entered == ["modelscope#1"]
+
+    release_first.set()
+    await asyncio.gather(*tasks)
+    assert sorted(entered) == ["modelscope#1", "modelscope#2"]
+
+
+@pytest.mark.asyncio
+async def test_modelscope_endpoint_spelling_does_not_split_token_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = GeminiAPIClient(["fallback"])
+    shared_settings = {
+        "model": "Qwen/Qwen-Image-2.1-Turbo",
+        "api_keys": ["tok-same"],
+    }
+    entered: list[str | None] = []
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def inner(**kwargs: Any) -> tuple[list[str], list[str], None, None]:
+        entered.append(kwargs["config"].candidate_id)
+        if len(entered) == 1:
+            first_entered.set()
+            await asyncio.wait_for(release_first.wait(), timeout=2)
+        return [], ["https://example.com/x.png"], None, None
+
+    monkeypatch.setattr(client, "_generate_image_single_inner", inner)
+    first = asyncio.create_task(
+        client._generate_image_single(
+            _config(
+                "modelscope#base-a",
+                api_base="https://api-inference.modelscope.cn",
+                provider_settings=shared_settings,
+            ),
+            max_retries=1,
+            total_timeout=10,
+        )
+    )
+    await asyncio.wait_for(first_entered.wait(), timeout=2)
+    waiting = [
+        asyncio.create_task(
+            client._generate_image_single(
+                _config(
+                    candidate_id,
+                    api_base=api_base,
+                    provider_settings=shared_settings,
+                ),
+                max_retries=1,
+                total_timeout=10,
+            )
+        )
+        for candidate_id, api_base in (
+            ("modelscope#base-b", "https://api-inference.modelscope.cn/v1/"),
+            ("modelscope#base-c", None),
+        )
+    ]
+    await asyncio.sleep(0.05)
+    assert entered == ["modelscope#base-a"]
+
+    release_first.set()
+    await asyncio.gather(first, *waiting)
+    assert sorted(entered) == [
+        "modelscope#base-a",
+        "modelscope#base-b",
+        "modelscope#base-c",
+    ]
+
+
 class _ReferenceClient:
     @staticmethod
     def _request_has_proxy(request_config: Any) -> bool:
@@ -238,12 +350,122 @@ async def test_submission_429_reaches_retry_loop_once(
 
 
 @pytest.mark.asyncio
+async def test_modelscope_non_json_429_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _FakeSession(post_responses=[(429, "Too Many Requests (rate limit)")] * 3)
+    client = _client_with_pools()
+    _patch_session(monkeypatch, client, session)
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", no_sleep)
+    with pytest.raises(APIError) as exc_info:
+        await client._generate_image_single(
+            _config("modelscope#1", api_key="tok-shared"),
+            max_retries=3,
+            total_timeout=10,
+            allow_candidate_failover=False,
+        )
+
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.retryable is False
+    assert len(session.post_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_non_json_429_keeps_generic_provider_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _FakeSession(post_responses=[(429, "Too Many Requests (rate limit)")] * 3)
+    client = GeminiAPIClient(["fallback"])
+    _patch_session(monkeypatch, client, session)
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr("tl.tl_api.asyncio.sleep", no_sleep)
+    with pytest.raises(APIError) as exc_info:
+        await client._make_request(
+            "https://example.test/v1/images/generations",
+            {},
+            {},
+            "google",
+            "gemini-image",
+            max_retries=3,
+            total_timeout=10,
+        )
+
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.retryable is None
+    assert len(session.post_calls) == 3
+
+
+@pytest.mark.asyncio
 async def test_modelscope_rate_limit_skips_other_modelscope_candidates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _FakeSession(
         post_responses=[
             (429, json.dumps({"errors": {"message": "rate limit"}})),
+        ]
+    )
+    client = GeminiAPIClient(["fallback"])
+    candidates = [
+        ProviderCandidate(
+            id="modelscope#1",
+            api_type="modelscope",
+            settings={
+                "api_keys": ["K1"],
+                "model": "Qwen/Qwen-Image-2.1-Turbo",
+                "api_base": "https://example.test/ms1",
+            },
+        ),
+        ProviderCandidate(
+            id="modelscope#2",
+            api_type="modelscope",
+            settings={
+                "api_keys": ["K2"],
+                "model": "Qwen/Qwen-Image-2.1-Turbo",
+                "api_base": "https://example.test/ms2",
+            },
+        ),
+        ProviderCandidate(
+            id="google#1",
+            api_type="google",
+            settings={"api_keys": ["G"], "model": "gemini-image"},
+        ),
+    ]
+    client.set_provider_candidates(candidates)
+    _patch_session(monkeypatch, client, session)
+    original = client._generate_image_single
+
+    async def generate_single(**kwargs: Any) -> tuple[list[str], list[str], None, None]:
+        config = kwargs["config"]
+        if config.api_type == "google":
+            return ["https://example.com/fallback.png"], [], None, None
+        return await original(**kwargs)
+
+    monkeypatch.setattr(client, "_generate_image_single", generate_single)
+    result = await client._generate_image_with_candidates(
+        _config(api_type="", api_key=None, provider_settings={}),
+        max_retries=3,
+        total_timeout=10,
+    )
+
+    assert result[0] == ["https://example.com/fallback.png"]
+    assert len(session.post_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_modelscope_queue_full_503_skips_other_modelscope_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _FakeSession(
+        post_responses=[
+            (503, json.dumps({"errors": {"message": "user queue is full"}})),
+            (503, json.dumps({"errors": {"message": "user queue is full"}})),
         ]
     )
     client = GeminiAPIClient(["fallback"])

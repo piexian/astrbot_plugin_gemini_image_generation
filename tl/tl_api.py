@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import json
 import os
 import re
@@ -17,8 +16,8 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -1162,7 +1161,9 @@ class GeminiAPIClient:
                 return result
             except APIError as e:
                 last_error = e
-                if api_type == "modelscope" and e.status_code == 429:
+                if api_type == "modelscope" and (
+                    e.status_code == 429 or "队列已满" in (e.message or "")
+                ):
                     modelscope_rate_limited = True
                 if e.error_type in {"cancelled", "timeout", "outcome_unknown"}:
                     logger.warning(
@@ -1196,39 +1197,39 @@ class GeminiAPIClient:
             retryable=False,
         )
 
-    def _candidate_semaphore(
+    @asynccontextmanager
+    async def _candidate_concurrency_guard(
         self, config: ApiRequestConfig
-    ) -> asyncio.Semaphore | None:
-        """按 spec.max_concurrency 返回并发信号量；ModelScope 同组令牌跨候选共享。"""
+    ) -> AsyncIterator[None]:
+        """按 spec.max_concurrency 串行生命周期；重叠令牌的候选共享单令牌信号量。"""
         spec = get_provider_spec(config.api_type)
         if spec is None or spec.max_concurrency <= 0:
-            return None
+            yield
+            return
         candidate_key = str(config.candidate_id or config.api_type)
-        pool = [
+        tokens = [
             str(k).strip()
             for k in (self._candidate_key_pools.get(candidate_key) or [])
             if str(k).strip()
         ]
-        if not pool and config.provider_settings:
+        if not tokens and config.provider_settings:
             raw_keys = config.provider_settings.get("api_keys") or []
             if isinstance(raw_keys, list):
-                pool = [str(k).strip() for k in raw_keys if str(k).strip()]
-        if not pool and str(config.api_key or "").strip():
-            pool = [str(config.api_key).strip()]
-        if pool:
-            digest = hashlib.sha256(
-                "\n".join(sorted(set(pool))).encode("utf-8")
-            ).hexdigest()[:16]
-            base = str(config.api_base or "").strip().rstrip("/")
-            key = f"{config.api_type}:tokens:{digest}:{base}"
-        else:
-            key = candidate_key
-        semaphore = self._candidate_semaphores.get(key)
-        if semaphore is None:
-            semaphore = asyncio.Semaphore(spec.max_concurrency)
-            # 同步代码段内 setdefault，事件循环单线程下无竞态
-            semaphore = self._candidate_semaphores.setdefault(key, semaphore)
-        return semaphore
+                tokens = [str(k).strip() for k in raw_keys if str(k).strip()]
+        if not tokens and str(config.api_key or "").strip():
+            tokens = [str(config.api_key).strip()]
+
+        # 单令牌信号量按字典序固定获取，重叠令牌池共享锁且无死锁
+        ordered_tokens = sorted(set(tokens))
+        async with AsyncExitStack() as stack:
+            for token in ordered_tokens:
+                semaphore = self._candidate_semaphores.get(token)
+                if semaphore is None:
+                    semaphore = asyncio.Semaphore(spec.max_concurrency)
+                    # 同步代码段内 setdefault，事件循环单线程下无竞态
+                    semaphore = self._candidate_semaphores.setdefault(token, semaphore)
+                await stack.enter_async_context(semaphore)
+            yield
 
     async def _generate_image_single(
         self,
@@ -1239,19 +1240,8 @@ class GeminiAPIClient:
         max_total_time: int | None = None,
         allow_candidate_failover: bool = False,
     ) -> tuple[list[str], list[str], str | None, str | None]:
-        # 单并发渠道：同一候选串行执行完整请求生命周期（含重试与轮询），
-        # 不同候选（独立凭证）互不阻塞；成功/失败/超时/取消均经 async with 释放
-        semaphore = self._candidate_semaphore(config)
-        if semaphore is None:
-            return await self._generate_image_single_inner(
-                config=config,
-                max_retries=max_retries,
-                total_timeout=total_timeout,
-                per_retry_timeout=per_retry_timeout,
-                max_total_time=max_total_time,
-                allow_candidate_failover=allow_candidate_failover,
-            )
-        async with semaphore:
+        # 单并发渠道：同一令牌串行完整请求生命周期（含重试与轮询），取消均释放锁
+        async with self._candidate_concurrency_guard(config):
             return await self._generate_image_single_inner(
                 config=config,
                 max_retries=max_retries,
@@ -1890,6 +1880,12 @@ class GeminiAPIClient:
                             raise APIError(
                                 f"API 返回了无效的 JSON/SSE 响应: {sse_error}",
                                 response.status,
+                                retryable=(
+                                    False
+                                    if api_type == "modelscope"
+                                    and response.status == 429
+                                    else None
+                                ),
                                 retry_after=header_retry_after,
                             ) from None
                     else:
@@ -1900,6 +1896,11 @@ class GeminiAPIClient:
                         raise APIError(
                             f"API 返回了无效的 JSON 响应: {e}",
                             response.status,
+                            retryable=(
+                                False
+                                if api_type == "modelscope" and response.status == 429
+                                else None
+                            ),
                             retry_after=header_retry_after,
                         ) from None
 
