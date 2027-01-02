@@ -1219,8 +1219,10 @@ class GeminiAPIClient:
         if not tokens and str(config.api_key or "").strip():
             tokens = [str(config.api_key).strip()]
 
-        # 单令牌信号量按字典序固定获取，重叠令牌池共享锁且无死锁
-        ordered_tokens = sorted(set(tokens))
+        if not tokens:
+            tokens = [str(k).strip() for k in self.api_keys if str(k).strip()]
+        # 单令牌信号量按字典序固定获取，空池回退 candidate_key 保证绝不无锁放行
+        ordered_tokens = sorted(set(tokens)) or [candidate_key]
         async with AsyncExitStack() as stack:
             for token in ordered_tokens:
                 semaphore = self._candidate_semaphores.get(token)
@@ -1862,6 +1864,15 @@ class GeminiAPIClient:
                 try:
                     response_data = json.loads(response_text) if response_text else {}
                 except json.JSONDecodeError as e:
+                    is_ms_throttle = normalize_api_type(api_type) == "modelscope" and (
+                        response.status == 429
+                        or "queue is full" in response_text.lower()
+                    )
+                    throttle_prefix = (
+                        f"ModelScope 限流或队列已满（HTTP {response.status}）: "
+                        if is_ms_throttle
+                        else ""
+                    )
                     if (
                         "text/event-stream" in content_type.lower()
                         or response_text.strip().startswith("data:")
@@ -1878,14 +1889,9 @@ class GeminiAPIClient:
                                 redact_text(response_text)[:500],
                             )
                             raise APIError(
-                                f"API 返回了无效的 JSON/SSE 响应: {sse_error}",
+                                f"{throttle_prefix}API 返回了无效的 JSON/SSE 响应: {sse_error}",
                                 response.status,
-                                retryable=(
-                                    False
-                                    if api_type == "modelscope"
-                                    and response.status == 429
-                                    else None
-                                ),
+                                retryable=False if is_ms_throttle else None,
                                 retry_after=header_retry_after,
                             ) from None
                     else:
@@ -1894,13 +1900,9 @@ class GeminiAPIClient:
                             "响应内容前500字符: %s", redact_text(response_text)[:500]
                         )
                         raise APIError(
-                            f"API 返回了无效的 JSON 响应: {e}",
+                            f"{throttle_prefix}API 返回了无效的 JSON 响应: {e}",
                             response.status,
-                            retryable=(
-                                False
-                                if api_type == "modelscope" and response.status == 429
-                                else None
-                            ),
+                            retryable=False if is_ms_throttle else None,
                             retry_after=header_retry_after,
                         ) from None
 
