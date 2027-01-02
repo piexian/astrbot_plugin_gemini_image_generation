@@ -286,3 +286,40 @@ def test_removed_sensenova_models_do_not_declare_edit_parameters(model: str) -> 
 def test_sensenova_reference_limit_uses_official_maximum() -> None:
     candidate = _candidate("sensenova-u1.6-lite", max_reference_images=10)
     assert candidate_reference_limit(candidate) == 5
+
+
+@pytest.mark.parametrize(
+    "resolution, aspect_ratio, expected_size",
+    [
+        ("1K", "3:1", "1728x576"),
+        ("1K", "4:1", "1728x576"),
+        ("1K", "8:1", "1728x576"),
+        ("1K", "1:3", "576x1728"),
+        ("1K", "1:4", "576x1728"),
+        ("1K", "1:8", "576x1728"),
+        ("1K", "21:9", "1568x672"),
+        ("2K", "3:1", "3552x1184"),
+        ("4K", "3:1", "4096x1376"),
+    ],
+)
+def test_resolve_size_3to1_boundary_aligns_exactly(
+    resolution: str, aspect_ratio: str, expected_size: str
+) -> None:
+    size = sensenova_module._resolve_size(
+        resolution=resolution, aspect_ratio=aspect_ratio
+    )
+    assert size == expected_size
+
+
+@pytest.mark.asyncio
+async def test_sensenova_build_request_extreme_ratio_size_is_legal() -> None:
+    wide = await _build("sensenova-u1.6-lite", resolution="1K", aspect_ratio="4:1")
+    assert wide.payload["size"] == "1728x576"
+    tall = await _build("sensenova-u1.6-lite", resolution="1K", aspect_ratio="1:4")
+    assert tall.payload["size"] == "576x1728"
+
+    for size in (wide.payload["size"], tall.payload["size"]):
+        w, h = map(int, size.split("x"))
+        assert w % 32 == 0 and h % 32 == 0
+        assert 512 <= w <= 4096 and 512 <= h <= 4096
+        assert w <= h * 3 and h <= w * 3
