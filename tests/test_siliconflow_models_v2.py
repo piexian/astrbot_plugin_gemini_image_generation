@@ -479,3 +479,44 @@ async def test_whitelist_size_defaults_when_no_reference(
         )
         assert payload["image_size"] == expected_size
         assert "images" not in payload
+
+
+def _jpeg_data_uri_with_exif_orientation(
+    width: int, height: int, orientation: int
+) -> str:
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    buf = BytesIO()
+    Image.new("RGB", (width, height), "blue").save(buf, format="JPEG", exif=exif)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+@pytest.mark.asyncio
+async def test_probe_reference_ratio_respects_exif_orientation_for_u16() -> None:
+    # 存储像素横向 1600x900，EXIF orientation=6 表示顺时针旋转 90° 后显示为 900x1600 竖图
+    portrait_by_exif = _jpeg_data_uri_with_exif_orientation(1600, 900, 6)
+    assert siliconflow._probe_reference_ratio([portrait_by_exif]) == "900:1600"
+
+    payload = await _payload(
+        "sensenova/SenseNova-U1.6-8B-MoT",
+        refs=[portrait_by_exif],
+        suppress_resolution=True,
+        aspect_ratio=None,
+    )
+    assert payload["image_size"] == "1536x2720"
+    assert payload["images"] == [{"url": portrait_by_exif}]
+
+
+@pytest.mark.asyncio
+async def test_probe_reference_ratio_exif_normal_or_landscape_orientation() -> None:
+    # orientation=1（正常无旋转）仍返回原始宽高
+    normal_landscape = _jpeg_data_uri_with_exif_orientation(1600, 900, 1)
+    assert siliconflow._probe_reference_ratio([normal_landscape]) == "1600:900"
+    # orientation=3（180° 翻转，不交换宽高）仍返回横向比例
+    rotated_180 = _jpeg_data_uri_with_exif_orientation(1600, 900, 3)
+    assert siliconflow._probe_reference_ratio([rotated_180]) == "1600:900"

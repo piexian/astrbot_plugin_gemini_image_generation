@@ -233,8 +233,12 @@ def _probe_reference_ratio(reference_images: Any) -> str | None:
         from PIL import Image as _PILImage
 
         with _PILImage.open(BytesIO(raw)) as img:
-            if img.width > 0 and img.height > 0:
-                return f"{int(img.width)}:{int(img.height)}"
+            width, height = int(img.width), int(img.height)
+            orientation = int(img.getexif().get(0x0112) or 1)
+            if orientation in (5, 6, 7, 8):
+                width, height = height, width
+            if width > 0 and height > 0:
+                return f"{width}:{height}"
     except Exception as e:
         logger.debug("[siliconflow] 读取参考图宽高比失败，使用白名单兜底尺寸: %s", e)
     return None
@@ -380,6 +384,7 @@ class SiliconFlowProvider:
                 aspect_ratio=aspect_ratio,
                 family=family,
             )
+
         if family == "kolors":
             # batch_size 缺省时直接省略（服务端默认 1），避免对 None 钳制产生伪告警
             raw_batch = settings.get("batch_size")
