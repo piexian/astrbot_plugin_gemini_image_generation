@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import tl.api.siliconflow as siliconflow
 from tl.api.siliconflow import SiliconFlowProvider
 from tl.api_types import APIError, ApiRequestConfig
 from tl.provider_capabilities import candidate_reference_limit, siliconflow_capability
@@ -43,6 +44,7 @@ def _config(
     refs: list[str] | None = None,
     settings: dict[str, object] | None = None,
     suppress_resolution: bool = False,
+    image_input_mode: str = "force_base64",
 ) -> ApiRequestConfig:
     provider_settings: dict[str, object] = {"model": model}
     provider_settings.update(settings or {})
@@ -56,6 +58,7 @@ def _config(
         reference_images=refs,
         provider_settings=provider_settings,
         suppress_resolution=suppress_resolution,
+        image_input_mode=image_input_mode,
     )
 
 
@@ -375,3 +378,121 @@ async def test_qwen_edit_with_reference_still_omits_size() -> None:
         suppress_resolution=False,
     )
     assert "image_size" not in payload
+
+
+def _png_data_uri(width: int, height: int, color: str = "red") -> str:
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+@pytest.mark.asyncio
+async def test_preserve_size_edit_uses_reference_image_ratio_for_whitelist_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(siliconflow._FAMILY_MAX_REFS, "moss-image", 1)
+    wide = _png_data_uri(1600, 900)
+    tall = _png_data_uri(900, 1600)
+    for model, wide_size, tall_size in (
+        ("sensenova/SenseNova-U1.6-8B-MoT", "2720x1536", "1536x2720"),
+        ("OpenMOSS-Team/MOSS-Image", "1344x768", "768x1344"),
+    ):
+        wide_payload = await _payload(
+            model,
+            refs=[wide],
+            suppress_resolution=True,
+            aspect_ratio=None,
+        )
+        tall_payload = await _payload(
+            model,
+            refs=[tall],
+            suppress_resolution=True,
+            aspect_ratio=None,
+        )
+        assert wide_payload["image_size"] == wide_size
+        assert tall_payload["image_size"] == tall_size
+
+
+@pytest.mark.asyncio
+async def test_preserve_size_edit_reads_local_file_and_prefers_explicit_ratio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import Image
+
+    monkeypatch.setitem(siliconflow._FAMILY_MAX_REFS, "moss-image", 1)
+    path = tmp_path / "ref.png"
+    Image.new("RGB", (1600, 900), "red").save(path, format="PNG")
+
+    async def keep_reference_values(*args: object, **kwargs: object) -> list[str]:
+        return [str(path)]
+
+    monkeypatch.setattr(
+        siliconflow, "resolve_reference_api_values", keep_reference_values
+    )
+    for model, expected in (
+        ("sensenova/SenseNova-U1.6-8B-MoT", "2720x1536"),
+        ("OpenMOSS-Team/MOSS-Image", "1344x768"),
+    ):
+        payload = await _payload(
+            model,
+            refs=[str(path)],
+            suppress_resolution=True,
+            aspect_ratio=None,
+        )
+        assert payload["image_size"] == expected
+
+    explicit = await _payload(
+        "sensenova/SenseNova-U1.6-8B-MoT",
+        refs=[str(path)],
+        suppress_resolution=True,
+        aspect_ratio="4:3",
+    )
+    assert explicit["image_size"] == "2336x1760"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "expected_size"),
+    [
+        ("sensenova/SenseNova-U1.6-8B-MoT", "2048x2048"),
+        ("OpenMOSS-Team/MOSS-Image", "1024x1024"),
+    ],
+)
+@pytest.mark.parametrize(
+    "refs",
+    [
+        ["https://example.com/nonexistent-probe-should-not-fetch.png"],
+        ["data:image/png;base64,!!!not-valid-base64!!!"],
+        None,
+        [],
+    ],
+)
+async def test_preserve_size_edit_falls_back_safely_on_remote_url_or_bad_data(
+    model: str,
+    expected_size: str,
+    refs: list[str] | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def fail_request(*args: object, **kwargs: object) -> None:
+        calls.append("request")
+        raise AssertionError("reference ratio probing must not fetch remote URLs")
+
+    monkeypatch.setattr("aiohttp.ClientSession.request", fail_request)
+    monkeypatch.setattr("aiohttp.ClientSession.get", fail_request)
+    monkeypatch.setitem(siliconflow._FAMILY_MAX_REFS, "moss-image", 1)
+    payload = await _payload(
+        model,
+        refs=refs,
+        image_input_mode="url",
+        suppress_resolution=True,
+        aspect_ratio=None,
+    )
+    assert payload["image_size"] == expected_size
+    assert calls == []

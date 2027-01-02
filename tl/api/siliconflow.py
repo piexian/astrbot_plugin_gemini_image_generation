@@ -207,6 +207,39 @@ def _closest_preset(
     return f"{preset[0]}x{preset[1]}"
 
 
+def _probe_reference_ratio(reference_images: Any) -> str | None:
+    """读取首张本地或 data URI 参考图的宽高字符串。"""
+    refs = reference_images if isinstance(reference_images, list) else []
+    if not refs:
+        return None
+    first = str(refs[0] or "").strip()
+    try:
+        raw: bytes | None = None
+        if first.startswith("data:") and "," in first:
+            import base64
+
+            header, encoded = first.split(",", 1)
+            if ";base64" in header.lower():
+                raw = base64.b64decode(encoded)
+        else:
+            local_path = os.path.expanduser(first)
+            if first and os.path.isfile(local_path):
+                with open(local_path, "rb") as f:
+                    raw = f.read()
+        if not raw:
+            return None
+        from io import BytesIO
+
+        from PIL import Image as _PILImage
+
+        with _PILImage.open(BytesIO(raw)) as img:
+            if img.width > 0 and img.height > 0:
+                return f"{int(img.width)}:{int(img.height)}"
+    except Exception as e:
+        logger.debug("[siliconflow] 读取参考图宽高比失败，使用白名单兜底尺寸: %s", e)
+    return None
+
+
 def _round_to_step(value: float, step: int, lo: int, hi: int) -> int:
     clamped = max(lo, min(int(round(value / step)) * step, hi))
     return max(lo, clamped)
@@ -330,15 +363,23 @@ class SiliconFlowProvider:
         # Edit 系列官方不支持 image_size；其余族命中预设或按档位本地计算
         # MOSS 与 U1.6 官方强制要求 image_size，开启保持参考图尺寸时也发送白名单值
         must_send_whitelist = family in {"moss-image", "sensenova-u1.6"}
-        if family not in _EDIT_FAMILIES and not (
-            getattr(config, "suppress_resolution", False) and not must_send_whitelist
-        ):
+        suppress_size = (
+            bool(getattr(config, "suppress_resolution", False))
+            and not must_send_whitelist
+        )
+        if family not in _EDIT_FAMILIES and not suppress_size:
+            aspect_ratio = config.aspect_ratio
+            if (
+                must_send_whitelist
+                and not aspect_ratio
+                and getattr(config, "suppress_resolution", False)
+            ):
+                aspect_ratio = _probe_reference_ratio(config.reference_images)
             payload["image_size"] = _resolve_image_size(
                 resolution=config.resolution,
-                aspect_ratio=config.aspect_ratio,
+                aspect_ratio=aspect_ratio,
                 family=family,
             )
-
         if family == "kolors":
             # batch_size 缺省时直接省略（服务端默认 1），避免对 None 钳制产生伪告警
             raw_batch = settings.get("batch_size")

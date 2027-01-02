@@ -789,7 +789,7 @@ MOSS-Image 和 SenseNova-U1.6 的 `image_size` 必须来自各自官方固定白
 
 **参考图协议**：参考图按官方当前字段 `images` 发送，值为对象数组 `[{"url": "..."}]`；`url` 可以是公网 URL 或 data URI，插件保持参考图值不变。该协议取代旧的 `image`/`image2`/`image3` 平铺字段。
 
-**改图尺寸行为**：开启“改图保持原图尺寸”（`suppress_resolution`）时，Kolors、Z-Image 等非强制模型会省略 `image_size` 交由上游处理；MOSS-Image 与 SenseNova-U1.6 因上游强制必填 `image_size`，仍会发送官方白名单内的合法尺寸（优先按请求给定 `aspect_ratio` 就近匹配，未提供比例时匹配白名单 1:1 尺寸）。Qwen Edit 系列任何情况下都不发送 `image_size`。
+**改图尺寸行为**：开启“改图保持原图尺寸”（`suppress_resolution`）时，Kolors、Z-Image 等非强制模型会省略 `image_size` 交由上游处理；MOSS-Image 与 SenseNova-U1.6 因上游强制必填 `image_size`，仍会发送官方白名单内的合法尺寸：优先按请求给定 `aspect_ratio` 就近匹配；未提供比例时会读取首张本地文件或 data URI 参考图的真实宽高比就近匹配白名单（如 16:9 参考图映射为 16:9 白名单尺寸），参考图为远程链接或读取失败时再回退白名单 1:1 尺寸（不会为此额外下载远程图片）。Qwen Edit 系列任何情况下都不发送 `image_size`。
 
 错误处理：非 200 响应体形态混杂（JSON 对象 / JSON 字符串 / 空 body），provider 自行解析；官方过载码 `50505` 显式可重试，其余交由框架按状态码通用判断（429/5xx 重试、401/403 多 Key 轮换）。
 
