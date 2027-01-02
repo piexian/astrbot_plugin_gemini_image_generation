@@ -5,6 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .api.provider_limits import (
+    MAX_REFERENCE_IMAGES_GOOGLE,
+    MAX_REFERENCE_IMAGES_GOOGLE_LEGACY_25,
+)
 from .api_normalize import normalize_api_type
 from .provider_hooks import doubao_model_family
 from .provider_loader import load_callable
@@ -40,8 +44,7 @@ SUPPORTED_ASPECT_RATIOS: tuple[str, ...] = (
 )
 _ASPECT_RATIOS = list(SUPPORTED_ASPECT_RATIOS)
 
-# Gemini 图像模型分层：10 档标准比例全系通用；
-# 极端 4 档（1:4/1:8/4:1/8:1）仅 3.1 系（flash 与 flash-lite）支持。
+# Gemini 图像模型分层：10 档标准比例全系通用；pro、3.1 系和 Nano Banana 支持极端 4 档。
 _GEMINI_STANDARD_RATIOS: tuple[str, ...] = (
     "1:1",
     "2:3",
@@ -75,12 +78,17 @@ def gemini_image_family(model: str) -> str:
     return "unknown"
 
 
-def gemini_image_capability(candidate: Any) -> dict[str, Any]:
-    """Google 系图像模型按家族声明分辨率/比例；不支持的参数不进工作台。
+def google_reference_cap(model: Any) -> int:
+    """Google 系参考图上游硬上限：2.5 系 3 张，其余 Gemini 图像模型 14 张。"""
+    return (
+        MAX_REFERENCE_IMAGES_GOOGLE_LEGACY_25
+        if gemini_image_family(str(model or "")) == "legacy2_5"
+        else MAX_REFERENCE_IMAGES_GOOGLE
+    )
 
-    官方限制：lite 仅 1K 且无接地；2.5 系无 image_size 档位（固定 ~1K）
-    且无接地；pro 10 档比例；3.1 flash 14 档（含极端）+ image_search。
-    """
+
+def gemini_image_capability(candidate: Any) -> dict[str, Any]:
+    """Google 系图像模型按家族声明分辨率、比例与思考等级；不支持的参数不进工作台。"""
     family = gemini_image_family(_model(candidate))
     ratio_standard = {
         "type": "string",
@@ -138,7 +146,6 @@ def gemini_image_capability(candidate: Any) -> dict[str, Any]:
             candidate,
             parameters={
                 "aspect_ratio": ratio_standard,
-                "thinking_level": dict(thinking_legacy),
             },
         )
         profile["unsupported_settings"] = {
@@ -146,18 +153,25 @@ def gemini_image_capability(candidate: Any) -> dict[str, Any]:
             "enable_grounding",
             "image_search",
             "background",
+            "thinking_level",
         }
         return profile
     if family == "pro":
+        # gemini_interactions 运行时不放行 pro 的极端比例，仅 generateContent 渠道开放全量 14 档。
+        pro_ratios = (
+            ratio_full
+            if normalize_api_type(getattr(candidate, "api_type", ""))
+            in ("google", "vertex")
+            else ratio_standard
+        )
         profile = _profile(
             candidate,
             parameters={
                 "resolution": tiers,
-                "aspect_ratio": ratio_standard,
-                "thinking_level": dict(thinking_legacy),
+                "aspect_ratio": pro_ratios,
             },
         )
-        profile["unsupported_settings"] = {"background"}
+        profile["unsupported_settings"] = {"background", "thinking_level"}
         return profile
     if family == "flash31":
         profile = _profile(
@@ -201,9 +215,8 @@ def gemini_image_capability(candidate: Any) -> dict[str, Any]:
         return profile
     profile = _profile(
         candidate,
-        parameters={"thinking_level": dict(thinking_legacy)},
     )
-    profile["unsupported_settings"] = {"background"}
+    profile["unsupported_settings"] = {"background", "thinking_level"}
     return profile
 
 
@@ -672,7 +685,8 @@ def candidate_reference_limit(candidate: Any) -> int:
     except (TypeError, ValueError):
         configured = default_refs
     native = {
-        "google": limits.MAX_REFERENCE_IMAGES_GOOGLE,
+        "google": google_reference_cap(model),
+        "vertex": google_reference_cap(model),
         "gemini_interactions": limits.MAX_REFERENCE_IMAGES_GEMINI_INTERACTIONS,
         "openai": limits.MAX_REFERENCE_IMAGES_OPENAI_COMPAT,
         "openai_images": limits.MAX_REFERENCE_IMAGES_OPENAI_IMAGES,

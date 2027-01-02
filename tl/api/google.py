@@ -11,12 +11,19 @@ import aiohttp
 from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
-from ..provider_capabilities import gemini_image_family
+from ..provider_capabilities import gemini_image_family, google_reference_cap
 from ..thought_signature import log_thought_signature_debug
 from ..tl_utils import get_temp_dir, save_base64_image
 from .base import ProviderRequest
-from .provider_limits import MAX_REFERENCE_IMAGES_GOOGLE
 from .reference_intake import announce_reference_intake
+
+# 3-pro-image 官方固定 HIGH，2.5 系不支持思考等级，因此不列入可选表。
+_THINKING_LEVELS_BY_FAMILY: dict[str, tuple[str, ...]] = {
+    "nb3": ("minimal", "medium", "high"),
+    "nb21": ("minimal", "medium", "high"),
+    "flash31": ("minimal", "high"),
+    "lite": ("minimal", "high"),
+}
 
 
 def _structure_summary(value: Any, depth: int = 0) -> str:
@@ -116,16 +123,15 @@ class GoogleProvider:
 
         added_refs = 0
         fail_reasons: list[str] = []
+        max_ref_images = google_reference_cap(config.model)
         total_ref_count, processed_ref_count = announce_reference_intake(
             config.reference_images,
-            MAX_REFERENCE_IMAGES_GOOGLE,
+            max_ref_images,
         )
         total_start = time.perf_counter()
 
         if config.reference_images:
-            for idx, image_input in enumerate(
-                config.reference_images[:MAX_REFERENCE_IMAGES_GOOGLE]
-            ):
+            for idx, image_input in enumerate(config.reference_images[:max_ref_images]):
                 image_str = str(image_input).strip()
                 logger.debug(
                     "[google] 处理参考图 idx=%s type=%s preview=%s",
@@ -300,10 +306,35 @@ class GoogleProvider:
             # Gemini REST API 统一 camelCase：imageConfig 参数默认 imageSize/aspectRatio
             generation_config["imageConfig"] = image_config
 
-        if config.temperature is not None:
-            generation_config["temperature"] = config.temperature
-        if config.seed is not None:
-            generation_config["seed"] = config.seed
+        thinking_level = str(settings.get("thinking_level") or "").strip().lower()
+        if thinking_level:
+            if thinking_level in _THINKING_LEVELS_BY_FAMILY.get(family, ()):
+                generation_config["thinkingConfig"] = {
+                    "thinkingLevel": thinking_level.upper()
+                }
+            else:
+                logger.warning(
+                    "[google] %s 不支持 thinking_level=%s，已忽略",
+                    config.model,
+                    thinking_level,
+                )
+
+        if family in ("nb3", "nb21"):
+            if (
+                config.temperature is not None and config.temperature != 0.7
+            ) or config.seed is not None:
+                logger.warning(
+                    "[google] %s 不支持 temperature/seed，已忽略 "
+                    "temperature=%s seed=%s",
+                    config.model,
+                    config.temperature,
+                    config.seed,
+                )
+        else:
+            if config.temperature is not None:
+                generation_config["temperature"] = config.temperature
+            if config.seed is not None:
+                generation_config["seed"] = config.seed
         if config.safety_settings:
             generation_config["safetySettings"] = config.safety_settings
 

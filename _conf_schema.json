@@ -366,7 +366,7 @@
               "api_keys": {
                 "description": "API Key",
                 "type": "string",
-                "hint": "Vertex AI Express 模式 API Key；与服务账号凭证互斥，二选一",
+                "hint": "Express 模式 API Key 最多填写一个；官方 Express 模式仅支持部分模型，完整支持清单见 docs/config.md",
                 "default": ""
               },
               "daily_limit_per_key": {
@@ -411,7 +411,7 @@
               "location": {
                 "description": "区域",
                 "type": "string",
-                "hint": "如 us-central1、europe-west4、global",
+                "hint": "区域代码（默认 global）；Nano Banana 3 仅支持 global 端点，改为区域端点会返回 404",
                 "default": "global"
               },
               "api_base": {

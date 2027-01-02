@@ -111,6 +111,8 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 
 `google` 与 `gemini_interactions` 支持 Nano Banana 3 的 1K–8K、14 档比例和原生透明背景，也支持 Nano Banana 2.1（1K–4K）。
 
+Google、Vertex 与 Gemini Interactions 按模型家族收口思考等级与参考图上限；Nano Banana 3/2.1 自动跳过上游不支持的 `temperature`/`seed`。
+
 ## 项目结构
 
 ```text
