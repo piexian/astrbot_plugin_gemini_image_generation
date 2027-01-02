@@ -106,7 +106,7 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 | xAI Images（`xai`） | ✓ | ✓ | ✓ | 后台默认 deferred 异步 |
 | MiniMax（`minimax`） | ✓ | ✓ | ✓ | H3 原生 4K |
 | 豆包（`doubao`） | ✓ | ✓ | ✓ | Seedream 系列 |
-| SenseNova（`sensenova`） | ✓ | 部分模型 | ✓ | 仅 u1.5 系列支持图生图 |
+| SenseNova（`sensenova`） | ✓ | ✓ | ✓ | U1.6 / U1 Pro 支持图生图（旧 U1.5 已下架） |
 | SenseAudio（`senseaudio`） | ✓ | ✓ | ✓ | 同步 / 异步可选 |
 | DashScope（`dashscope`） | ✓ | 部分模型 | ✓ | z-image 仅文生图 |
 | ModelScope（`modelscope`） | ✓ | 部分模型 | ✓ | 原生异步任务；仅 edit 模型支持图生图 |

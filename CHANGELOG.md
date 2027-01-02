@@ -16,6 +16,11 @@
 - 手办化（`/快速 手办化` 及手办化模板）现在按需要参考图的改图模式处理；无参考图时会在生成前提示并拦截，不再按文生图处理，已有参考图时仍可附带补充说明。
 - Google 系参数面板和请求参数按模型声明分辨率、长宽比、思考等级与背景透明度；Interactions 支持 Nano Banana 3/2.1 的极端比例、`image_search` 和 `thinking_level`，非 Nano Banana 3 配置 `8K` 时自动降级。
 - 豆包 Seedream 参数门控对齐 5.5：5.0 Pro/Flash 仅允许图生透明并限制为 1 张参考图，自定义 `WxH` 按官方像素与宽高比范围校验并在超限时回退 `2K`，`background: transparent` 自动切换 PNG 输出。
+- SenseNova 默认模型更新为 `sensenova-u1.6-lite` 并支持 `sensenova-u1-pro`（强制 `prompt_extend=true`），同步开放两系列的参考图编辑路由与 Studio 水印/输出格式参数。
+
+### Removed
+
+- 移除官方已下架的 `sensenova-u1.5-lite` 与 `sensenova-u1.5-fast` 支持，旧配置需将 `model` 改为新模型 ID。
 
 ### Fixed
 

@@ -1,6 +1,6 @@
 """参考图 → API 图片值（公网 URL / data URI）的共享归一化。
 
-提取自 DashScope edits/messages 场景；sensenova-u1.5-lite 编辑接口等
+提取自 DashScope edits/messages 场景；SenseNova 编辑接口等
 需要“URL 或 data:image/*;base64, 形态”输入的 provider 复用。
 """
 

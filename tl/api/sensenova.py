@@ -1,8 +1,7 @@
 """SenseNova（商汤日日新）图像生成供应商实现。
 
-支持两个模型：
-- ``sensenova-u1.5-lite``：生成与编辑一体，编辑走独立的 ``/v1/images/edits`` 接口
-- ``sensenova-u1.5-fast``：加速版，能力与 lite 同构
+支持 sensenova-u1.6 系列（默认 sensenova-u1.6-lite）与 sensenova-u1-pro。
+无参考图走 /v1/images/generations，有参考图走 /v1/images/edits。
 """
 
 from __future__ import annotations
@@ -16,39 +15,38 @@ from ..api_types import APIError, ApiRequestConfig
 from ..tl_utils import save_base64_image
 from .base import ProviderRequest
 from .param_utils import ensure_prompt_length
-from .provider_limits import MAX_REFERENCE_IMAGES_SENSENOVA_U15
+from .provider_limits import MAX_REFERENCE_IMAGES_SENSENOVA
 from .reference_values import resolve_reference_api_values
 
 # 官方默认 API Base
 _DEFAULT_API_BASE: str = "https://token.sensenova.cn"
 
 # 默认模型
-_DEFAULT_MODEL: str = "sensenova-u1.5-lite"
+_DEFAULT_MODEL: str = "sensenova-u1.6-lite"
 
-# u1.5-lite 分支前缀
-_U15_MODEL_PREFIX: str = "sensenova-u1.5"
+# 官方当前在用的图像模型系列前缀（旧 U1.5 系列已下架）
+_SUPPORTED_MODEL_PREFIXES: tuple[str, ...] = ("sensenova-u1.6", "sensenova-u1-pro")
 
+# 提示词硬上限
+_PROMPT_MAX_CHARS: int = 4096
 
-# u1.5-lite prompt 硬上限
-_U15_PROMPT_MAX_CHARS: int = 4096
+# 图像尺寸约束：32 的倍数，[512, 4096]，比例上限 3:1
+_DIM_MIN: int = 512
+_DIM_MAX: int = 4096
+_DIM_STEP: int = 32
+_MAX_RATIO: float = 3.0
 
-
-# u1.5-lite 尺寸约束：32 的倍数，[512, 4096]，比例上限 3:1
-_U15_DIM_MIN: int = 512
-_U15_DIM_MAX: int = 4096
-_U15_DIM_STEP: int = 32
-_U15_MAX_RATIO: float = 3.0
-
-# u1.5-lite 分辨率档位 → 像素预算
-_U15_TIER_PIXELS: dict[str, int] = {
+# 分辨率档位 → 像素预算
+_TIER_PIXELS: dict[str, int] = {
     "1K": 1024 * 1024,
     "2K": 2048 * 2048,
     "4K": 4096 * 4096,
 }
 
 
-def _is_u15(model: str) -> bool:
-    return (model or "").strip().lower().startswith(_U15_MODEL_PREFIX)
+def _is_supported_model(model: str) -> bool:
+    """判断模型是否为当前官方支持的前缀系列。"""
+    return (model or "").strip().lower().startswith(_SUPPORTED_MODEL_PREFIXES)
 
 
 def _normalize_aspect_ratio(value: Any) -> str | None:
@@ -74,20 +72,17 @@ def _round_to_step(value: float, step: int, lo: int, hi: int) -> int:
     return max(lo, clamped)
 
 
-def _resolve_u15_size(
+def _resolve_size(
     *,
     resolution: Any,
     aspect_ratio: str | None,
 ) -> str:
-    """u1.5-lite：按分辨率档位 + 长宽比换算 32 倍数尺寸。
-
-    约束：宽高为 [512, 4096] 内的 32 倍数，比例钳位到 3:1 以内。
-    """
+    """按分辨率档位与长宽比换算官方合法的 32 倍数尺寸（[512, 4096]，比例 ≤ 3:1）。"""
     tier = str(resolution or "2K").strip().upper()
-    budget = _U15_TIER_PIXELS.get(tier)
+    budget = _TIER_PIXELS.get(tier)
     if budget is None:
         logger.warning("[sensenova] resolution=%s 非法，已回退为 2K", resolution)
-        budget = _U15_TIER_PIXELS["2K"]
+        budget = _TIER_PIXELS["2K"]
 
     ratio = _normalize_aspect_ratio(aspect_ratio)
     if ratio:
@@ -95,19 +90,15 @@ def _resolve_u15_size(
         w_h = int(w_str) / int(h_str)
     else:
         w_h = 1.0
-    w_h = max(1.0 / _U15_MAX_RATIO, min(w_h, _U15_MAX_RATIO))
+    w_h = max(1.0 / _MAX_RATIO, min(w_h, _MAX_RATIO))
 
-    width = _round_to_step(
-        (budget * w_h) ** 0.5, _U15_DIM_STEP, _U15_DIM_MIN, _U15_DIM_MAX
-    )
-    height = _round_to_step(
-        (budget / w_h) ** 0.5, _U15_DIM_STEP, _U15_DIM_MIN, _U15_DIM_MAX
-    )
+    width = _round_to_step((budget * w_h) ** 0.5, _DIM_STEP, _DIM_MIN, _DIM_MAX)
+    height = _round_to_step((budget / w_h) ** 0.5, _DIM_STEP, _DIM_MIN, _DIM_MAX)
     # 单边触顶（如 4K 非方形）时按请求比例重算另一边，避免独立钳位导致比例失真
-    if width == _U15_DIM_MAX and height < _U15_DIM_MAX:
-        height = _round_to_step(width / w_h, _U15_DIM_STEP, _U15_DIM_MIN, _U15_DIM_MAX)
-    elif height == _U15_DIM_MAX and width < _U15_DIM_MAX:
-        width = _round_to_step(height * w_h, _U15_DIM_STEP, _U15_DIM_MIN, _U15_DIM_MAX)
+    if width == _DIM_MAX and height < _DIM_MAX:
+        height = _round_to_step(width / w_h, _DIM_STEP, _DIM_MIN, _DIM_MAX)
+    elif height == _DIM_MAX and width < _DIM_MAX:
+        width = _round_to_step(height * w_h, _DIM_STEP, _DIM_MIN, _DIM_MAX)
     return f"{width}x{height}"
 
 
@@ -152,10 +143,10 @@ class SenseNovaProvider:
             config.model or settings.get("model") or _DEFAULT_MODEL
         ).strip() or _DEFAULT_MODEL
 
-        if _is_u15(model):
+        if _is_supported_model(model):
             if config.reference_images:
                 images = await self._resolve_edit_images(client=client, config=config)
-                return self._build_u15_edit_request(
+                return self._build_edit_request(
                     api_base=str(api_base),
                     settings=settings,
                     config=config,
@@ -163,7 +154,7 @@ class SenseNovaProvider:
                     prompt=prompt,
                     images=images,
                 )
-            return self._build_u15_generation_request(
+            return self._build_generation_request(
                 api_base=str(api_base),
                 settings=settings,
                 config=config,
@@ -171,27 +162,25 @@ class SenseNovaProvider:
                 prompt=prompt,
             )
         raise APIError(
-            "SenseNova 当前官方仅支持 sensenova-u1.5-lite / "
-            "sensenova-u1.5-fast，请修改模型配置",
+            "SenseNova 当前仅支持 sensenova-u1.6-lite / sensenova-u1-pro（旧版 "
+            "sensenova-u1.5 系列已官方下架），请修改 model 配置",
             None,
             "unsupported_model",
             retryable=False,
         )
 
     # ------------------------------------------------------------------
-    # sensenova-u1.5-lite（生成 + 编辑）
+    # sensenova-u1.6 / sensenova-u1-pro（生成 + 编辑）
     # ------------------------------------------------------------------
 
-    def _u15_common_payload(
+    def _common_payload(
         self,
         *,
         settings: dict[str, Any],
         model: str,
         prompt: str,
     ) -> dict[str, Any]:
-        ensure_prompt_length(
-            prompt, max_chars=_U15_PROMPT_MAX_CHARS, provider="SenseNova"
-        )
+        ensure_prompt_length(prompt, max_chars=_PROMPT_MAX_CHARS, provider="SenseNova")
         output_format = str(settings.get("output_format") or "png").strip().lower()
         if output_format not in {"png", "jpeg", "webp"}:
             logger.warning(
@@ -199,17 +188,25 @@ class SenseNovaProvider:
                 settings.get("output_format"),
             )
             output_format = "png"
+        is_u1_pro = model.strip().lower().startswith("sensenova-u1-pro")
+        prompt_extend = bool(settings.get("prompt_extend", False))
+        if is_u1_pro and not prompt_extend:
+            logger.warning(
+                "[sensenova] %s 仅支持 prompt_extend=true，已自动开启",
+                model,
+            )
+            prompt_extend = True
         return {
             "model": model,
             "prompt": prompt,
             # 服务端默认添加水印，按插件约定默认关闭并显式发送
             "watermark": bool(settings.get("watermark", False)),
             "response_format": str(settings.get("response_format") or "b64_json"),
-            "prompt_extend": bool(settings.get("prompt_extend", False)),
+            "prompt_extend": prompt_extend,
             "output_format": output_format,
         }
 
-    def _build_u15_generation_request(
+    def _build_generation_request(
         self,
         *,
         api_base: str,
@@ -219,10 +216,8 @@ class SenseNovaProvider:
         prompt: str,
     ) -> ProviderRequest:
         url = _ensure_v1_endpoint(api_base)
-        payload = self._u15_common_payload(
-            settings=settings, model=model, prompt=prompt
-        )
-        payload["size"] = _resolve_u15_size(
+        payload = self._common_payload(settings=settings, model=model, prompt=prompt)
+        payload["size"] = _resolve_size(
             resolution=config.resolution, aspect_ratio=config.aspect_ratio
         )
 
@@ -239,7 +234,7 @@ class SenseNovaProvider:
         )
         return ProviderRequest(url=url, headers=headers, payload=payload)
 
-    def _build_u15_edit_request(
+    def _build_edit_request(
         self,
         *,
         api_base: str,
@@ -257,14 +252,12 @@ class SenseNovaProvider:
                 retryable=False,
             )
         url = _ensure_v1_endpoint(api_base, resource="images/edits")
-        payload = self._u15_common_payload(
-            settings=settings, model=model, prompt=prompt
-        )
+        payload = self._common_payload(settings=settings, model=model, prompt=prompt)
         payload["images"] = [{"image_url": value} for value in images]
 
         # 编辑接口：size 留空时由服务端自动适配主图
         if not getattr(config, "suppress_resolution", False):
-            payload["size"] = _resolve_u15_size(
+            payload["size"] = _resolve_size(
                 resolution=config.resolution, aspect_ratio=config.aspect_ratio
             )
 
@@ -281,7 +274,7 @@ class SenseNovaProvider:
             client,
             config,
             config.reference_images or [],
-            max_count=MAX_REFERENCE_IMAGES_SENSENOVA_U15,
+            max_count=MAX_REFERENCE_IMAGES_SENSENOVA,
             log_prefix="[sensenova] ",
             error_label="sensenova",
         )

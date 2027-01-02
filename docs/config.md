@@ -69,7 +69,7 @@ LLM 工具的 `aspect_ratio` 全局枚举为各渠道官方支持比例的并集
 - 缺少供应商名称、未知模板、缺少模型或缺少 `api_keys` 的条目会记录配置错误并跳过。
 - 只要至少有一个有效供应商候选，插件仍可继续使用；如果没有任何有效候选，加载时会记录 `未找到任何有效供应商配置`。
 - 同类型多条配置先按 `priority` 从高到低排序；优先级相同时按配置表从上到下排序。
-- 改图或参考图请求会跳过不支持参考图的候选，例如 `sensenova` 或开启 `generations_only` 的 `openai_images`。
+- 改图或参考图请求会跳过不支持参考图的候选，例如开启 `generations_only` 的 `openai_images`，或 model 不在支持列表内的 `sensenova` 条目。
 
 `provider_polling` 只填写供应商名称，例如：
 
@@ -495,41 +495,47 @@ H3 URL 有效期 24 小时，服务端最长等待 600 秒；接口不支持幂�
 
 ## sensenova_settings（SenseNova（商汤日日新）专用配置）
 
-配置路径：`provider_settings.provider_overrides` 中选择 `sensenova` 模板。当前支持两个同构模型：
+配置路径：`provider_settings.provider_overrides` 中选择 `sensenova` 模板。
 
-- `sensenova-u1.5-lite`（默认）：生成与编辑
-- `sensenova-u1.5-fast`：加速版，能力与 lite 相同
+当前支持模型矩阵：
+
+| 模型 ID | 用途 | 特点 |
+|--------|------|------|
+| `sensenova-u1.6-lite`（默认） | 文生图与参考图编辑 | 支持 `watermark`、`output_format`、`prompt_extend` 开关；当前 TokenPlan 主力图像模型 |
+| `sensenova-u1-pro` | 文生图与参考图编辑 | 旗舰模型，仅支持 `prompt_extend: true`；需账号已开通模型权限 |
+
+`sensenova-u1.5-lite`、`sensenova-u1.5-fast` 已被商汤官方下架，调用会返回 `model is not found`。插件自本版本起不再支持这两个旧模型，直接返回 `unsupported_model` 且不自动重试。已有配置若仍填写旧模型 ID，请改为 `sensenova-u1.6-lite` 或已开通的 `sensenova-u1-pro` 后重新启用。
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
 | `api_keys` | `[]` | SenseNova API Key 列表，控制台获取的 Bearer Token，支持多 Key 轮换 |
 | `daily_limit_per_key` | `0` | 每个 Key 每日调用上限，`0` 表示不限制 |
-| `model` | `sensenova-u1.5-lite` | 选择 U1.5 图像模型 |
-| `api_base` | `https://token.sensenova.cn` | API 端点地址 |
-| `resolution` | `1K` | 分辨率档位，插件按档位与长宽比换算 `size` |
+| `model` | `sensenova-u1.6-lite` | 选择当前已开通的 SenseNova 图像模型 |
+| `max_reference_images` | `5` | 编辑接口官方范围为 1–5 张参考图，超过后按顺序截取 |
+| `resolution` | `1K` | 按档位换算合法 `WxH`；1:1 为 `1024x1024`，可选 `1K`/`2K`/`4K`，高分辨率档位消耗额度更多 |
 | `aspect_ratio` | `1:1` | 默认长宽比 |
-| `watermark` | `false` | 是否添加水印；`false` 当前公测免费，官方预告后续转为付费能力 |
-| `prompt_extend` | `false` | 是否启用提示词自动扩写 |
+| `watermark` | `false` | 控制生成图片是否添加水印 |
+| `prompt_extend` | `false` | 提示词自动润色扩写；`sensenova-u1-pro` 强制为 `true` |
 | `response_format` | `b64_json` | 响应格式；`b64_json` 直接落盘，`url` 为 24 小时临时链接 |
-| `output_format` | `png` | 生成文件格式；生成支持 `png`/`jpeg`/`webp`，编辑另接受 `jpg` |
+| `output_format` | `png` | 输出图片格式，可选 `png`/`jpeg`/`webp` |
+| `api_base` | `https://token.sensenova.cn` | API 基址，国内 TokenPlan 网关自动拼接 `/v1` |
 | `proxy` | - | 独立代理地址，优先级高于全局代理和环境变量 |
 
-`sensenova` 使用 SenseNova 官方图像端点：
+`sensenova-u1-pro` 配置 `prompt_extend: false` 时，插件会自动改为 `true` 并记录 warning；需要账号已开通该模型权限，可通过 `/v1/models` 或控制台确认。
 
-- 文生图：`POST /v1/images/generations`
-- 图像编辑：`POST /v1/images/edits`，`images` 最多 5 张，首张为主编辑图；输入使用公网 URL 或完整 `data:image/*;base64,` Data URL
+接口规则：
 
-尺寸规则：
-
-- `size` 默认由服务端按 `auto` 处理；插件生成请求按 `resolution` 与 `aspect_ratio` 计算宽高，宽高为 32 的倍数且位于 [512, 4096]，比例不超过 3:1。
-- 编辑请求可启用“保留参考图尺寸”，此时省略 `size`，由服务端按主图适配。
-- `n` 两个模型均固定为 1，插件不发送该参数。
-
-配置代理时，插件会立即下载图片；b64 响应按响应顶层 `output_format` 落盘，缺失时回退请求配置，再回退为 PNG。
+- 文生图：`POST {api_base}/v1/images/generations`；编辑：`POST {api_base}/v1/images/edits`。
+- 编辑请求的 `images` 是 `[{"image_url": "..."}]` 对象数组，图片须为可访问的公网 URL 或 `data:image/*;base64,` Data URL，单张不超过 10 MB。
+- 官方 `size` 接受 `auto` 或 `WIDTHxHEIGHT`；宽高须为 32 的倍数、在 512–4096 内、比例不超过 3:1，不能直接传 `1K`/`2K`/`4K` 字符串。插件按 `resolution` 与 `aspect_ratio` 换算合法尺寸，例如 2K 16:9 为 `2720x1536`。
+- 编辑请求开启“保留参考图尺寸”（`suppress_resolution`）时省略 `size`，由服务端自动适配；插件不发送 `n`。
+- 国内 TokenPlan 默认使用 `https://token.sensenova.cn`；ModelHub 网关 `https://token.sensetime.com/api/v1` 需要填写 ModelHub 工作台单独签发的 API Key，两套网关 Key 不通用。
 
 官方文档：
 
 - <https://platform.sensenova.cn/docs>
+- <https://token.sensetime.com/docs/api-reference/endpoint/image/generations>
+- <https://token.sensetime.com/docs/api-reference/endpoint/image/edits>
 
 ## senseaudio（图片生成专用配置）
 
