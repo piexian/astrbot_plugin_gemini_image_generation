@@ -1,19 +1,15 @@
 """SiliconFlow（硅基流动）图像供应商 — 同步单端点实现。
 
-链路（官方文档，2026-09 核对）：
+链路（官方文档，2027-01 核对）：
 - ``POST {base}/v1/images/generations``，文生图与图像编辑同一端点，同步返回；
-- 响应 ``{"images": [{"url": ...}], "timings": {...}, "seed": ...}``，无任务轮询；
-- 图片 URL 仅 1 小时有效：解析阶段无条件立即下载落盘，失败回退直链并告警。
-
-模型族差异（模型名小写匹配；edit 系列是 qwen-image 的超集子串，顺序敏感）：
-- Kwai-Kolors/Kolors：image_size 预设表 + batch_size(1-4) + guidance_scale(0-20)；
-- Qwen/Qwen-Image：image_size 预设表（档位不影响预设）；
-- Qwen/Qwen-Image-Edit(-2509)：不传 image_size；参考图 image/image2/image3，
-  2509 最多 3 张、经典 Edit 仅 1 张（超出截断并告警）。
+- 响应 ``{"images": [{"url": ...}]}``，URL 仅 1 小时有效：解析阶段立即下载落盘，失败回退直链并告警；
+- 参考图统一按官方当前 ``images: [{"url": ...}]`` 发送；Qwen Edit 系列不传 ``image_size``，
+  MOSS-Image 与 SenseNova-U1.6 严格映射官方固定尺寸白名单，Z-Image-Turbo 不发送 ``negative_prompt``。
 """
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 from typing import Any, Final
@@ -25,7 +21,6 @@ from ..api_types import APIError, ApiRequestConfig
 from ..core.errors import redact_text, redact_url
 from .base import ProviderRequest
 from .param_utils import coerce_int
-from .provider_limits import MAX_REFERENCE_IMAGES_SILICONFLOW
 from .reference_values import resolve_reference_api_values
 
 _DEFAULT_API_BASE: Final[str] = "https://api.siliconflow.cn"
@@ -39,6 +34,8 @@ _DIM_STEP: Final[int] = 8
 _FAMILY_BOUNDS: Final[dict[str, tuple[int, int]]] = {
     "kolors": (512, 1440),
     "qwen-image": (512, 1664),
+    "z-image": (512, 2048),
+    "z-image-turbo": (512, 2048),
     "unknown": (512, 1440),
 }
 
@@ -60,11 +57,39 @@ _QWEN_IMAGE_PRESETS: Final[dict[str, tuple[int, int]]] = {
     "2:3": (1056, 1584),
 }
 
+_MOSS_IMAGE_PRESETS: Final[dict[str, tuple[int, int]]] = {
+    "1:1": (1024, 1024),
+    "16:9": (1344, 768),
+    "9:16": (768, 1344),
+    "4:3": (1152, 896),
+    "3:4": (896, 1152),
+    "3:2": (1216, 832),
+    "2:3": (832, 1216),
+    "21:9": (1568, 672),
+}
+_SENSENOVA_U16_PRESETS: Final[dict[str, tuple[int, int]]] = {
+    "1:1": (2048, 2048),
+    "16:9": (2720, 1536),
+    "9:16": (1536, 2720),
+    "3:2": (2496, 1664),
+    "2:3": (1664, 2496),
+    "4:3": (2336, 1760),
+    "3:4": (1760, 2336),
+}
+
 _EDIT_FAMILIES: Final[frozenset[str]] = frozenset(
     {"qwen-image-edit", "qwen-image-edit-2509"}
 )
-# Kolors 支持单张参考图做图生图（官方 image 参数无模型限制，2026-09 实测通过）
-_KOLORS_MAX_REFS: Final[int] = 1
+# 各参考图模型族的官方硬上限（未列出的族不支持参考图），供请求构建与能力声明同源引用
+_FAMILY_MAX_REFS: Final[dict[str, int]] = {
+    "kolors": 1,
+    "qwen-image-edit": 1,
+    "qwen-image-edit-2509": 3,
+    "sensenova-u1.6": 4,
+}
+# Studio 比例枚举：固定尺寸白名单族收窄到官方支持的比例，其余沿用渠道通用集合
+MOSS_ASPECT_RATIOS: Final[tuple[str, ...]] = tuple(_MOSS_IMAGE_PRESETS)
+SENSENOVA_U16_ASPECT_RATIOS: Final[tuple[str, ...]] = tuple(_SENSENOVA_U16_PRESETS)
 # 渠道可表达比例：全局并集剔除 [512,1440] 边界放不下的 4:1/8:1/1:4/1:8（上限仅 2.81:1）
 SUPPORTED_ASPECT_RATIOS: Final[tuple[str, ...]] = (
     "1:1",
@@ -102,12 +127,20 @@ _IMAGE_MAGIC: Final[tuple[tuple[bytes, str], ...]] = (
 
 
 def _model_family(model: str) -> str:
-    """模型名小写匹配族；edit-2509 先于 edit 先于 qwen-image（前缀包含关系）。"""
+    """按模型名小写子串匹配族（更具体的后缀如 turbo / 2509 先于通用名匹配）。"""
     name = (model or "").strip().lower()
     if "qwen-image-edit-2509" in name:
         return "qwen-image-edit-2509"
     if "qwen-image-edit" in name:
         return "qwen-image-edit"
+    if "z-image-turbo" in name:
+        return "z-image-turbo"
+    if "z-image" in name:
+        return "z-image"
+    if "sensenova-u1.6" in name:
+        return "sensenova-u1.6"
+    if "moss-image" in name:
+        return "moss-image"
     if "qwen-image" in name:
         return "qwen-image"
     if "kolors" in name:
@@ -164,6 +197,16 @@ def _parse_ratio(value: Any) -> tuple[str, float] | None:
     return f"{width:g}:{height:g}", width / height
 
 
+def _closest_preset(
+    presets: dict[str, tuple[int, int]], label: str | None, ratio: float
+) -> str:
+    """固定白名单族按精确比例标签或最接近宽高比映射到官方尺寸字符串。"""
+    preset = presets.get(label or "") or min(
+        presets.values(), key=lambda size: abs((size[0] / size[1]) - ratio)
+    )
+    return f"{preset[0]}x{preset[1]}"
+
+
 def _round_to_step(value: float, step: int, lo: int, hi: int) -> int:
     clamped = max(lo, min(int(round(value / step)) * step, hi))
     return max(lo, clamped)
@@ -174,6 +217,12 @@ def _resolve_image_size(*, resolution: Any, aspect_ratio: Any, family: str) -> s
     tier = str(resolution or "1K").strip().upper()
     parsed = _parse_ratio(aspect_ratio)
     label = parsed[0] if parsed else None
+
+    ratio_value = parsed[1] if parsed else 1.0
+    if family == "moss-image":
+        return _closest_preset(_MOSS_IMAGE_PRESETS, label, ratio_value)
+    if family == "sensenova-u1.6":
+        return _closest_preset(_SENSENOVA_U16_PRESETS, label, ratio_value)
 
     preset: tuple[int, int] | None = None
     if family == "kolors":
@@ -196,8 +245,8 @@ def _resolve_image_size(*, resolution: Any, aspect_ratio: Any, family: str) -> s
         budget = _TIER_PIXELS["1K"]
     lo, hi = _FAMILY_BOUNDS.get(family, _FAMILY_BOUNDS["unknown"])
     ratio = parsed[1] if parsed else 1.0
-    width = _round_to_step((budget * ratio) ** 0.5, _DIM_STEP, lo, hi)
-    height = _round_to_step((budget / ratio) ** 0.5, _DIM_STEP, lo, hi)
+    width = _round_to_step(math.sqrt(budget * ratio), _DIM_STEP, lo, hi)
+    height = _round_to_step(math.sqrt(budget / ratio), _DIM_STEP, lo, hi)
     # 单边触界时按比例重算另一边，避免独立钳位导致比例失真
     if width == hi and height < hi:
         height = _round_to_step(width / ratio, _DIM_STEP, lo, hi)
@@ -271,7 +320,11 @@ class SiliconFlowProvider:
         payload: dict[str, Any] = {"model": model, "prompt": prompt}
 
         negative = str(settings.get("negative_prompt") or "").strip()
-        if negative:
+        if negative and family == "z-image-turbo":
+            logger.warning(
+                "[siliconflow] %s 不支持负向提示词，已忽略 negative_prompt", model
+            )
+        elif negative:
             payload["negative_prompt"] = negative
 
         # Edit 系列官方不支持 image_size；其余族命中预设或按档位本地计算
@@ -312,30 +365,24 @@ class SiliconFlowProvider:
 
         refs = config.reference_images or []
         if refs:
-            if family not in _EDIT_FAMILIES and family != "kolors":
+            family_max = _FAMILY_MAX_REFS.get(family, 0)
+            if family_max <= 0:
                 raise APIError(
                     f"SiliconFlow 模型 {model} 不支持参考图，"
-                    "请改用编辑模型（如 Qwen/Qwen-Image-Edit-2509）或去掉参考图",
+                    "请改用支持参考图的模型或去掉参考图",
                     None,
                     "invalid_reference_image",
                     retryable=False,
                 )
-            if family == "kolors":
-                # Kolors 仅单张参考图（image 键），多张直接截断
-                max_count = _KOLORS_MAX_REFS
-            else:
-                max_count = (
-                    _optional_int(
-                        settings.get("max_reference_images"),
-                        1,
-                        MAX_REFERENCE_IMAGES_SILICONFLOW,
-                        "max_reference_images",
-                    )
-                    or MAX_REFERENCE_IMAGES_SILICONFLOW
+            max_count = (
+                _optional_int(
+                    settings.get("max_reference_images"),
+                    1,
+                    family_max,
+                    "max_reference_images",
                 )
-            if family == "qwen-image-edit":
-                # 经典 Edit 官方仅支持单张参考图，与 2509 的 3 张上限分层
-                max_count = 1
+                or family_max
+            )
             values = await resolve_reference_api_values(
                 client,
                 config,
@@ -344,11 +391,14 @@ class SiliconFlowProvider:
                 log_prefix="[siliconflow] ",
                 error_label="siliconflow",
             )
-            payload["image"] = values[0]
-            if len(values) > 1:
-                payload["image2"] = values[1]
-            if len(values) > 2:
-                payload["image3"] = values[2]
+            if not values:
+                raise APIError(
+                    "SiliconFlow 未取得有效参考图",
+                    None,
+                    "invalid_reference_image",
+                    retryable=False,
+                )
+            payload["images"] = [{"url": value} for value in values]
 
         base = self._normalize_api_base(config.api_base or settings.get("api_base"))
         url = f"{base}{_GENERATIONS_PATH}"

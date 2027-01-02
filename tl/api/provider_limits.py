@@ -31,5 +31,5 @@ MAX_REFERENCE_IMAGES_SENSEAUDIO: Final[int] = 1
 # ModelScope 编辑接口官方仅证实单图输入，保守默认 1 张（用户可在配置调高）
 MAX_REFERENCE_IMAGES_MODELSCOPE: Final[int] = 1
 MAX_REFERENCE_IMAGES_DASHSCOPE: Final[int] = 9
-# SiliconFlow 编辑模型参考图上限：Qwen-Image-Edit-2509 最多 3 张（经典 Edit 仅 1 张，provider 内分层）
-MAX_REFERENCE_IMAGES_SILICONFLOW: Final[int] = 3
+# SiliconFlow 渠道参考图绝对最大值；各模型实际上限 4/3/1 由 _FAMILY_MAX_REFS 细分封顶
+MAX_REFERENCE_IMAGES_SILICONFLOW: Final[int] = 4

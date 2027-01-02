@@ -463,11 +463,11 @@ def modelscope_edit_capability(settings: dict[str, Any]) -> bool:
 
 
 def siliconflow_edit_capability(settings: dict[str, Any]) -> bool:
-    """SiliconFlow：Qwen-Image-Edit 系（2509 最多 3 图）与 Kolors（单图图生图）支持参考图。"""
-    from .api.siliconflow import _EDIT_FAMILIES, _model_family
+    """SiliconFlow：Qwen-Image-Edit 系、Kolors 与 SenseNova-U1.6 支持参考图。"""
+    from .api.siliconflow import _FAMILY_MAX_REFS, _model_family
 
     family = _model_family(str(settings.get("model") or ""))
-    return family in _EDIT_FAMILIES or family == "kolors"
+    return _FAMILY_MAX_REFS.get(family, 0) > 0
 
 
 VERTEX_PERSON_GENERATIONS = frozenset({"", "allow_all", "allow_adult", "allow_none"})

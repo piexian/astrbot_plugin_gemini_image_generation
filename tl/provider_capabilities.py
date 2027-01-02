@@ -620,36 +620,53 @@ def modelscope_capability(candidate: Any) -> dict[str, Any]:
 
 
 def siliconflow_capability(candidate: Any) -> dict[str, Any]:
-    # 按模型族分层：仅 Kolors 支持批量（batch_size 1-4）；seed 仅声明不参与运行期注入（request_setting_map 不消费 seed）
-    # 比例枚举按渠道可表达范围覆写（[512,1440] 边界放不下 4:1/8:1/1:4/1:8）
-    from .api.siliconflow import SUPPORTED_ASPECT_RATIOS, _model_family
+    # 按模型族分层：仅 Kolors 支持批量；固定尺寸白名单族收窄比例枚举；Z-Image-Turbo 隐藏并拦截负向提示词
+    from .api.siliconflow import (
+        MOSS_ASPECT_RATIOS,
+        SENSENOVA_U16_ASPECT_RATIOS,
+        SUPPORTED_ASPECT_RATIOS,
+        _model_family,
+    )
 
-    is_kolors = _model_family(_model(candidate)) == "kolors"
-    return _profile(
+    family = _model_family(_model(candidate))
+    is_kolors = family == "kolors"
+    ratios: tuple[str, ...] = SUPPORTED_ASPECT_RATIOS
+    if family == "moss-image":
+        ratios = MOSS_ASPECT_RATIOS
+    elif family == "sensenova-u1.6":
+        ratios = SENSENOVA_U16_ASPECT_RATIOS
+    parameters: dict[str, Any] = {
+        "aspect_ratio": {
+            "type": "string",
+            "enum": list(ratios),
+            "default_source": "provider_config",
+        },
+        "resolution": {
+            "type": "string",
+            "enum": ["1K", "2K"],
+            "default_source": "provider_config",
+        },
+        "seed": {"type": "integer", "default_source": "provider_config"},
+    }
+    setting_map: dict[str, str] = {
+        **({"image_count": "batch_size"} if is_kolors else {}),
+    }
+    if family != "z-image-turbo":
+        parameters["negative_prompt"] = {
+            "type": "string",
+            "default_source": "provider_config",
+        }
+        setting_map["negative_prompt"] = "negative_prompt"
+    profile = _profile(
         candidate,
         native_batch_limit=4 if is_kolors else 1,
-        parameters={
-            "aspect_ratio": {
-                "type": "string",
-                "enum": list(SUPPORTED_ASPECT_RATIOS),
-                "default_source": "provider_config",
-            },
-            "resolution": {
-                "type": "string",
-                "enum": ["1K", "2K"],
-                "default_source": "provider_config",
-            },
-            "negative_prompt": {
-                "type": "string",
-                "default_source": "provider_config",
-            },
-            "seed": {"type": "integer", "default_source": "provider_config"},
-        },
-        request_setting_map={
-            **({"image_count": "batch_size"} if is_kolors else {}),
-            "negative_prompt": "negative_prompt",
-        },
+        parameters=parameters,
+        request_setting_map=setting_map,
     )
+    if family == "z-image-turbo":
+        # Studio 工作台按 unsupported_settings 隐藏不支持的负向提示词字段
+        profile["unsupported_settings"] = {"negative_prompt"}
+    return profile
 
 
 def candidate_capability(candidate: Any) -> dict[str, Any]:
@@ -717,13 +734,9 @@ def candidate_reference_limit(candidate: Any) -> int:
             else limits.MAX_REFERENCE_IMAGES_MODELSCOPE
         )
     elif api_type == "siliconflow":
-        from .api.siliconflow import _model_family
+        from .api.siliconflow import _FAMILY_MAX_REFS, _model_family
 
-        native = (
-            1
-            if _model_family(model) in {"kolors", "qwen-image-edit"}
-            else limits.MAX_REFERENCE_IMAGES_SILICONFLOW
-        )
+        native = _FAMILY_MAX_REFS.get(_model_family(model), 0)
     return min(configured, native)
 
 

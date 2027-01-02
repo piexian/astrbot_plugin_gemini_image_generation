@@ -755,32 +755,43 @@ preset 模式尺寸换算表（分辨率档位 × 长宽比 → 官方推荐像�
 
 ## siliconflow_settings（SiliconFlow 硅基流动专用配置）
 
-配置路径：`provider_settings.provider_overrides` 中选择 `siliconflow` 模板。接入硅基流动**同步单端点**图像接口（文生图与图像编辑共用 `/v1/images/generations`）。
+配置路径：`provider_settings.provider_overrides` 中选择 `siliconflow` 模板。接入官方当前 8 个图像模型族的**同步单端点**接口（文生图与图像编辑共用 `/v1/images/generations`），模型参数按模型族自动适配。
 
-**调用链路（同步）**：`POST /v1/images/generations` 直接返回 `images[].url`，无任务轮询。**官方图片 URL 仅 1 小时有效**，插件解析阶段立即下载落盘（配置代理时走候选级代理），失败才回退直链并告警。
+**调用链路（同步）**：`POST /v1/images/generations` 直接返回 `images[].url`，无任务轮询。官方图片 URL 仅 1 小时有效，插件解析阶段立即下载落盘（配置代理时走候选级代理），失败才回退直链并告警。
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
-| `model` | `Qwen/Qwen-Image` | 推荐 `Qwen/Qwen-Image`（文生图）、`Kwai-Kolors/Kolors`（批量 1-4 张，单张参考图图生图）、`Qwen/Qwen-Image-Edit-2509`（编辑，最多 3 张参考图）、`Qwen/Qwen-Image-Edit`（经典编辑，单张参考图） |
-| `api_base` | `https://api.siliconflow.cn` | API 端点地址 |
-| `resolution` | `1K` | 档位 `1K`/`2K`，与长宽比组合映射 `image_size` |
-| `aspect_ratio` | `1:1` | 默认长宽比，快速模式传入覆盖值时优先 |
-| `max_reference_images` | `3` | 仅编辑模型生效：Edit-2509 最多 3 张；经典 Edit 截断 1 张；非编辑模型带图直接报错 |
-| `negative_prompt` | 空 | 负向提示词，留空不发送 |
-| `num_inference_steps` | `0` | 推理步数 1-100，超出钳制；`0` 不发送（服务端默认 20） |
-| `guidance_scale` | `0` | 仅 Kolors，0-20，超出钳制；`0` 不发送（服务端默认 7.5） |
-| `seed` | `0` | `0` 表示随机，范围 0-9999999999 |
+| `model` | `Qwen/Qwen-Image` | 支持下表中的 8 个官方模型族，参考图、负向提示词和尺寸按模型族自动门控。 |
+| `api_base` | `https://api.siliconflow.cn` | API 端点地址。 |
+| `resolution` | `1K` | `1K`/`2K` 档位；固定尺寸白名单模型始终发送官方白名单值。 |
+| `aspect_ratio` | `1:1` | 默认长宽比，快速模式传入覆盖值时优先。 |
+| `max_reference_images` | `4` | 按模型官方硬上限封顶：SenseNova-U1.6 最多 4 张、Edit-2509 最多 3 张、经典 Edit 与 Kolors 最多 1 张；其余纯文生图模型不支持参考图，带图会报 `invalid_reference_image` 不可重试错误；用户可以设置更小值。 |
+| `negative_prompt` | 空 | 除 Z-Image-Turbo 外，非空值都会发送；Turbo 为少步蒸馏模型，不发送该字段，Studio 面板会隐藏它，手动配置时记录日志并忽略。 |
+| `num_inference_steps` | `0` | 推理步数 1–100，超出钳制；`0` 不发送，使用服务端默认值。 |
+| `guidance_scale` | `0` | 仅 Kolors 发送，范围 0–20，超出钳制；`0` 不发送。 |
+| `batch_size` | 空 | 仅 Kolors 发送，范围 1–4；Studio 的 `image_count` 会映射到此字段。 |
+| `seed` | `0` | 非 0 时发送，范围 0–9999999999；`0` 表示随机。 |
 
-模型族差异：
+### 模型矩阵
 
-- `Kolors`：`image_size` 命中官方预设（1:1 / 3:4 / 1:2 / 9:16，3:4 按 1K/2K 档位区分），支持 `batch_size`（1-4，LLM 工具批量映射）与 `guidance_scale`；支持单张参考图图生图（`image` 键，超出截断）。
-- `Qwen-Image`：`image_size` 命中官方七档预设，档位不影响预设。
-- `Edit` 系列：不传 `image_size`；参考图按 `image`/`image2`/`image3` 键位发送（2509 最多 3 张）。
-- 未命中预设的比例按档位像素预算本地计算（8 对齐；Kolors 长边钳 1440、Qwen-Image 钳 1664，未知模型保守 [512, 1440]）。
+| 模型 ID | 参考图上限 | `image_size` 规则 | `negative_prompt` | 官方单价参考 |
+|--------|------------|------------------|------------------|--------------|
+| `sensenova/SenseNova-U1.6-8B-MoT` | 4 | **必填，7 个固定值**：1:1=`2048x2048`、16:9=`2720x1536`、9:16=`1536x2720`、3:2=`2496x1664`、2:3=`1664x2496`、4:3=`2336x1760`、3:4=`1760x2336`；表外比例就近映射 | 发送 | ¥0.30/张 |
+| `Qwen/Qwen-Image-Edit-2509` | 3 | 不支持，绝不发送 | 发送 | ¥0.30/张 |
+| `Qwen/Qwen-Image-Edit` | 1 | 不支持，绝不发送 | 发送 | ¥0.30/张 |
+| `Kwai-Kolors/Kolors` | 1 | 5 个预设：1:1=`1024x1024`、3:4=`768x1024`（1K）/`960x1280`（2K）、1:2=`720x1440`、9:16=`720x1280` | 发送 | 免费 |
+| `Tongyi-MAI/Z-Image` | 0 | 未公布固定白名单，示例为 `1024x1024`；插件按 1K/2K 像素预算和自定义比例计算 8 的倍数尺寸，边长按 `[512, 2048]` 钳制 | 发送 | ¥0.30/张 |
+| `Tongyi-MAI/Z-Image-Turbo` | 0 | 未公布固定白名单，示例为 `1024x1024`；同 Z-Image 的预算计算 | 不发送 | ¥0.10/张 |
+| `OpenMOSS-Team/MOSS-Image` | 0 | **必填，8 个固定值**：1:1=`1024x1024`、2:3=`832x1216`、3:2=`1216x832`、3:4=`896x1152`、4:3=`1152x896`、9:16=`768x1344`、16:9=`1344x768`、21:9=`1568x672`；表外比例就近映射 | 发送 | ¥0.30/张 |
+| `Qwen/Qwen-Image` | 0 | 7 个预设：1:1=`1328x1328`、16:9=`1664x928`、9:16=`928x1664`、4:3=`1472x1140`、3:4=`1140x1472`、3:2=`1584x1056`、2:3=`1056x1584` | 发送 | ¥0.30/张 |
+
+MOSS-Image 和 SenseNova-U1.6 的 `image_size` 必须来自各自官方固定白名单，表外比例会就近映射到白名单，绝不会发送本地预算计算出的非白名单尺寸。Z-Image 与 Z-Image-Turbo 支持自定义宽高比，插件按 `resolution` 预算生成 8 对齐尺寸。价格为 2027-01 官方价格页参考，实际价格以官网实时信息为准。
+
+**参考图协议**：参考图按官方当前字段 `images` 发送，值为对象数组 `[{"url": "..."}]`；`url` 可以是公网 URL 或 data URI，插件保持参考图值不变。该协议取代旧的 `image`/`image2`/`image3` 平铺字段。
 
 错误处理：非 200 响应体形态混杂（JSON 对象 / JSON 字符串 / 空 body），provider 自行解析；官方过载码 `50505` 显式可重试，其余交由框架按状态码通用判断（429/5xx 重试、401/403 多 Key 轮换）。
 
-官方文档：<https://docs.siliconflow.cn/cn/api-reference/images/images-generations>
+官方文档：<https://docs.siliconflow.cn/cn/api-reference/images/images-generations>；API Schema：<https://api-docs.siliconflow.cn/docs/api/images-generations-post>
 
 ## google（Google Gemini generateContent 专用配置）
 

@@ -110,7 +110,7 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 | SenseAudio（`senseaudio`） | ✓ | ✓ | ✓ | 同步 / 异步可选 |
 | DashScope（`dashscope`） | ✓ | 部分模型 | ✓ | 支持千问 3.5 / 3.0 / 2.x、万相 2.7 等；z-image 仅文生图 |
 | ModelScope（`modelscope`） | ✓ | 部分模型 | ✓ | 原生异步任务；支持含 edit 及已适配的编辑模型 |
-| SiliconFlow（`siliconflow`） | ✓ | 部分模型 | ✓ | 仅 Qwen-Image-Edit / Kolors 支持图生图 |
+| SiliconFlow（`siliconflow`） | ✓ | 部分模型 | ✓ | 支持 Edit 系、Kolors 与 SenseNova-U1.6 图生图 |
 
 `google` 与 `gemini_interactions` 支持 Nano Banana 3 的 1K–8K、14 档比例和原生透明背景，也支持 Nano Banana 2.1（1K–4K）。
 
