@@ -161,8 +161,13 @@ async def read_images_response(*, response: aiohttp.ClientResponse) -> dict[str,
         ):
             if not skipped_anomaly_logged:
                 skipped_anomaly_logged = True
+                reason = (
+                    f"type 字段为 {type(raw_kind).__name__}"
+                    if isinstance(event, dict)
+                    else f"帧为 {type(event).__name__}"
+                )
                 logger.warning(
-                    f"[openai_images] 跳过非预期格式的图片流数据帧（本条流后续同类帧不再重复记录）: {raw[:60]!r}"
+                    f"[openai_images] 跳过非预期格式的图片流数据帧（{reason}，本条流后续同类帧不再重复记录）"
                 )
             return None
         kind = raw_kind if isinstance(raw_kind, str) else ""
