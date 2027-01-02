@@ -812,7 +812,7 @@ Gemini 官方 Interactions 端点（2026-06 GA），承载 Nano Banana 系列模
 | `enable_text_response` | `false` | 同时返回文本与图片 |
 | `enable_grounding` | `false` | Google 搜索接地 |
 
-- Nano Banana 3 仅支持 `location: global`；配置区域端点如 `us-central1` 时插件会 warning 提醒可能返回 404。
+- Nano Banana 3 仅支持 `location: global`；使用服务账号凭证且未自定义 `api_base` 时，配置区域端点如 `us-central1` 插件会 warning 提醒可能返回 404（Express 模式 URL 固定走全局端点、忽略 `location`，不触发该警告）。
 - 插件使用非流式 `generateContent`；4K/8K 生成，尤其 8K，建议把全局 `retry_settings.total_timeout` 从默认 120 秒调到至少 300 秒。
 - `gemini-2.5-flash-image` 官方退役日期为 `2027-03-15`，建议迁移到 `gemini-3.1-flash-lite-image`。
 

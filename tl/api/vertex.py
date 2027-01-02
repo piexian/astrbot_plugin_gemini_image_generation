@@ -125,8 +125,14 @@ class VertexProvider(GoogleProvider):
         configured_project = str(settings.get("project_id") or "").strip()
         location = str(settings.get("location") or "").strip() or "global"
 
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+
+        credential = pasted_json or (sa_files[0] if sa_files else "")
+        project = configured_project
+        # Express 模式 URL 固定使用全局主机、忽略 location；仅服务账号模式按 location 拼区域端点。
         if (
-            gemini_image_family(config.model) == "nb3"
+            credential
+            and gemini_image_family(config.model) == "nb3"
             and not (config.api_base or "").strip()
             and location not in ("", "global")
         ):
@@ -135,10 +141,6 @@ class VertexProvider(GoogleProvider):
                 config.model,
                 location,
             )
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-
-        credential = pasted_json or (sa_files[0] if sa_files else "")
-        project = configured_project
         if credential:
             info, info_project = self._load_service_account(credential)
             token = await self._get_access_token(client, config, info)

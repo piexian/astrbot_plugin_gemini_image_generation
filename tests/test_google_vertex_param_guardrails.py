@@ -381,7 +381,7 @@ async def test_google_payload_applies_model_reference_cap(
             "gemini-nano-banana-3",
             "us-central1",
             None,
-            True,
+            False,
             "aiplatform.googleapis.com",
         ),
         ("gemini-nano-banana-3", "global", None, False, "aiplatform.googleapis.com"),
@@ -431,13 +431,24 @@ async def test_vertex_location_warning_does_not_change_express_url(
 
 
 @pytest.mark.asyncio
-async def test_vertex_location_warning_keeps_full_mode_regional_url() -> None:
+@pytest.mark.parametrize(
+    ("location", "expected_host", "expect_warning"),
+    [
+        ("us-central1", "us-central1-aiplatform.googleapis.com", True),
+        ("global", "aiplatform.googleapis.com", False),
+    ],
+)
+async def test_vertex_location_warning_keeps_full_mode_regional_url(
+    location: str,
+    expected_host: str,
+    expect_warning: bool,
+) -> None:
     provider = VertexProvider()
     config = _config(
         "gemini-nano-banana-3",
         "vertex",
         provider_settings={
-            "location": "us-central1",
+            "location": location,
             "project_id": "project-1",
             "service_account_json": '{"private_key":"fake"}',
         },
@@ -458,7 +469,8 @@ async def test_vertex_location_warning_keeps_full_mode_regional_url() -> None:
     ):
         request = await provider.build_request(client=_PayloadClient(), config=config)
 
-    assert urlparse(request.url).netloc == "us-central1-aiplatform.googleapis.com"
+    assert urlparse(request.url).netloc == expected_host
     assert request.headers["Authorization"] == "Bearer token"
     warnings = _warning_texts(logger)
-    assert len([warning for warning in warnings if "仅支持 global" in warning]) == 1
+    count = len([warning for warning in warnings if "仅支持 global" in warning])
+    assert count == (1 if expect_warning else 0)
