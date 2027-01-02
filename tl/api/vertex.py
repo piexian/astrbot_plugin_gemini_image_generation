@@ -22,6 +22,7 @@ from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
 from ..core.errors import redact_text, redact_url
+from ..provider_capabilities import gemini_image_family
 from .base import ProviderRequest
 from .google import GoogleProvider
 
@@ -123,6 +124,17 @@ class VertexProvider(GoogleProvider):
         pasted_json = str(settings.get("service_account_json") or "").strip()
         configured_project = str(settings.get("project_id") or "").strip()
         location = str(settings.get("location") or "").strip() or "global"
+
+        if (
+            gemini_image_family(config.model) == "nb3"
+            and not (config.api_base or "").strip()
+            and location not in ("", "global")
+        ):
+            logger.warning(
+                "[vertex] %s 仅支持 global 端点，当前 location=%s 可能导致 404",
+                config.model,
+                location,
+            )
         headers: dict[str, str] = {"Content-Type": "application/json"}
 
         credential = pasted_json or (sa_files[0] if sa_files else "")

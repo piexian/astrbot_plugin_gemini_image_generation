@@ -402,9 +402,9 @@ class GeminiInteractionsProvider:
     ) -> dict[str, Any]:
         settings = config.provider_settings or {}
         generation_config: dict[str, Any] = {}
+        family = gemini_image_family(model)
         thinking_level = str(settings.get("thinking_level") or "").strip().lower()
         if thinking_level:
-            family = gemini_image_family(model)
             if family in ("nb3", "nb21"):
                 if thinking_level in _NB_THINKING_LEVELS:
                     generation_config["thinking_level"] = thinking_level
@@ -430,10 +430,22 @@ class GeminiInteractionsProvider:
                     "已忽略 %s",
                     thinking_level,
                 )
-        if config.temperature is not None:
-            generation_config["temperature"] = config.temperature
-        if config.seed is not None:
-            generation_config["seed"] = config.seed
+        if family in ("nb3", "nb21"):
+            if (
+                config.temperature is not None and config.temperature != 0.7
+            ) or config.seed is not None:
+                logger.warning(
+                    "[gemini_interactions] %s 不支持 temperature/seed，已忽略 "
+                    "temperature=%s seed=%s",
+                    model,
+                    config.temperature,
+                    config.seed,
+                )
+        else:
+            if config.temperature is not None:
+                generation_config["temperature"] = config.temperature
+            if config.seed is not None:
+                generation_config["seed"] = config.seed
         return generation_config
 
     def _raise_for_error(

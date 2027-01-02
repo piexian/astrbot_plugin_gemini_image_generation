@@ -241,7 +241,7 @@ def test_gemini_image_capability_family_layering() -> None:
     pro = _cap("gemini-3-pro-image")
     assert pro["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
 
-    assert pro["unsupported_settings"] == {"background"}
+    assert pro["unsupported_settings"] == {"background", "thinking_level"}
     legacy = _cap("gemini-2.5-flash-image")
     # base 合并会保留 resolution 键：隐藏由 generation_fields 按 unsupported_settings 实现
     assert "resolution" in legacy["unsupported_settings"]
@@ -250,6 +250,7 @@ def test_gemini_image_capability_family_layering() -> None:
         "enable_grounding",
         "image_search",
         "background",
+        "thinking_level",
     }
 
 
@@ -335,11 +336,15 @@ def test_gemini_nano_banana_family_capabilities_and_studio_validation() -> None:
         "enable_grounding",
         "image_search",
         "background",
+        "thinking_level",
     }
     pro = _cap("gemini-3-pro-image")
     assert pro["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
-    assert len(pro["parameters"]["aspect_ratio"]["enum"]) == 10
-    assert pro["unsupported_settings"] == {"background"}
+    assert len(pro["parameters"]["aspect_ratio"]["enum"]) == 14
+    assert {"1:4", "1:8", "4:1", "8:1"}.issubset(
+        pro["parameters"]["aspect_ratio"]["enum"]
+    )
+    assert pro["unsupported_settings"] == {"background", "thinking_level"}
     flash31 = _cap("gemini-3.1-flash-image")
     assert flash31["parameters"]["resolution"]["enum"] == ["1K", "2K", "4K"]
     assert len(flash31["parameters"]["aspect_ratio"]["enum"]) == 14
@@ -386,7 +391,6 @@ def test_gemini_interactions_generation_fields_for_nano_banana() -> None:
     [
         "gemini-3.1-flash-image",
         "gemini-3.1-flash-lite-image",
-        "gemini-3-pro-image",
     ],
 )
 def test_gemini_interactions_generation_fields_limit_legacy_models(model: str) -> None:
@@ -419,6 +423,30 @@ def test_gemini_generation_fields_follow_template_and_unknown_family() -> None:
     custom = _candidate("google", "custom-model-x")
     assert gemini_image_family(custom.settings["model"]) == "unknown"
     assert "background" not in generation_fields(custom)
+
+
+@pytest.mark.parametrize("api_type", ["google", "vertex", "gemini_interactions"])
+def test_gemini_pro_channel_parameter_capabilities(api_type: str) -> None:
+    from tl.provider_capabilities import candidate_capability
+    from tl.studio_parameters import generation_fields, validate_generation_settings
+
+    candidate = _candidate(api_type, "gemini-3-pro-image")
+    capability = candidate_capability(candidate)
+
+    assert "thinking_level" not in capability["parameters"]
+    assert capability["unsupported_settings"] == {"background", "thinking_level"}
+    ratios = capability["parameters"]["aspect_ratio"]["enum"]
+    if api_type == "gemini_interactions":
+        # 与 gemini_interactions 运行时仅放行 3.1 系 / Nano Banana 极端比例保持一致
+        assert len(ratios) == 10
+        assert "1:4" not in ratios
+        fields = generation_fields(candidate)
+        assert "thinking_level" not in fields
+        with pytest.raises(ValueError):
+            validate_generation_settings(candidate, {"thinking_level": "high"})
+    else:
+        assert len(ratios) == 14
+        assert {"1:4", "1:8", "4:1", "8:1"}.issubset(ratios)
 
 
 def test_minimax_capability_model_aware() -> None:

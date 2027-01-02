@@ -740,11 +740,18 @@ Google Gemini 原生 `generateContent` 端点，支持 Nano Banana 3 与 Nano Ba
 |--------|--------|------|
 | `model` | `gemini-3-pro-image` | 推荐 `gemini-nano-banana-3` 或 `gemini-nano-banana-2.1` |
 | `resolution` | `1K` | `1K`/`2K`/`4K`/`8K`；`8K` 仅 Nano Banana 3 支持，其它模型自动降级，Nano Banana 3 不支持 `0.5K` |
-| `aspect_ratio` | `1:1` | 14 档预设比例；其中 `1:4`/`1:8`/`4:1`/`8:1` 极端比例仅 Nano Banana 3/2.1 与 `gemini-3.1-flash-image` 支持 |
+| `aspect_ratio` | `1:1` | 14 档预设比例；其中 `1:4`/`1:8`/`4:1`/`8:1` 极端比例由 Nano Banana 3/2.1、3.1 系和 `gemini-3-pro-image` 支持 |
 | `background` | 空 | 可选空值、`auto`、`transparent`、`opaque`；空值或 `auto` 不传字段，只有 Nano Banana 3 支持 `transparent`/`opaque`（最终输出格式由上游返回决定，偶发仍可能返回不透明图） |
-| `max_reference_images` | `6` | Google 模板默认最多使用 6 张；模型上限为 14 张，超过后按顺序截取 |
+| `max_reference_images` | `6` | 模板默认最多使用 6 张；`gemini-2.5-flash-image` 上限 3 张，其余 Gemini 图像模型上限 14 张，最终取条目值与模型上限的较小值 |
 | `enable_text_response` | `false` | 开启后同时返回文本与图片 |
 | `enable_grounding` | `false` | 启用 Google 搜索接地 |
+
+**模型门控**：
+
+- `thinking_level`：`gemini-nano-banana-3` 与 `gemini-nano-banana-2.1` 支持 `minimal`/`medium`/`high`（默认 `medium`）；`gemini-3.1-flash-image` 与 `gemini-3.1-flash-lite-image` 支持 `minimal`/`high`（默认 `minimal`）；`gemini-3-pro-image` 固定为 `HIGH`，`gemini-2.5-flash-image` 和未识别模型不支持。
+- `google` 与 `vertex` 工作台不显示 `thinking_level` 控件；在 `provider_overrides` 条目手写该字段或通过 LLM 工具传入时，会发送 `generationConfig.thinkingConfig.thinkingLevel`（大写枚举）。
+- Nano Banana 3/2.1 自动忽略 `temperature`/`seed`，其他模型照常发送；`google` 与 `vertex` 下 `gemini-3-pro-image` 支持全部 14 档比例。
+- `google` 与 `vertex` 的参考图上限为 2.5 系 3 张、其他 Gemini 图像模型 14 张，并与条目的 `max_reference_images` 取较小值。
 
 Nano Banana 3 仅付费层级可用，单张图价格约为 1K $0.034、2K $0.05、4K $0.113、8K $0.34。4K/8K 生成耗时较长，建议把 `retry_settings.total_timeout` 从默认 120 秒调到 300 秒；参考图较多时可将 `max_reference_images` 调高到不超过 14。
 
@@ -764,14 +771,16 @@ Gemini 官方 Interactions 端点（2026-06 GA），承载 Nano Banana 系列模
 | `enable_text_response` | `false` | 开启后 `response_format` 传数组，同时返回文本与图片 |
 | `enable_grounding` | `false` | 启用 Google 搜索接地（lite 不支持） |
 | `image_search` | `false` | 接地中加入 Image Search，Nano Banana 3/2.1 与 3.1 Flash Image 支持 |
-| `thinking_level` | 空 | `minimal`/`medium`/`high`；Nano Banana 3/2.1 支持三档，`gemini-3.1-flash-image` 仍支持 `minimal`/`high`，留空用模型默认 |
+| `thinking_level` | 空 | Nano Banana 3/2.1 支持 `minimal`/`medium`/`high`（默认 `medium`）；3.1 Flash Image/Lite 支持 `minimal`/`high`（默认 `minimal`）；Pro 固定 `HIGH`，2.5 系与未识别模型不支持 |
+
+**模型门控**：Interactions 工作台按上述支持范围展示可选项，请求发送小写 `generation_config.thinking_level`（留空使用模型默认）；Nano Banana 3/2.1 自动忽略 `temperature`/`seed`，其他模型照常发送。
 
 行为说明：
 
 - 请求固定 `store: false`，请求内容不在 Google 侧留存；Interactions API 暂不支持自定义 safety settings，配置了也会忽略并记录日志。
 - 自定义 `api_base` 缺版本前缀时自动补 `/v1beta`。
 - 官方文档：<https://ai.google.dev/gemini-api/docs/image-generation>；Imagen 系列已于 2026-08-17 停服，请勿再配置 Imagen 模型。
-- 工作台临时参数面板按模型家族展示可生效的选项：仅 Nano Banana 3 显示背景透明度配置，仅 Nano Banana 3 与 Nano Banana 2.1 提供 medium 思考等级；其它模型不展示不支持的选项。
+- 工作台临时参数面板按模型家族展示可生效的选项：Nano Banana 3 显示背景透明度与三档思考等级，Nano Banana 2.1 显示三档思考等级，3.1 Flash Image/Lite 显示 `minimal`/`high`，Pro、2.5 系和未识别模型不显示 `thinking_level`。
 
 ## vertex_settings（Vertex AI 专用配置）
 
@@ -782,6 +791,8 @@ Gemini 官方 Interactions 端点（2026-06 GA），承载 Nano Banana 系列模
 - **服务账号 JSON 凭证**（`service_account_files`，type=file）：上传 `.json` 文件或直接粘贴密钥 JSON 内容均可（工作台凭证框两者都支持，也可填文件路径；配置页上传的文件保存在插件目录 `files/` 下，记录相对路径）。需具备 Vertex AI User 权限。插件以 RS256 JWT 换取 Bearer 访问令牌并缓存至过期前自动刷新；令牌请求与生成请求走同一代理。
 - **Express API Key**（`api_keys`）：Vertex AI Express 模式的 API Key，最多填一个，走 `https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent`，支持每日限额。
 
+**Express API Key 支持的图像模型**：只有 `gemini-3-pro-image`、`gemini-3.1-flash-image`、`gemini-2.5-flash-image` 支持 Express API Key。`gemini-nano-banana-3`、`gemini-nano-banana-2.1`、`gemini-3.1-flash-lite-image` 不支持 Express API Key，必须使用服务账号 JSON 走项目端点。
+
 两种凭证互斥：同时配置、上传多个服务账号凭证或填写多个 API Key 的条目在加载时直接报错跳过（studio 保存同样会被校验拦截）。服务账号凭证走项目级端点（`https://{location}-aiplatform.googleapis.com/v1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent`）；`project_id` 留空时自动从凭证 JSON 的 `project_id` 读取。
 
 模板字段：
@@ -790,16 +801,20 @@ Gemini 官方 Interactions 端点（2026-06 GA），承载 Nano Banana 系列模
 |--------|--------|------|
 | `model` | `gemini-3-pro-image` | 如 `gemini-3-pro-image`、`gemini-3.1-flash-image`、`gemini-2.5-flash-image` |
 | `service_account_files` | `[]` | 服务账号 JSON 凭证：上传文件或直接粘贴 JSON 内容，最多一个 |
-| `api_keys` | 空 | Express 模式 API Key（单个，字符串填写）；与服务账号凭证互斥 |
+| `api_keys` | 空 | Express 模式 API Key，最多一个；仅部分图像模型支持，详见下方清单 |
 | `project_id` | 空 | GCP 项目 ID；服务账号凭证含 project_id 时可留空 |
-| `location` | `global` | 区域，如 `us-central1`、`europe-west4`、`global`（决定端点主机） |
+| `location` | `global` | 区域代码；Nano Banana 3 仅支持 `global`，区域端点会返回 404 |
 | `api_base` | 空 | 留空自动推导；填写后以其为根（代理网关场景），缺版本前缀自动补 `/v1` |
 | `resolution` | `1K` | `1K`/`2K`/`4K`/`8K`（imageConfig.imageSize）；`8K` 仅 Nano Banana 3 支持（需保持 `location: global`），其余模型自动降级 |
-| `aspect_ratio` | `1:1` | 标准 14 种长宽比 |
-| `max_reference_images` | `14` | 参考图上限，超出截取 |
+| `aspect_ratio` | `1:1` | 14 档预设比例（极端比例支持因模型而异） |
+| `max_reference_images` | `14` | 参考图上限；`gemini-2.5-flash-image` 为 3 张，其余模型上限 14 张，超出截取 |
 | `person_generation` | 空 | `imageConfig.personGeneration`：`allow_all`/`allow_adult`/`allow_none`；被人物/人脸安全过滤拦截时可尝试 `allow_all` |
 | `enable_text_response` | `false` | 同时返回文本与图片 |
 | `enable_grounding` | `false` | Google 搜索接地 |
+
+- Nano Banana 3 仅支持 `location: global`；配置区域端点如 `us-central1` 时插件会 warning 提醒可能返回 404。
+- 插件使用非流式 `generateContent`；4K/8K 生成，尤其 8K，建议把全局 `retry_settings.total_timeout` 从默认 120 秒调到至少 300 秒。
+- `gemini-2.5-flash-image` 官方退役日期为 `2027-03-15`，建议迁移到 `gemini-3.1-flash-lite-image`。
 
 安全过滤与错误处理：
 

@@ -9,6 +9,8 @@ from typing import Final
 
 # 参考图最大数量(含编辑/识图/续图场景)。
 MAX_REFERENCE_IMAGES_GOOGLE: Final[int] = 14
+# Gemini 2.5 Flash Image 官方每个提示最多接收 3 张参考图。
+MAX_REFERENCE_IMAGES_GOOGLE_LEGACY_25: Final[int] = 3
 # Interactions API 官方上限 14 张（lite 14 / flash 10+4 / pro 6+5+3 按模型分层）
 MAX_REFERENCE_IMAGES_GEMINI_INTERACTIONS: Final[int] = 14
 MAX_REFERENCE_IMAGES_DOUBAO: Final[int] = 14
