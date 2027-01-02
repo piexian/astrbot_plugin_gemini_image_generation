@@ -10,6 +10,7 @@ from tl.api.dashscope import DashScopeProvider, dashscope_reference_cap
 from tl.api_types import ApiRequestConfig
 from tl.provider_capabilities import candidate_reference_limit, dashscope_capability
 from tl.provider_hooks import dashscope_edit_capability
+from tl.studio_parameters import generation_fields
 
 
 class _FakeClient:
@@ -110,6 +111,29 @@ def test_qwen35_edit_gate_and_capability_profile() -> None:
         )
     )
     assert "negative_prompt" in old_profile["parameters"]
+
+
+def test_qwen35_negative_prompt_hidden_in_studio_generation_fields() -> None:
+    from tl.plugin_config import ProviderCandidate
+
+    candidate = ProviderCandidate(
+        id="dashscope#1",
+        api_type="dashscope",
+        settings={"model": "qwen-image-3.5"},
+        supports_image_edit=True,
+    )
+
+    fields = generation_fields(candidate)
+    assert "negative_prompt" not in fields
+    assert "negative_prompt" not in dashscope_capability(candidate)["parameters"]
+
+    candidate30 = ProviderCandidate(
+        id="dashscope#1",
+        api_type="dashscope",
+        settings={"model": "qwen-image-3.0-pro"},
+        supports_image_edit=True,
+    )
+    assert "negative_prompt" in generation_fields(candidate30)
 
 
 @pytest.mark.asyncio
@@ -491,3 +515,49 @@ async def test_dashscope_custom_size_rules(
         )
     )["parameters"]
     assert params["size"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "model",
+        "reference_images",
+        "enable_sequential",
+        "custom_size",
+        "expected",
+        "expect_downgrade",
+    ),
+    [
+        ("wan2.7-image", None, False, "4K", "2K", True),
+        ("wan2.7-image-pro", ["https://example.test/ref.png"], False, "4K", "2K", True),
+        ("wan2.7-image-pro", None, True, "4K", "2K", True),
+        ("wan2.7-image-pro", None, False, "4K", "4K", False),
+        ("wan2.7-image", None, False, "2K", "2K", False),
+    ],
+)
+async def test_wan27_shorthand_respects_max_tier(
+    model: str,
+    reference_images: list[str] | None,
+    enable_sequential: bool,
+    custom_size: str,
+    expected: str,
+    expect_downgrade: bool,
+    log_capture,
+) -> None:  # noqa: ANN001
+    overrides: dict[str, object] = {
+        "provider_settings": {
+            "model": model,
+            "size_mode": "custom",
+            "custom_size": custom_size,
+            "enable_sequential": enable_sequential,
+        }
+    }
+    if reference_images:
+        overrides["reference_images"] = reference_images
+        overrides["image_input_mode"] = "auto"
+
+    params = (await _payload(**overrides))["parameters"]
+
+    assert params["size"] == expected
+    if expect_downgrade:
+        assert "分辨率上限为 2K，已从 4K 降档" in log_capture.text

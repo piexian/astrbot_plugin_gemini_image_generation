@@ -221,18 +221,21 @@ def _resolve_size(
     model_lc = (model or "").strip().lower()
     is_wan27 = model_lc.startswith("wan2.7")
     is_qwen_verified = model_lc.startswith(_QWEN_VERIFIED_SIZE_PREFIXES)
+    wan27_shorthand = False
     size_mode = str(settings.get("size_mode") or "preset").strip().lower()
     if size_mode == "custom":
         custom = str(settings.get("custom_size") or "").strip()
         custom_upper = custom.upper()
         if custom and custom_upper in _SHORTHAND_SIZES:
             if is_wan27:
-                return custom_upper
-            logger.warning(
-                "[dashscope] custom_size=%s 简写仅 wan2.7 支持，已按对应档位换算像素",
-                custom,
-            )
-            tier = custom_upper
+                tier = custom_upper
+                wan27_shorthand = True
+            else:
+                logger.warning(
+                    "[dashscope] custom_size=%s 简写仅 wan2.7 支持，已按对应档位换算像素",
+                    custom,
+                )
+                tier = custom_upper
         elif custom:
             wire = _to_wire_size(custom)
             if wire:
@@ -267,6 +270,9 @@ def _resolve_size(
             tier,
         )
         tier = max_tier
+
+    if wan27_shorthand:
+        return tier
 
     ratio = _normalize_ratio(config.aspect_ratio or "1:1")
     preset = _SIZE_TABLE.get((tier, ratio))

@@ -587,12 +587,16 @@ def dashscope_capability(candidate: Any) -> dict[str, Any]:
         setting_map["negative_prompt"] = "negative_prompt"
     # seed 仅声明供工作台展示，不参与运行期注入（与 modelscope/siliconflow 一致）
     parameters["seed"] = {"type": "integer", "default_source": "provider_config"}
-    return _profile(
+    profile = _profile(
         candidate,
         native_batch_limit=native_limit,
         parameters=parameters,
         request_setting_map=setting_map,
     )
+    if is_qwen35:
+        # Studio 工作台仅按 unsupported_settings 隐藏不支持字段
+        profile["unsupported_settings"] = {"negative_prompt"}
+    return profile
 
 
 def modelscope_capability(candidate: Any) -> dict[str, Any]:
