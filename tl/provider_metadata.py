@@ -141,14 +141,6 @@ _PROVIDER_SPECS: Final[tuple[ProviderSpec, ...]] = (
         capability_profile_path="tl.provider_capabilities.sensenova_capability",
     ),
     ProviderSpec(
-        "senseaudio",
-        "tl.api.senseaudio.SenseAudioProvider",
-        capability_profile_path="tl.provider_capabilities.senseaudio_capability",
-        parse_errors_with_provider=True,
-        # 异步轮询使用提交时的 Key，轮换后需要同步 request config。
-        rebuild_on_retry=True,
-    ),
-    ProviderSpec(
         "dashscope",
         "tl.api.dashscope.DashScopeProvider",
         settings_attr="dashscope_settings",
@@ -208,7 +200,7 @@ def is_known_api_type(api_type: Any) -> bool:
 
 
 # 已整体下线的供应商：保留键名以便旧配置静默忽略，不再注册 ProviderSpec
-RETIRED_API_TYPES: Final[frozenset[str]] = frozenset({"stepfun"})
+RETIRED_API_TYPES: Final[frozenset[str]] = frozenset({"senseaudio", "stepfun"})
 
 
 def is_retired_api_type(api_type: Any) -> bool:

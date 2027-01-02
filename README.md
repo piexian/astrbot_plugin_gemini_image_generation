@@ -55,8 +55,6 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 - 多候选调用收到明确的 HTTP 失败后会正常重试，重试耗尽或剩余预算不足以完成一次有效重试时切换下一候选，切换不重新计时；未轮换新 Key 的鉴权、配额与限流错误同样受剩余预算预检约束，刚轮换到新 Key 的重试优先执行一次；在途请求连接中断且结果不明时会停止自动重试和切换，避免重复提交。
 - 使用 `openai_images`、`openai_responses`、`doubao` 或 `dashscope` 且 `size_mode=custom` 时，配置界面只显示 `custom_size`，避免混用通用分辨率字段。
 
-接入 SenseAudio 时，添加 `senseaudio` 模板并填入 `api_keys` 即可使用默认 Image 2.0 模型；`request_mode` 可选同步或异步。模型尺寸限制和配置示例见 [SenseAudio 配置](docs/config.md#senseaudio图片生成专用配置)。
-
 文档索引：
 
 - [完整配置参考](https://github.com/piexian/astrbot_plugin_gemini_image_generation/blob/master/docs/config.md)
@@ -107,7 +105,6 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 | MiniMax（`minimax`） | ✓ | ✓ | ✓ | H3 原生 4K |
 | 豆包（`doubao`） | ✓ | ✓ | ✓ | Seedream 系列 |
 | SenseNova（`sensenova`） | ✓ | ✓ | ✓ | U1.6 / U1 Pro 支持图生图（旧 U1.5 已下架） |
-| SenseAudio（`senseaudio`） | ✓ | ✓ | ✓ | 同步 / 异步可选 |
 | DashScope（`dashscope`） | ✓ | 部分模型 | ✓ | 支持千问 3.5 / 3.0 / 2.x、万相 2.7 等；z-image 仅文生图 |
 | ModelScope（`modelscope`） | ✓ | 部分模型 | ✓ | 原生异步任务；支持含 edit 及已适配的编辑模型 |
 | SiliconFlow（`siliconflow`） | ✓ | 部分模型 | ✓ | 仅 Qwen-Image-Edit / Kolors 支持图生图 |

@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -11,18 +10,14 @@ from tl.api.doubao import DoubaoProvider
 from tl.api.gemini_interactions import GeminiInteractionsProvider
 from tl.api.google import GoogleProvider
 from tl.api.minimax import MiniMaxProvider
-from tl.api.senseaudio import DEFAULT_MODEL as SENSEAUDIO_DEFAULT_MODEL
-from tl.api.senseaudio import SenseAudioProvider
 from tl.api.sensenova import _resolve_size
 from tl.api_types import APIError, ApiRequestConfig
 from tl.plugin_config import ProviderCandidate
-from tl.provider_capabilities import candidate_capability, candidate_reference_limit
 from tl.provider_hooks import (
     DOUBAO_SEQUENTIAL_IMAGES_MAX,
     DOUBAO_SEQUENTIAL_IMAGES_MIN,
     normalize_doubao_settings,
 )
-from tl.studio_parameters import generation_fields
 
 
 class _BaseFakeClient:
@@ -614,99 +609,6 @@ async def test_minimax_parse_response_reports_safety_block_count() -> None:
             session=None,
         )
     assert "内容安全" in str(exc_info.value)
-
-
-def _make_senseaudio_config(**kwargs: Any) -> ApiRequestConfig:
-    data: dict[str, Any] = {
-        "model": SENSEAUDIO_DEFAULT_MODEL,
-        "prompt": "画一只猫",
-        "api_type": "senseaudio",
-        "api_key": "test-key",
-        "resolution": "1K",
-        "aspect_ratio": "1:1",
-    }
-    data.update(kwargs)
-    return ApiRequestConfig(**data)
-
-
-def _senseaudio_client(proxy: Any = None) -> SimpleNamespace:
-    return SimpleNamespace(
-        _request_has_proxy=lambda config: bool(proxy),
-        _request_http_proxy=lambda config: proxy,
-        _download_image=AsyncMock(return_value=(None, "/tmp/result.png")),
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("overrides", "error"),
-    [
-        ({"model": "unsupported"}, "invalid_model"),
-        ({"api_key": None}, "missing_api_key"),
-        ({"prompt": " "}, "empty_prompt"),
-        ({"prompt": "猫" * 6001}, "prompt_too_long"),
-        ({"model": "sensenova-u1-fast", "prompt": "猫" * 2001}, "prompt_too_long"),
-        ({"provider_settings": {"size": "2048x2048"}}, "invalid_size"),
-        ({"provider_settings": {"request_mode": "other"}}, "invalid_request"),
-        ({"provider_settings": {"seed": "1.5"}}, "invalid_request"),
-        ({"reference_images": [""]}, "invalid_reference_image"),
-    ],
-)
-async def test_senseaudio_invalid_input_is_not_retryable(
-    overrides: dict[str, Any], error: str
-) -> None:
-    with pytest.raises(APIError) as exc:
-        await SenseAudioProvider().build_request(
-            client=_senseaudio_client(), config=_make_senseaudio_config(**overrides)
-        )
-    assert exc.value.error_type == error
-    assert exc.value.retryable is False
-
-
-@pytest.mark.asyncio
-async def test_senseaudio_candidate_and_request_contract() -> None:
-    from tl.api.registry import get_api_provider
-    from tl.plugin_config import ConfigLoader
-
-    settings = {
-        "__template_key": "senseaudio",
-        "model": SENSEAUDIO_DEFAULT_MODEL,
-        "api_keys": ["test-key"],
-        "size": "",
-        "request_mode": "sync",
-    }
-    cfg = ConfigLoader(
-        {
-            "provider_settings": {
-                "provider_polling": ["senseaudio"],
-                "provider_overrides": [settings],
-            }
-        }
-    ).load()
-    assert not cfg.provider_config_errors
-    candidate = cfg.provider_candidates[0]
-    assert candidate.api_type == "senseaudio"
-    assert candidate.supports_image_edit
-    assert candidate_reference_limit(candidate) == 1
-    candidate.settings["max_reference_images"] = 99
-    assert candidate_reference_limit(candidate) == 1
-
-    request = await get_api_provider("senseaudio").build_request(
-        client=_senseaudio_client(),
-        config=_make_senseaudio_config(
-            model=candidate.model, provider_settings=candidate.settings
-        ),
-    )
-    assert request.payload["size"] == "1024x1024"
-    assert "seed" not in request.payload
-    cap = candidate_capability(candidate)
-    assert cap["native_batch_limit"] == 1
-    assert cap["parameters"]["resolution"]["enum"] == ["1K", "2K"]
-    assert generation_fields(candidate)["max_reference_images"]["maximum"] == 1
-    candidate.settings["model"] = "senseaudio-image-1.0-260319"
-    assert generation_fields(candidate)["resolution"]["enum"] == ["1K"]
-    candidate.settings["size"] = "1328x1328"
-    assert "resolution" not in generation_fields(candidate)
 
 
 @pytest.mark.asyncio

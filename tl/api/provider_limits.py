@@ -26,8 +26,6 @@ MAX_REFERENCE_IMAGES_DASHSCOPE_QWEN3: Final[int] = 3
 MAX_REFERENCE_IMAGES_DASHSCOPE_QWEN35: Final[int] = 10
 # 官方 images/edits 参考图数量为 1–5 张
 MAX_REFERENCE_IMAGES_SENSENOVA: Final[int] = 5
-# SenseAudio 的 reference 字段为单个 URL / Data URI。
-MAX_REFERENCE_IMAGES_SENSEAUDIO: Final[int] = 1
 # ModelScope 编辑接口官方仅证实单图输入，保守默认 1 张（用户可在配置调高）
 MAX_REFERENCE_IMAGES_MODELSCOPE: Final[int] = 1
 MAX_REFERENCE_IMAGES_DASHSCOPE: Final[int] = 9

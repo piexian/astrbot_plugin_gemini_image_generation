@@ -253,3 +253,32 @@ def test_disabled_entry_same_provider_type_keeps_channel_active() -> None:
     assert len(config.provider_candidates) == 1
     assert config.provider_candidates[0].model == "low-prio-enabled"
     assert "google" in config.provider_polling
+
+
+def test_retired_senseaudio_provider_silently_ignored(logger) -> None:
+    """旧配置里的 senseaudio 条目更新后静默跳过，不报错也不产生候选。"""
+    cfg = plugin_config.ConfigLoader(
+        {
+            "provider_settings": {
+                "provider_polling": ["google", "senseaudio"],
+                "provider_overrides": [
+                    {
+                        "__template_key": "google",
+                        "api_keys": ["x"],
+                        "model": "gemini-2.5-flash-image",
+                    },
+                    {
+                        "__template_key": "senseaudio",
+                        "api_keys": ["y"],
+                        "model": "senseaudio-image-2.0-260319",
+                    },
+                ],
+            }
+        }
+    ).load()
+
+    assert [c.api_type for c in cfg.provider_candidates] == ["google"]
+    assert not any("senseaudio" in m for m in cfg.provider_config_errors)
+    assert not any("未知供应商" in m for m in cfg.provider_config_errors)
+    assert logger.errors == []
+    assert any("senseaudio" in m and "已下线" in m for m in logger.infos)
