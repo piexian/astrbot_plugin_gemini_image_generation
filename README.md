@@ -108,7 +108,7 @@ https://github.com/piexian/astrbot_plugin_gemini_image_generation
 | 豆包（`doubao`） | ✓ | ✓ | ✓ | Seedream 系列 |
 | SenseNova（`sensenova`） | ✓ | ✓ | ✓ | U1.6 / U1 Pro 支持图生图（旧 U1.5 已下架） |
 | SenseAudio（`senseaudio`） | ✓ | ✓ | ✓ | 同步 / 异步可选 |
-| DashScope（`dashscope`） | ✓ | 部分模型 | ✓ | z-image 仅文生图 |
+| DashScope（`dashscope`） | ✓ | 部分模型 | ✓ | 支持千问 3.5 / 3.0 / 2.x、万相 2.7 等；z-image 仅文生图 |
 | ModelScope（`modelscope`） | ✓ | 部分模型 | ✓ | 原生异步任务；仅 edit 模型支持图生图 |
 | SiliconFlow（`siliconflow`） | ✓ | 部分模型 | ✓ | 仅 Qwen-Image-Edit / Kolors 支持图生图 |
 

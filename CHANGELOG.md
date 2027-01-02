@@ -9,6 +9,7 @@
 - WebUI 支持从公网源链接再次归档生成图，按来源覆盖原图或补回缺失文件。批量任务在子任务上操作，已存入参考图库的图片保持不变。
 - Google 与 Gemini Interactions 新增 Nano Banana 3（含 8K、4 个极端比例、原生透明背景、思考等级和图搜门控）及 Nano Banana 2.1 的模型分层支持；两个供应商新增可选 `background` 配置，Interactions 新增 `medium` 思考等级。
 - 开启豆包 5.5 `layer_text_recognition` 后，图层富文本 OCR 摘要脱敏后会输出到插件 INFO 日志。
+- DashScope 支持千问 `qwen-image-3.5`（文生图与图像编辑、最多 10 张参考图），新增可选 `force_rgba` 透明背景输出与 `consistent_edit` 持续编辑开关（默认关闭，互斥与参考图校验由插件自动门控）。
 
 ### Changed
 
@@ -17,6 +18,7 @@
 - Google 系参数面板和请求参数按模型声明分辨率、长宽比、思考等级与背景透明度；Interactions 支持 Nano Banana 3/2.1 的极端比例、`image_search` 和 `thinking_level`，非 Nano Banana 3 配置 `8K` 时自动降级。
 - 豆包 Seedream 参数门控对齐 5.5：5.0 Pro/Flash 仅允许图生透明并限制为 1 张参考图，自定义 `WxH` 按官方像素与宽高比范围校验并在超限时回退 `2K`，`background: transparent` 自动切换 PNG 输出。
 - SenseNova 默认模型更新为 `sensenova-u1.6-lite` 并支持 `sensenova-u1-pro`（强制 `prompt_extend=true`），同步开放两系列的参考图编辑路由与 Studio 水印/输出格式参数。
+- DashScope 千问图像参数门控对齐官方规则：`qwen-image-3.5` 与 `qwen-image-2.1` 参考图上限放开到 10 张，3.5 支持提示词 `agent` 编辑改写与思考开关并跳过 `negative_prompt`，非 wan2.7 模型 `custom_size` 简写自动换算为像素尺寸，3.5/3.0/2.1 的预设与自定义尺寸按官方像素面积和比例范围收口。
 
 ### Removed
 
