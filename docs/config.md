@@ -504,7 +504,7 @@ H3 URL 有效期 24 小时，服务端最长等待 600 秒；接口不支持幂�
 | `sensenova-u1.6-lite`（默认） | 文生图与参考图编辑 | 支持 `watermark`、`output_format`、`prompt_extend` 开关；当前 TokenPlan 主力图像模型 |
 | `sensenova-u1-pro` | 文生图与参考图编辑 | 旗舰模型，仅支持 `prompt_extend: true`；需账号已开通模型权限 |
 
-`sensenova-u1.5-lite`、`sensenova-u1.5-fast` 已被商汤官方下架，调用会返回 `model is not found`。插件自本版本起不再支持这两个旧模型，直接返回 `unsupported_model` 且不自动重试。已有配置若仍填写旧模型 ID，请改为 `sensenova-u1.6-lite` 或已开通的 `sensenova-u1-pro` 后重新启用。
+`sensenova-u1.5-lite`、`sensenova-u1.5-fast` 已被商汤官方下架，调用会返回 `model is not found`。插件自本版本起不再支持这两个旧模型（命中 provider 执行时抛出不可重试的 `unsupported_model`，不做内部重试；若请求带参考图或不支持的参数，按插件统一路由规则在候选匹配阶段跳过该条目）。已有配置若仍填写旧模型 ID，请改为 `sensenova-u1.6-lite` 或已开通的 `sensenova-u1-pro` 后重新启用。
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
@@ -527,7 +527,7 @@ H3 URL 有效期 24 小时，服务端最长等待 600 秒；接口不支持幂�
 
 - 文生图：`POST {api_base}/v1/images/generations`；编辑：`POST {api_base}/v1/images/edits`。
 - 编辑请求的 `images` 是 `[{"image_url": "..."}]` 对象数组，图片须为可访问的公网 URL 或 `data:image/*;base64,` Data URL，单张不超过 10 MB。
-- 官方 `size` 接受 `auto` 或 `WIDTHxHEIGHT`；宽高须为 32 的倍数、在 512–4096 内、比例不超过 3:1，不能直接传 `1K`/`2K`/`4K` 字符串。插件按 `resolution` 与 `aspect_ratio` 换算合法尺寸，例如 2K 16:9 为 `2720x1536`。
+- 官方 `size` 接受 `auto` 或 `WIDTHxHEIGHT`；宽高须为 32 的倍数、在 512–4096 内、比例不超过 3:1，不能直接传 `1K`/`2K`/`4K` 字符串。插件按 `resolution` 与 `aspect_ratio` 换算合法尺寸，例如 2K 16:9 为 `2720x1536`。在 3:1 边界因舍入产生略超上限的比例时，会自动对齐为精确的 3:1 或 1:3（如 1K 的 3:1/4:1 输出 `1728x576`）。
 - 编辑请求开启“保留参考图尺寸”（`suppress_resolution`）时省略 `size`，由服务端自动适配；插件不发送 `n`。
 - 国内 TokenPlan 默认使用 `https://token.sensenova.cn`；ModelHub 网关 `https://token.sensetime.com/api/v1` 需要填写 ModelHub 工作台单独签发的 API Key，两套网关 Key 不通用。
 

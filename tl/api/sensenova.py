@@ -99,6 +99,11 @@ def _resolve_size(
         height = _round_to_step(width / w_h, _DIM_STEP, _DIM_MIN, _DIM_MAX)
     elif height == _DIM_MAX and width < _DIM_MAX:
         width = _round_to_step(height * w_h, _DIM_STEP, _DIM_MIN, _DIM_MAX)
+    # 独立四舍五入在 3:1 边界可能略超比例上限，对齐为精确的 3:1 或 1:3
+    if width > height * 3:
+        width = height * 3
+    elif height > width * 3:
+        height = width * 3
     return f"{width}x{height}"
 
 
