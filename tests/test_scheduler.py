@@ -242,12 +242,13 @@ async def test_cancel_after_deadline_is_reported_as_timeout(tmp_path):
     provider = _BlockingExecuteProvider()
     scheduler, _ = make_scheduler(tmp_path, provider)
     try:
-        req = request(timeout=0.06)
+        # 放宽准入窗口避免并行负载下未进入 execute 先过期，过期取消仍落在 1s 宽限期内。
+        req = request(timeout=0.3)
         handle = await scheduler.submit(req)
         await asyncio.wait_for(provider.started.wait(), timeout=2.0)
         # 截止时间已过但路由器宽限期仍在运行时，内部取消必须按超时收尾。
         remaining = (req.deadline_at - datetime.now(timezone.utc)).total_seconds()
-        await asyncio.sleep(max(0.0, remaining) + 0.02)
+        await asyncio.sleep(max(0.0, remaining) + 0.05)
         assert not scheduler._tasks[handle.job_id].done()
         scheduler._tasks[handle.job_id].cancel()
         result = await scheduler.wait(handle.job_id)
@@ -263,11 +264,12 @@ async def test_user_cancel_after_deadline_stays_cancelled(tmp_path):
     provider = _BlockingExecuteProvider()
     scheduler, _ = make_scheduler(tmp_path, provider)
     try:
-        req = request(timeout=0.06)
+        # 放宽准入窗口避免并行负载下未进入 execute 先过期，过期取消仍落在 1s 宽限期内。
+        req = request(timeout=0.3)
         handle = await scheduler.submit(req)
         await asyncio.wait_for(provider.started.wait(), timeout=2.0)
         remaining = (req.deadline_at - datetime.now(timezone.utc)).total_seconds()
-        await asyncio.sleep(max(0.0, remaining) + 0.02)
+        await asyncio.sleep(max(0.0, remaining) + 0.05)
         snapshot = await scheduler.cancel(handle.job_id)
         assert snapshot.state is JobState.CANCELLED
         result = await scheduler.wait(handle.job_id)
@@ -283,11 +285,12 @@ async def test_shutdown_after_deadline_reports_interrupted(tmp_path):
     provider = _BlockingExecuteProvider()
     scheduler, _ = make_scheduler(tmp_path, provider, observers=[observer])
     try:
-        req = request(timeout=0.06)
+        # 放宽准入窗口避免并行负载下未进入 execute 先过期，过期取消仍落在 1s 宽限期内。
+        req = request(timeout=0.3)
         await scheduler.submit(req)
         await asyncio.wait_for(provider.started.wait(), timeout=2.0)
         remaining = (req.deadline_at - datetime.now(timezone.utc)).total_seconds()
-        await asyncio.sleep(max(0.0, remaining) + 0.02)
+        await asyncio.sleep(max(0.0, remaining) + 0.05)
         # 关闭导致的取消即便已经过了截止时间，也算中断，不能误报成超时失败。
         await scheduler.close()
         assert observer.events[-1][2] is JobState.INTERRUPTED
