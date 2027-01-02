@@ -41,8 +41,10 @@ async def test_2509_reference_cap_clamped_to_three() -> None:
             reference_images=refs,
         ),
     )
-    assert "image3" in request.payload
-    assert "image4" not in request.payload
+    assert len(request.payload["images"]) == 3
+    assert all(item == {"url": _DATA_URI} for item in request.payload["images"])
+    for old_key in ("image", "image2", "image3"):
+        assert old_key not in request.payload
 
 
 @pytest.mark.asyncio

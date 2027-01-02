@@ -2468,7 +2468,7 @@
               "model": {
                 "description": "模型名称",
                 "type": "string",
-                "hint": "推荐 Qwen/Qwen-Image。",
+                "hint": "模型 ID；参考图上限、负向提示词与尺寸白名单按模型族自动适配，详见 docs/config.md。",
                 "default": "Qwen/Qwen-Image"
               },
               "api_base": {
@@ -2526,8 +2526,8 @@
               "max_reference_images": {
                 "description": "最大参考图片数量",
                 "type": "int",
-                "hint": "超出截断。",
-                "default": 3
+                "hint": "参考图最大张数；按当前模型官方上限自动封顶，不支持参考图的模型带图会报错，详见 docs/config.md。",
+                "default": 4
               },
               "negative_prompt": {
                 "description": "负向提示词",
