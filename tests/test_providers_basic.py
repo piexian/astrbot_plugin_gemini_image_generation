@@ -13,7 +13,7 @@ from tl.api.google import GoogleProvider
 from tl.api.minimax import MiniMaxProvider
 from tl.api.senseaudio import DEFAULT_MODEL as SENSEAUDIO_DEFAULT_MODEL
 from tl.api.senseaudio import SenseAudioProvider
-from tl.api.sensenova import _resolve_u15_size
+from tl.api.sensenova import _resolve_size
 from tl.api_types import APIError, ApiRequestConfig
 from tl.plugin_config import ProviderCandidate
 from tl.provider_capabilities import candidate_capability, candidate_reference_limit
@@ -710,15 +710,15 @@ async def test_senseaudio_candidate_and_request_contract() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sensenova_u15_size_4k_preserves_aspect_ratio() -> None:
+async def test_sensenova_size_4k_preserves_aspect_ratio() -> None:
     """4K 非方形请求单边触顶后按比例重算另一边，比例不得失真。"""
-    assert _resolve_u15_size(resolution="4K", aspect_ratio="16:9") == "4096x2304"
-    assert _resolve_u15_size(resolution="4K", aspect_ratio="9:16") == "2304x4096"
-    assert _resolve_u15_size(resolution="4K", aspect_ratio="4:3") == "4096x3072"
-    assert _resolve_u15_size(resolution="4K", aspect_ratio="3:4") == "3072x4096"
-    assert _resolve_u15_size(resolution="4K", aspect_ratio="1:1") == "4096x4096"
+    assert _resolve_size(resolution="4K", aspect_ratio="16:9") == "4096x2304"
+    assert _resolve_size(resolution="4K", aspect_ratio="9:16") == "2304x4096"
+    assert _resolve_size(resolution="4K", aspect_ratio="4:3") == "4096x3072"
+    assert _resolve_size(resolution="4K", aspect_ratio="3:4") == "3072x4096"
+    assert _resolve_size(resolution="4K", aspect_ratio="1:1") == "4096x4096"
     for ratio, expected in (("3:1", 3.0), ("1:3", 1 / 3)):
-        size = _resolve_u15_size(resolution="4K", aspect_ratio=ratio)
+        size = _resolve_size(resolution="4K", aspect_ratio=ratio)
         width, height = (int(part) for part in size.split("x"))
         assert width % 32 == 0 and height % 32 == 0
         assert 512 <= width <= 4096 and 512 <= height <= 4096

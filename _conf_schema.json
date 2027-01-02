@@ -1839,8 +1839,8 @@
               "model": {
                 "description": "模型名称",
                 "type": "string",
-                "hint": "SenseNova U1.5 系列模型名称，具体支持范围详见 docs/config.md。",
-                "default": "sensenova-u1.5-lite"
+                "hint": "SenseNova 图像模型名称，需为当前官方在用的模型，已下架型号不再支持，具体支持范围详见 docs/config.md。",
+                "default": "sensenova-u1.6-lite"
               },
               "api_base": {
                 "description": "API 端点地址",
@@ -1898,19 +1898,19 @@
               "max_reference_images": {
                 "description": "最大参考图片数量",
                 "type": "int",
-                "hint": "单次请求最多使用的参考图片数量；超过后按顺序截取。",
-                "default": 6
+                "hint": "单次请求最多使用的参考图片数量；超过后按顺序截取，编辑上限详见 docs/config.md。",
+                "default": 5
               },
               "watermark": {
                 "description": "添加水印",
                 "type": "bool",
-                "hint": "控制生成图片是否添加水印，适用于 SenseNova U1.5 模型。",
+                "hint": "控制生成图片是否添加水印。",
                 "default": false
               },
               "prompt_extend": {
                 "description": "提示词智能改写",
                 "type": "bool",
-                "hint": "控制提示词自动扩写，适用于 SenseNova U1.5 模型。",
+                "hint": "提示词自动润色扩写开关，部分模型要求强制开启，详见 docs/config.md。",
                 "default": false
               },
               "response_format": {
@@ -1926,7 +1926,7 @@
               "output_format": {
                 "description": "输出图片格式",
                 "type": "string",
-                "hint": "控制生成文件格式，仅 SenseNova U1.5 模型生效。",
+                "hint": "控制输出图片文件格式，支持范围详见 docs/config.md。",
                 "default": "png",
                 "options": [
                   "png",

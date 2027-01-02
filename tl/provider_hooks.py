@@ -432,7 +432,9 @@ def _make_model_prefix_edit_gate(*capable_prefixes: str):
     return gate
 
 
-_sensenova_edit_gate = _make_model_prefix_edit_gate("sensenova-u1.5")
+_sensenova_edit_gate = _make_model_prefix_edit_gate(
+    "sensenova-u1.6", "sensenova-u1-pro"
+)
 _dashscope_edit_gate = _make_model_prefix_edit_gate(
     "wan2.7",
     "qwen-image-2.0",
@@ -443,7 +445,7 @@ _dashscope_edit_gate = _make_model_prefix_edit_gate(
 
 
 def sensenova_edit_capability(settings: dict[str, Any]) -> bool:
-    """仅 sensenova-u1.5 系列支持 /v1/images/edits。"""
+    """sensenova-u1.6 与 sensenova-u1-pro 系列支持 /v1/images/edits。"""
     return _sensenova_edit_gate(settings)
 
 

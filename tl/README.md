@@ -298,13 +298,13 @@ MiniMax 图片生成官方 provider。
 
 ### `api/sensenova.py`
 
-SenseNova（商汤日日新）provider，支持 `sensenova-u1.5-lite` 与 `sensenova-u1.5-fast` 两个同构模型；无参考图走 generations，有参考图走 `/v1/images/edits`。
+SenseNova（商汤日日新）provider，支持 `sensenova-u1.6` 系列与 `sensenova-u1-pro`；无参考图走 generations，有参考图走 `/v1/images/edits`。
 
 | 接口 | 说明 |
 |------|------|
-| `SenseNovaProvider.build_request()` | 按 U1.5 模型和是否有参考图分派文生图或编辑请求 |
+| `SenseNovaProvider.build_request()` | 按当前支持模型和是否有参考图分派文生图或编辑请求 |
 | `SenseNovaProvider.parse_response()` | 解析 `data[].url` / `data[].b64_json`，按响应或请求 `output_format` 落盘 |
-| `_resolve_u15_size()` | 按分辨率档位与长宽比换算 32 倍数尺寸 |
+| `_resolve_size()` | 按分辨率档位与长宽比换算官方合法的 32 倍数尺寸 |
 
 ### `api/dashscope.py`
 

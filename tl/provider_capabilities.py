@@ -493,7 +493,7 @@ def doubao_capability(candidate: Any) -> dict[str, Any]:
 
 def sensenova_capability(candidate: Any) -> dict[str, Any]:
     model = _model(candidate).lower()
-    if model.startswith("sensenova-u1.5"):
+    if model.startswith(("sensenova-u1.6", "sensenova-u1-pro")):
         return _profile(
             candidate,
             native_batch_limit=1,
@@ -681,7 +681,7 @@ def candidate_reference_limit(candidate: Any) -> int:
         "openai": limits.MAX_REFERENCE_IMAGES_OPENAI_COMPAT,
         "openai_images": limits.MAX_REFERENCE_IMAGES_OPENAI_IMAGES,
         "minimax": limits.MAX_REFERENCE_IMAGES_MINIMAX,
-        "sensenova": limits.MAX_REFERENCE_IMAGES_SENSENOVA_U15,
+        "sensenova": limits.MAX_REFERENCE_IMAGES_SENSENOVA,
         "senseaudio": limits.MAX_REFERENCE_IMAGES_SENSEAUDIO,
     }.get(api_type, configured)
     if api_type == "minimax" and model in {
