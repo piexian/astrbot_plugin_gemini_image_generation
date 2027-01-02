@@ -322,3 +322,56 @@ def test_siliconflow_schema_defaults_and_hints() -> None:
         for field in ("model", "max_reference_images")
         for model_name in ("Qwen", "U1.6", "MOSS")
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "aspect_ratio", "expected_size"),
+    [
+        ("sensenova/SenseNova-U1.6-8B-MoT", "16:9", "2720x1536"),
+        ("sensenova/SenseNova-U1.6-8B-MoT", None, None),
+        ("OpenMOSS-Team/MOSS-Image", "4:3", "1152x896"),
+        ("OpenMOSS-Team/MOSS-Image", None, None),
+    ],
+)
+async def test_whitelist_models_still_send_required_size_when_suppress_resolution(
+    model: str, aspect_ratio: str | None, expected_size: str | None
+) -> None:
+    payload = await _payload(
+        model,
+        aspect_ratio=aspect_ratio,
+        suppress_resolution=True,
+    )
+    assert "image_size" in payload
+    if expected_size is not None:
+        assert payload["image_size"] == expected_size
+    else:
+        sizes = U16_SIZES if "U1.6" in model else MOSS_SIZES
+        assert payload["image_size"] in set(sizes.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model",
+    [
+        "Kwai-Kolors/Kolors",
+        "Tongyi-MAI/Z-Image",
+        "Tongyi-MAI/Z-Image-Turbo",
+        "Qwen/Qwen-Image",
+    ],
+)
+async def test_suppress_resolution_still_omits_size_for_non_whitelist_models(
+    model: str,
+) -> None:
+    payload = await _payload(model, suppress_resolution=True)
+    assert "image_size" not in payload
+
+
+@pytest.mark.asyncio
+async def test_qwen_edit_with_reference_still_omits_size() -> None:
+    payload = await _payload(
+        "Qwen/Qwen-Image-Edit-2509",
+        refs=[_DATA_URI],
+        suppress_resolution=False,
+    )
+    assert "image_size" not in payload

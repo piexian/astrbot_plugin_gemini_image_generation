@@ -763,7 +763,7 @@ preset 模式尺寸换算表（分辨率档位 × 长宽比 → 官方推荐像�
 |--------|--------|------|
 | `model` | `Qwen/Qwen-Image` | 支持下表中的 8 个官方模型族，参考图、负向提示词和尺寸按模型族自动门控。 |
 | `api_base` | `https://api.siliconflow.cn` | API 端点地址。 |
-| `resolution` | `1K` | `1K`/`2K` 档位；固定尺寸白名单模型始终发送官方白名单值。 |
+| `resolution` | `1K` | `1K`/`2K` 档位；MOSS-Image 与 SenseNova-U1.6 始终发送官方白名单值，其余按模型规则映射或省略。 |
 | `aspect_ratio` | `1:1` | 默认长宽比，快速模式传入覆盖值时优先。 |
 | `max_reference_images` | `4` | 按模型官方硬上限封顶：SenseNova-U1.6 最多 4 张、Edit-2509 最多 3 张、经典 Edit 与 Kolors 最多 1 张；其余纯文生图模型不支持参考图，带图会报 `invalid_reference_image` 不可重试错误；用户可以设置更小值。 |
 | `negative_prompt` | 空 | 除 Z-Image-Turbo 外，非空值都会发送；Turbo 为少步蒸馏模型，不发送该字段，Studio 面板会隐藏它，手动配置时记录日志并忽略。 |
@@ -788,6 +788,8 @@ preset 模式尺寸换算表（分辨率档位 × 长宽比 → 官方推荐像�
 MOSS-Image 和 SenseNova-U1.6 的 `image_size` 必须来自各自官方固定白名单，表外比例会就近映射到白名单，绝不会发送本地预算计算出的非白名单尺寸。Z-Image 与 Z-Image-Turbo 支持自定义宽高比，插件按 `resolution` 预算生成 8 对齐尺寸。价格为 2027-01 官方价格页参考，实际价格以官网实时信息为准。
 
 **参考图协议**：参考图按官方当前字段 `images` 发送，值为对象数组 `[{"url": "..."}]`；`url` 可以是公网 URL 或 data URI，插件保持参考图值不变。该协议取代旧的 `image`/`image2`/`image3` 平铺字段。
+
+**改图尺寸行为**：开启“改图保持原图尺寸”（`suppress_resolution`）时，Kolors、Z-Image 等非强制模型会省略 `image_size` 交由上游处理；MOSS-Image 与 SenseNova-U1.6 因上游强制必填 `image_size`，仍会发送官方白名单内的合法尺寸（优先按请求给定 `aspect_ratio` 就近匹配，未提供比例时匹配白名单 1:1 尺寸）。Qwen Edit 系列任何情况下都不发送 `image_size`。
 
 错误处理：非 200 响应体形态混杂（JSON 对象 / JSON 字符串 / 空 body），provider 自行解析；官方过载码 `50505` 显式可重试，其余交由框架按状态码通用判断（429/5xx 重试、401/403 多 Key 轮换）。
 

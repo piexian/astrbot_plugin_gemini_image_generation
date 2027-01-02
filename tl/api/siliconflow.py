@@ -328,8 +328,10 @@ class SiliconFlowProvider:
             payload["negative_prompt"] = negative
 
         # Edit 系列官方不支持 image_size；其余族命中预设或按档位本地计算
-        if family not in _EDIT_FAMILIES and not getattr(
-            config, "suppress_resolution", False
+        # MOSS 与 U1.6 官方强制要求 image_size，开启保持参考图尺寸时也发送白名单值
+        must_send_whitelist = family in {"moss-image", "sensenova-u1.6"}
+        if family not in _EDIT_FAMILIES and not (
+            getattr(config, "suppress_resolution", False) and not must_send_whitelist
         ):
             payload["image_size"] = _resolve_image_size(
                 resolution=config.resolution,
