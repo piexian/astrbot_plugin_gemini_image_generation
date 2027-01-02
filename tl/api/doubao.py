@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import re
 from typing import Any
 
@@ -9,7 +12,7 @@ import aiohttp
 from astrbot.api import logger
 
 from ..api_types import APIError, ApiRequestConfig
-from ..core.errors import redact_text, redact_url
+from ..core.errors import redact_sensitive, redact_text, redact_url
 from ..plugin_config import DOUBAO_SEQUENTIAL_IMAGES_MAX, DOUBAO_SEQUENTIAL_IMAGES_MIN
 from ..provider_hooks import (
     DOUBAO_OUTPUT_FORMATS,
@@ -34,6 +37,15 @@ _DOUBAO_SIZE_PRESETS: dict[str, frozenset[str]] = {
     "5.0-lite": frozenset({"2k", "2048", "3k", "3072", "4k", "4096"}),
     "4.5": frozenset({"2k", "2048", "4k", "4096"}),
     "4.0": frozenset({"1k", "1024", "2k", "2048", "4k", "4096"}),
+}
+
+# 官方像素尺寸模式的总像素上限（下限统一 921600、宽高比 1/16~16）
+_DOUBAO_CUSTOM_SIZE_MIN_PIXELS = 921600
+_DOUBAO_CUSTOM_SIZE_MAX_PIXELS: dict[str, int] = {
+    "5.5": 8294400,
+    "5.0-pro": 4624220,
+    "5.0-flash": 4624220,
+    "4.0": 16777216,
 }
 _DOUBAO_REFERENCE_LIMIT_FAMILIES = frozenset({"5.5", "5.0-pro", "5.0-flash"})
 _DOUBAO_SEQUENTIAL_FAMILIES = frozenset({"5.0-lite", "4.5", "4.0"})
@@ -379,9 +391,34 @@ class DoubaoProvider:
                 settings=doubao_settings,
                 family=family,
                 layer_decomposition=layer_decomposition,
+                force_single_reference=(
+                    family in {"5.0-pro", "5.0-flash"}
+                    and payload.get("background") == "transparent"
+                ),
             )
             if image_value:
                 payload["image"] = image_value
+
+        if (
+            payload.get("background") == "transparent"
+            and family in {"5.0-pro", "5.0-flash"}
+            and not payload.get("image")
+        ):
+            logger.warning(
+                "[doubao] 模型族 %s 未获得有效参考图，不支持文生透明背景，已回退为 opaque",
+                family,
+            )
+            payload["background"] = "opaque"
+
+        if (
+            payload.get("background") == "transparent"
+            and payload.get("output_format") != "png"
+        ):
+            logger.warning(
+                "[doubao] background=transparent 需要 PNG 输出，output_format 已由 %s 自动调整为 png",
+                payload.get("output_format", "未发送"),
+            )
+            payload["output_format"] = "png"
 
         optimize_mode = (
             str(doubao_settings.get("optimize_prompt_mode") or "").strip().lower()
@@ -457,9 +494,28 @@ class DoubaoProvider:
 
         normalized = raw.lower().replace(" ", "").replace("×", "x")
 
-        # WxH 格式直接透传，不按模型族校验。
-        if re.match(r"^\d{3,5}x\d{3,5}$", normalized):
-            return normalized
+        size_match = re.fullmatch(r"(\d{3,5})x(\d{3,5})", normalized)
+        if size_match:
+            max_pixels = _DOUBAO_CUSTOM_SIZE_MAX_PIXELS.get(family)
+            if max_pixels is None:
+                return normalized
+
+            width = int(size_match.group(1))
+            height = int(size_match.group(2))
+            in_range = (
+                _DOUBAO_CUSTOM_SIZE_MIN_PIXELS <= width * height <= max_pixels
+                and width <= height * 16
+                and height <= width * 16
+            )
+            if in_range:
+                return normalized
+
+            logger.warning(
+                "[doubao] 模型族 %s 自定义尺寸 %s 超出官方像素或宽高比范围，已回退为 2K",
+                family,
+                normalized,
+            )
+            return "2K"
 
         size_map = {
             "1k": "1K",
@@ -495,6 +551,7 @@ class DoubaoProvider:
         settings: dict[str, Any] | None = None,
         family: str | None = None,
         layer_decomposition: bool = False,
+        force_single_reference: bool = False,
     ) -> str | list[str] | None:  # noqa: ANN401
         """Prepare Doubao `image` field for i2i."""
         if not image_inputs:
@@ -519,6 +576,12 @@ class DoubaoProvider:
         if layer_decomposition:
             max_reference_images = 1
             logger.info("[doubao] 图层拆分已启用，参考图仅使用 1 张")
+        elif force_single_reference:
+            max_reference_images = 1
+            logger.info(
+                "[doubao] 模型族 %s 透明背景图生图仅使用 1 张参考图",
+                request_family,
+            )
 
         force_b64 = (
             str(getattr(config, "image_input_mode", "auto")).lower() == "force_base64"
@@ -671,7 +734,7 @@ class DoubaoProvider:
 
         data_list = response_data.get("data") or []
         if isinstance(data_list, list):
-            for item in data_list:
+            for item_index, item in enumerate(data_list, 1):
                 if not isinstance(item, dict):
                     continue
                 # Check for per-image error
@@ -689,6 +752,21 @@ class DoubaoProvider:
                         friendly_message,
                     )
                     continue
+
+                ocr_info = item.get("text_recognition")
+                if ocr_info:
+                    ocr_text = json.dumps(
+                        redact_sensitive(ocr_info),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    if len(ocr_text) > 4000:
+                        ocr_text = ocr_text[:4000] + "..."
+                    logger.info(
+                        "[doubao] 第 %d 项输出附带富文本 OCR: %s",
+                        item_index,
+                        ocr_text,
+                    )
                 url = item.get("url")
                 if isinstance(url, str) and url:
                     if client._request_has_proxy(request_config):
@@ -712,7 +790,17 @@ class DoubaoProvider:
                     continue
                 b64_json = item.get("b64_json")
                 if isinstance(b64_json, str) and b64_json:
-                    image_path = await save_base64_image(b64_json, save_extension)
+                    b64_head = "".join(b64_json.split())[:24]
+                    try:
+                        header = base64.b64decode(b64_head) if b64_head else b""
+                    except (binascii.Error, ValueError):
+                        header = b""
+                    img_format = save_extension
+                    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+                        img_format = "png"
+                    elif header.startswith(b"\xff\xd8\xff"):
+                        img_format = "jpeg"
+                    image_path = await save_base64_image(b64_json, img_format)
                     if image_path:
                         image_urls.append(image_path)
                         image_paths.append(image_path)

@@ -215,12 +215,12 @@ Studio 保存仅更新群访问与限流字段，不修改供应商、不重载�
 
 | 模型族 | 推荐模型 ID | 尺寸档位 | 参考图 | 组图 | 其他能力 |
 |---|---|---|---:|---|---|
-| Seedream 5.5 | `doubao-seedream-5-5-261028` | 1K / 1.5K / 2K | 10 | 不支持 | RGBA、background、图层拆分，最多 99 个图层 |
-| Seedream 5.0 Pro | `doubao-seedream-5-0-pro-260628` | 1K / 1.5K / 2K | 10 | 不支持 | background、图层拆分 |
-| Seedream 5.0 Flash | `doubao-seedream-5-0-flash-260915` | 1K / 1.5K / 2K | 10 | 不支持 | background、图层拆分 |
+| Seedream 5.5 | `doubao-seedream-5-5-261028` | 1K / 1.5K / 2K | 10 | 不支持 | 文生/图生透明 RGBA（图生透明最多 10 张参考图）、图层拆分最多 99 个图层、富文本 OCR |
+| Seedream 5.0 Pro | `doubao-seedream-5-0-pro-260628` | 1K / 1.5K / 2K | 10 | 不支持 | 图生透明 RGBA（需 1 张带透明通道的 PNG 参考图，不支持文生透明）、图层拆分（最多 16 图层） |
+| Seedream 5.0 Flash | `doubao-seedream-5-0-flash-260915` | 1K / 1.5K / 2K | 10 | 不支持 | 图生透明 RGBA（需 1 张带透明通道的 PNG 参考图，不支持文生透明）、图层拆分（最多 16 图层） |
 | Seedream 5.0 Lite | `doubao-seedream-5-0-260128` / `...-lite-260128` | 2K / 3K / 4K | 14 | 支持 | 即将下线 |
 | Seedream 4.5 | `doubao-seedream-4-5-251128` | 2K / 4K | 14 | 支持 | 即将下线 |
-| Seedream 4.0 | `doubao-seedream-4-0-250828` | 1K / 2K / 4K | 14 | 支持 | 即将下线 |
+| Seedream 4.0 | `doubao-seedream-4-0-260415`（兼容 `...-20260415`） | 1K / 2K / 4K | 14 | 支持 | 支持组图与 4K 档位 |
 
 ### 配置项
 
@@ -229,24 +229,26 @@ Studio 保存仅更新群访问与限流字段，不修改供应商、不重载�
 | `api_keys` | `[]` | 火山引擎 API Key 列表，支持多 Key 轮换 |
 | `daily_limit_per_key` | `0` | 每个 Key 每日调用上限，`0` 表示不限制 |
 | `endpoint_id` | `doubao-seedream-5-5-261028` | Ark `model` 字段，可填写上表模型 ID 或 `ep-...` 推理点 ID |
-| `model_capability` | `auto` | 自动识别模型族；推理点无法从 ID 判断时设置 `seedream_5_pro`、`seedream_5_flash` 或 `seedream_5_5` |
+| `model_capability` | `auto` | 优先级高于 `endpoint_id`；直接填模型 ID 时保持 `auto`，仅在 `ep-...` 推理点 ID 无法识别时手动指定家族（切换已有条目的模型型号前务必改回 `auto`） |
 | `endpoint_mode` | `official` | `official` 使用官方图片端点，`agent_plan` 使用 Agent Plan 端点 |
 | `api_base` | `https://ark.cn-beijing.volces.com` | API 基础地址，通常无需修改 |
 | `size_mode` | `preset` | `preset` 使用 `size`，`custom` 使用 `custom_size` |
-| `size` | `2K` | 按模型族使用上表档位；`WxH` 可直传且不做档位校验 |
-| `custom_size` | `2048x2048` | 仅 `size_mode=custom` 生效，格式为 `WxH` |
+| `size` | `2K` | 预设档位按模型族使用（5.5/5.0 系为 `1K`/`1.5K`/`2K`）；自定义 `WxH` 在 5.5（总像素 921,600–8,294,400）、5.0 Pro/Flash（921,600–4,624,220）、4.0（921,600–16,777,216）均要求宽高比 `1/16`–`16`，超出范围自动回退 `2K`；其它家族直传 |
+| `custom_size` | `2048x2048` | 仅 `size_mode=custom` 生效，格式为 `WxH`；5.5 可填如 `3840x2160`（16:9 达 829.44 万总像素上限）获得更高分辨率输出 |
 | `max_reference_images` | `6` | 实际官方上限按模型族为 10 或 14，超出按顺序截取 |
 | `watermark` | `false` | 是否添加水印 |
-| `output_format` | `jpeg` | 5.5、5.0 Pro、5.0 Flash、5.0 Lite 支持 `jpeg`/`png`；4.5/4.0 自动不发送 |
-| `background` | `""` | 仅 5.5/5.0 Pro/5.0 Flash；5.5 支持 `auto`/`transparent`/`opaque`，Pro/Flash 不支持 `auto` |
+| `output_format` | `jpeg` | 5.5、5.0 Pro、5.0 Flash、5.0 Lite 支持 `jpeg`/`png`；当 `background` 生效为 `transparent` 时会自动改为 `png`；5.5 使用 `background: auto` 时若希望保留模型可能输出的透明通道，建议手动选 `png`；4.5/4.0 自动不发送 |
+| `background` | `""` | 仅 5.5/5.0 Pro/5.0 Flash；5.5 支持文生/图生透明（图生透明最多 10 张参考图），5.0 Pro/Flash 仅支持图生透明（仅取 1 张参考图，无参考图时回退 `opaque`；要求输入图为带透明通道的 PNG） |
 | `layer_decomposition` | `false` | 仅 5.5/5.0 Pro/5.0 Flash；启用时必须提供一张参考图 |
 | `layer_max_images` | `30` | 仅 5.5 生效，范围 2-100，包含底图 |
-| `layer_text_recognition` | `false` | 仅 5.5 生效，用于富文本 OCR |
+| `layer_text_recognition` | `false` | 仅 5.5 生效，开启后随图层拆分返回富文本 OCR 信息，插件将各文字图层 OCR 摘要脱敏后写入插件 INFO 日志（截断至 4000 字符），图片照常保存与交付 |
 | `optimize_prompt_mode` | `standard` | `standard` 全系支持；`fast` 仅 5.0 Pro 与 4.0 支持 |
 | `sequential_image_generation` | `disabled` | `auto` 仅 5.0 Lite、4.5、4.0 支持 |
 | `sequential_max_images` | `4` | 组图数量范围为 1-15 |
 
 参考图支持 URL、Base64 和 `data:image/<格式>;base64,`；官方支持 jpeg、png、webp、bmp、tiff、gif、heic、heif，单张最大 30 MB。图层拆分模式仅接受 jpeg/png，参考图会截取为一张；URL 在非强制 Base64 模式下仍由服务端校验格式和大小。
+
+新建 `doubao` 配置条目默认使用 `doubao-seedream-5-5-261028`。5.5 需要透明背景时设置 `background: transparent`，插件会自动切换 PNG；多轮连续编辑可按官方建议使用 `background: opaque` 并输入 RGB 图片以提升一致性。
 
 ### 接入端点
 
