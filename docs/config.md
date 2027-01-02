@@ -604,29 +604,31 @@ Image 2.0 固定尺寸白名单与计费档位：
 
 ## dashscope_settings（DashScope 阿里云百炼专用配置）
 
-配置路径：`provider_settings.provider_overrides` 中选择 `dashscope` 模板。接入 DashScope **原生** multimodal-generation 同步接口（非 OpenAI 兼容格式），默认端点 `https://maas.qianwenaiapi.com`。支持通义万相 `wan2.7-image-pro` / `wan2.7-image`（文生图 + 多图编辑）、千问图像 `qwen-image-3.0` / `qwen-image-2.1` / `qwen-image-2.0` 系列与 `z-image-turbo`（纯文生图）。
+配置路径：`provider_settings.provider_overrides` 中选择 `dashscope` 模板。接入 DashScope **原生** multimodal-generation 同步接口（非 OpenAI 兼容格式），默认端点 `https://maas.qianwenaiapi.com`。支持通义万相 `wan2.7-image-pro` / `wan2.7-image`（文生图 + 多图编辑）、千问图像 `qwen-image-3.5`（文生图 + 多图编辑，最多 10 张参考图，支持透明 RGBA 与持续编辑）、`qwen-image-3.0` / `qwen-image-2.1` / `qwen-image-2.0` 系列与 `z-image-turbo`（纯文生图）。
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
 | `api_keys` | `[]` | DashScope API Key 列表（控制台获取的 Bearer Token），支持多 Key 轮换 |
 | `daily_limit_per_key` | `0` | 每个 Key 每日调用上限，`0` 表示不限制 |
-| `model` | `wan2.7-image-pro` | 自由填写。推荐 `wan2.7-image-pro` / `wan2.7-image`；千问图像可选 `qwen-image-3.0-pro` / `qwen-image-3.0` / `qwen-image-2.1-pro` / `qwen-image-2.1-turbo` / `qwen-image-2.0-pro` / `qwen-image-2.0`；`z-image-turbo` 仅快速文生图。仅支持同步调用模型，wan2.5 及更早的纯异步模型不适用 |
+| `model` | `wan2.7-image-pro` | 自由填写。推荐 `wan2.7-image-pro` / `wan2.7-image`；千问图像可选 `qwen-image-3.5`（千问最新一代，文生图+编辑、最多 10 张参考图、支持透明背景与持续编辑） / `qwen-image-3.0-pro` / `qwen-image-3.0` / `qwen-image-2.1-pro` / `qwen-image-2.1-turbo` / `qwen-image-2.0-pro` / `qwen-image-2.0`；`z-image-turbo` 仅快速文生图。仅支持同步调用模型，wan2.5 及更早的纯异步模型不适用 |
 | `endpoint_mode` | `dashscope` | 接入端点：`dashscope` 千问 AI 平台官方端点（`https://maas.qianwenaiapi.com`）；`token_plan` Token Plan 套餐端点 |
 | `api_base` | - | 可选覆盖；留空按 `endpoint_mode` 自动选择地址，仅自建反代等特殊场景需要填写 |
-| `max_reference_images` | `9` | 用户参考图上限，超过按顺序截取；实际不超过模型硬上限（wan2.7 / qwen-image-2.0/2.1 为 9，qwen-image-3.0 为 3）。z-image 系列不支持参考图（直接报错） |
-| `size_mode` | `preset` | `preset` 按分辨率+长宽比换算官方推荐像素；`custom` 直接发送 `custom_size` |
-| `resolution` | `2K` | 分辨率档位（`1K`/`2K`/`4K`）。4K 仅 `wan2.7-image-pro` 文生图支持，带参考图（编辑）及其余模型上限 2K，超出自动降档 |
+| `max_reference_images` | `10` | 单次编辑参考图上限，超过按顺序截取；实际不超过各模型官方硬上限（`qwen-image-3.5` 与 `qwen-image-2.1` 为 10，`wan2.7` 与 `qwen-image-2.0` 为 9，`qwen-image-3.0` 为 3）。z-image 系列不支持参考图（直接报错） |
+| `size_mode` | `preset` | `preset` 按分辨率+长宽比换算官方推荐像素；`custom` 发送 `custom_size`，并按模型校验尺寸范围 |
+| `resolution` | `2K` | 分辨率档位（`1K`/`2K`/`4K`）。4K 仅 `wan2.7-image-pro` 文生图支持，千问图像 3.5/3.0/2.1 最高 2K，带参考图（编辑）及其余模型超出上限时自动降档 |
 | `aspect_ratio` | `1:1` | 默认长宽比，快速模式传入覆盖值时优先 |
-| `custom_size` | `2048*2048` | 仅 `size_mode=custom` 生效。格式 `WxH`（x/×/* 均可，发送时统一为 `W*H`），或 wan2.7 简写 `1K`/`2K`/`4K`。custom 为显式覆盖，原样发送、不参与 `resolution` 的自动降档 |
+| `custom_size` | `2048*2048` | 仅 `size_mode=custom` 生效。格式 `WxH`（x/×/* 均可，发送时统一为 `W*H`）；对 `qwen-image-3.5`/`3.0`/`2.1` 校验总像素面积 `262144`–`4194304`（`512*512`–`2048*2048`）和 `1:8`–`8:1` 比例，超出回退 `2K` 预设；其它型号保持自定义尺寸直传。填 `1K`/`2K`/`4K` 简写时仅 `wan2.7` 原样直传，其它模型换算为 `W*H` 像素值 |
 | `n` | `1` | 单次生成图片数量，按成功张数计费，超出范围自动钳制 |
 | `watermark` | `false` | 是否添加水印；z-image 系列不支持（自动跳过并记录日志） |
-| `negative_prompt` | - | 负向提示词，wan2.7、z-image、qwen-image-2.1 系列不支持（自动跳过并记录日志） |
-| `prompt_extend` | `false` | 提示词智能改写。服务端默认开启（增加 3-5 秒延迟）；插件提示词已增强，默认关闭并显式发送。wan2.7 不支持，z-image 与千问系列支持 |
+| `negative_prompt` | - | 负向提示词。仅千问 3.0 系列等支持型号下发；万相 2.7、z-image、千问 3.5 和 2.1 系列不支持，自动跳过并记录日志 |
+| `prompt_extend` | `false` | 提示词智能改写。千问 3.5 官方默认开启 `agent` 改写，插件默认关闭并显式发送；开启时按 `prompt_extend_mode`（默认 `direct`）执行。wan2.7 不支持，z-image 与千问系列按模型门控 |
 | `thinking_mode` | `true` | 增强推理，仅 wan2.7 非顺序文生图生效（带参考图或顺序模式下服务端忽略） |
 | `enable_sequential` | `false` | 顺序组图生成，仅 wan2.7 生效；开启后 `n` 上限提高到 12，`thinking_mode` 随之失效 |
 | `seed` | `0` | 随机种子，`0` 表示随机；范围 1-2147483647，相同种子结果更一致（不完全相同），全模型支持 |
-| `prompt_extend_mode` | `direct` | 仅 qwen-image-3.0/2.1 且 `prompt_extend` 开启时生效。`direct` 直接增强；`agent` 智能体增强（仅文生图，带参考图自动回退 direct） |
-| `enable_thinking` | `true` | 千问思考模式，仅 qwen-image-3.0/2.1 且 `prompt_extend` 开启时生效，提升画质但增加耗时 |
+| `prompt_extend_mode` | `direct` | 仅在 `prompt_extend=true` 时生效。千问 3.5、3.0、2.1 系列支持（插件默认显式发 `direct`）。`agent` 在千问 3.5 的文生图和图像编辑中均支持；在 3.0/2.1 中仅文生图支持，带参考图时自动回退 `direct` |
+| `enable_thinking` | `true` | 千问 3.5/3.0/2.1 且 `prompt_extend=true` 时下发（服务端默认 `true`），开启可提升画质但增加耗时 |
+| `force_rgba` | `false` | 仅 `qwen-image-3.5` 支持；开启后下发 `force_rgba=true` 强制输出带 Alpha 通道的透明背景 PNG，与 `prompt_extend` 开关无关；其它模型自动忽略，与 `consistent_edit` 互斥时优先保留 |
+| `consistent_edit` | `false` | 仅 `qwen-image-3.5` 图像编辑支持，必须带有效参考图才会下发；无参考图自动关闭并告警，与 `force_rgba` 同时开启时关闭本项并告警，建议使用 RGB 参考图且避免提示词要求透明背景 |
 | `color_palette` | - | 仅 wan2.7 非顺序模式生效。JSON 数组，3-10 项 `{"hex":"#RRGGBB","ratio":"25%"}`，占比和须 100%；留空不发送，非法自动跳过并告警 |
 | `proxy` | - | 独立代理地址，优先级高于全局代理和环境变量 |
 
@@ -643,24 +645,27 @@ Image 2.0 固定尺寸白名单与计费档位：
 - `endpoint_mode` 选 `token_plan`（自动使用 `https://token-plan.cn-beijing.maas.aliyuncs.com`）
 - `api_keys` 填套餐专属 Key（以 `sk-sp-` 为前缀）
 
-个人版 Token Plan 图像生成模型现包括 `qwen-image-3.0-pro` / `qwen-image-3.0` / `wan2.7-image` / `wan2.7-image-pro` / `z-image-turbo`；参数门控与尺寸换算规则与 DashScope 原生端点相同。完整模型列表以千问 AI 平台为准。
+官方当前 Token Plan 图像模型为 `qwen-image-3.5`（个人版和团队版均已上线）、`qwen-image-3.0-pro`、`wan2.7-image` / `wan2.7-image-pro`（`qwen-image-2.0` 系列为团队版专属）。`qwen-image-3.0` 非 pro 与 `z-image-turbo` 不在官方个人版 Token Plan 列表中，实际可用模型以套餐订阅为准。
+
+可通过 `GET {api_base}/compatible-mode/v1/models` 查询当前套餐 Key 可见的模型列表，但可见列表不代表订阅有效；若请求返回 `403 AccessDenied.Unpurchased`（Access to model denied），表示套餐订阅未生效、已过期或账号未购买该模型权限，应在阿里云百炼控制台检查 Token Plan 订阅，或改用普通按量付费 API Key 并配置 `endpoint_mode="dashscope"`。
 
 参数门控规则（由 provider 按模型自动处理）：
 
-| 参数 | wan2.7 系列 | qwen-image-2.0 / 3.0 | qwen-image-2.1 | z-image-turbo | 其他（qwen-image-plus/max 等） |
-|------|------------|--------------------|--------------|---------------|-------------------------------|
-| `negative_prompt` | 不支持（跳过） | 支持 | 不支持（跳过） | 不支持（跳过） | 支持 |
-| `prompt_extend` | 不支持（跳过） | 显式发送 | 显式发送 | 显式发送 | 显式发送 |
-| `prompt_extend_mode` / `enable_thinking` | 不发送 | 仅 3.0 支持 | 支持 | 不发送 | 不发送 |
-| `watermark` | 支持 | 支持 | 支持 | 不支持（跳过） | 支持 |
-| `thinking_mode` | 支持（非顺序文生图） | 不发送 | 不发送 | 不发送 | 不发送 |
-| `enable_sequential` | 支持 | 不发送 | 不发送 | 不发送 | 不发送 |
-| `color_palette` | 支持（非顺序模式） | 不发送 | 不发送 | 不发送 | 不发送 |
-| `seed` | 支持 | 支持 | 支持 | 支持 | 支持 |
-| `n` 范围 | 标准 1-4 / 顺序 1-12 | 1-6 | 1-6 | 仅 1 | 仅 1 |
-| 参考图上限 | 9 | 2.0：9；3.0：3 | 9 | 不支持（报错） | 仅 qwen-image-edit 系列 |
+| 参数 | wan2.7 系列 | qwen-image-2.0 / 3.0 | qwen-image-2.1 | qwen-image-3.5 | z-image-turbo | 其他 |
+|------|------------|----------------------|--------------|---------------|---------------|------|
+| `negative_prompt` | 不支持（跳过） | 支持 | 不支持（跳过） | 不支持（跳过） | 不支持（跳过） | 支持 |
+| `prompt_extend` | 不支持（跳过） | 显式发送 | 显式发送 | 显式发送 | 显式发送 | 显式发送 |
+| `prompt_extend_mode` / `enable_thinking` | 不发送 | 3.0 支持；2.0 不发送 | 支持 | 支持（编辑下 `agent` 也支持） | 不发送 | 不发送 |
+| `watermark` | 支持 | 支持 | 支持 | 支持 | 不支持（跳过） | 支持 |
+| `thinking_mode` | 支持（非顺序文生图） | 不发送 | 不发送 | 不发送 | 不发送 | 不发送 |
+| `enable_sequential` | 支持 | 不发送 | 不发送 | 不发送 | 不发送 | 不发送 |
+| `color_palette` | 支持（非顺序模式） | 不发送 | 不发送 | 不发送 | 不发送 | 不发送 |
+| `seed` | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
+| `n` 范围 | 标准 1-4 / 顺序 1-12 | 1-6 | 1-6 | 1-6 | 仅 1 | 仅 1 |
+| `force_rgba` / `consistent_edit` | 不发送 | 不发送 | 不发送 | 支持（互斥且持续编辑需参考图） | 不发送 | 不发送 |
+| 参考图上限 | 9 | 2.0：9；3.0：3 | 10 | 10 | 不支持（报错） | 按模型 |
 
-**模型级编辑门控**：仅 wan2.7 / qwen-image-2.0 / qwen-image-2.1 / qwen-image-3.0 / qwen-image-edit 系列候选参与改图/参考图请求，`z-image-turbo` 等纯文生图模型自动跳过。
+**模型级编辑门控**：仅 wan2.7 / qwen-image-2.0 / qwen-image-2.1 / qwen-image-3.0 / qwen-image-3.5 / qwen-image-edit 系列候选参与改图/参考图请求，`z-image-turbo` 等纯文生图模型自动跳过。
 
 preset 模式尺寸换算表（分辨率档位 × 长宽比 → 官方推荐像素）：
 
@@ -672,13 +677,17 @@ preset 模式尺寸换算表（分辨率档位 × 长宽比 → 官方推荐像�
 | 4:3 | `4096*3072` | `2368*1728` | `1472*1104` |
 | 3:4 | `3072*4096` | `1728*2368` | `1104*1472` |
 
-表外比例（`3:2`、`4:5`、`5:4`、`21:9`、`2:3`）按档位总像素预算推算，两边取 16 的倍数并钳位 `[512, 4096]`。
+上表为 1:1 到 3:4 的官方推荐预设像素，其中非 4K 项均符合千问图像总像素面积 `512*512`–`2048*2048` 的约束；4K 仅 `wan2.7-image-pro` 纯文生图使用。
+
+表外比例按档位总像素预算推算，两边取 16 的倍数并钳位 `[512, 4096]`；对 `qwen-image-3.5`、`3.0`、`2.1` 系列，推算结果面积超过 `4,194,304`（`2048*2048`）时会等比缩小到面积不超限，并保持比例在 `1:8`–`8:1` 范围内，例如 `2K` 的 `21:9` 与 `3:1` 会自动收在上限内。
 
 官方文档：
 
 - 文生图：<https://platform.qianwenai.com/docs/developer-guides/image-generation/text-to-image>
 - 图像编辑：<https://platform.qianwenai.com/docs/developer-guides/image-generation/wan-image-editing>
 - Token Plan 接入：<https://platform.qianwenai.com/docs/token-plan/best-practices/multimodal-generation>
+- 千问图像 API 参考：<https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference>
+- 千问图像 3.5 模型页：<https://help.aliyun.com/zh/model-studio/qwen-image-3-5>
 
 
 ## modelscope_settings（ModelScope 魔搭社区专用配置）

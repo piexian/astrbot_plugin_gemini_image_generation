@@ -1,6 +1,6 @@
 """DashScope（阿里云百炼）图像生成供应商实现。
 
-接入 multimodal-generation 同步接口，支持 wan2.7 / qwen-image-2.0/2.1/3.0 系列与 z-image-turbo。
+接入 multimodal-generation 同步接口，支持 wan2.7、qwen-image-2.0/2.1/3.0/3.5 系列与 z-image-turbo。
 端点、参数门控与尺寸规则详见 docs/config.md 的 dashscope_settings 章节。
 """
 
@@ -19,6 +19,7 @@ from .base import ProviderRequest
 from .provider_limits import (
     MAX_REFERENCE_IMAGES_DASHSCOPE,
     MAX_REFERENCE_IMAGES_DASHSCOPE_QWEN3,
+    MAX_REFERENCE_IMAGES_DASHSCOPE_QWEN35,
 )
 from .reference_values import resolve_reference_api_values
 from .size_utils import size_from_budget
@@ -47,6 +48,15 @@ _SHORTHAND_SIZES: frozenset[str] = frozenset({"1K", "2K", "4K"})
 # 各模型分辨率档位上限：官方仅 wan2.7-image-pro 文生图支持 4K，其余一律 2K 封顶
 _MAX_TIER_BY_MODEL_DEFAULT: str = "2K"
 _MAX_TIER_WAN27_PRO: str = "4K"
+
+# 官方 Qwen-Image 3.5 / 3.0 / 2.1 尺寸像素面积范围（512² 至 2048²），宽高比 1:8~8:1
+_QWEN_VERIFIED_SIZE_PREFIXES: tuple[str, ...] = (
+    "qwen-image-3.5",
+    "qwen-image-3.0",
+    "qwen-image-2.1",
+)
+_QWEN_MIN_AREA: int = 512 * 512
+_QWEN_MAX_AREA: int = 2048 * 2048
 
 
 def _max_tier_for(
@@ -171,14 +181,29 @@ def _to_wire_size(value: str) -> str | None:
     return None
 
 
-def _compute_size(tier: str, rw: int, rh: int) -> str:
+def _compute_size(tier: str, rw: int, rh: int, max_area: int | None = None) -> str:
     """按档位像素预算推算表外比例的尺寸（16 对齐，钳位 [512, 4096]）。"""
     budget = _TIER_PIXELS.get(tier, _TIER_PIXELS["2K"])
     w, h = size_from_budget(budget, rw, rh)
+    if max_area is not None and w * h > max_area:
+        # 等比缩小并向下取 16 的倍数，确保面积严格不超过上限
+        scale = math.sqrt(max_area / (w * h))
+        w = max(512, int(w * scale) // 16 * 16)
+        h = max(512, int(h * scale) // 16 * 16)
     logger.info(
         "[dashscope] 比例 %s:%s 不在推荐表，按 %s 档推算为 %s*%s", rw, rh, tier, w, h
     )
     return f"{w}*{h}"
+
+
+def dashscope_reference_cap(model: str) -> int:
+    """返回 DashScope 模型参考图编辑的官方输入张数硬上限。"""
+    name = (model or "").strip().lower()
+    if name.startswith("qwen-image-3.0"):
+        return MAX_REFERENCE_IMAGES_DASHSCOPE_QWEN3
+    if name.startswith(("qwen-image-3.5", "qwen-image-2.1")):
+        return MAX_REFERENCE_IMAGES_DASHSCOPE_QWEN35
+    return MAX_REFERENCE_IMAGES_DASHSCOPE
 
 
 def _resolve_size(
@@ -188,18 +213,46 @@ def _resolve_size(
     if getattr(config, "suppress_resolution", False):
         return None
 
-    size_mode = str(settings.get("size_mode") or "preset").strip().lower()
-    if size_mode == "custom":
-        custom = str(settings.get("custom_size") or "").strip()
-        if custom:
-            wire = _to_wire_size(custom)
-            if wire:
-                return wire
-
     tier = str(config.resolution or "2K").strip().upper()
     if tier not in _TIER_PIXELS:
         logger.warning("[dashscope] resolution=%s 非法，已回退为 2K", config.resolution)
         tier = "2K"
+
+    model_lc = (model or "").strip().lower()
+    is_wan27 = model_lc.startswith("wan2.7")
+    is_qwen_verified = model_lc.startswith(_QWEN_VERIFIED_SIZE_PREFIXES)
+    size_mode = str(settings.get("size_mode") or "preset").strip().lower()
+    if size_mode == "custom":
+        custom = str(settings.get("custom_size") or "").strip()
+        custom_upper = custom.upper()
+        if custom and custom_upper in _SHORTHAND_SIZES:
+            if is_wan27:
+                return custom_upper
+            logger.warning(
+                "[dashscope] custom_size=%s 简写仅 wan2.7 支持，已按对应档位换算像素",
+                custom,
+            )
+            tier = custom_upper
+        elif custom:
+            wire = _to_wire_size(custom)
+            if wire:
+                if is_qwen_verified:
+                    w, h = (int(part) for part in wire.split("*", 1))
+                    if not (
+                        _QWEN_MIN_AREA <= w * h <= _QWEN_MAX_AREA
+                        and w <= h * 8
+                        and h <= w * 8
+                    ):
+                        logger.warning(
+                            "[dashscope] 模型 %s 自定义尺寸 %s 超出官方像素面积或比例范围，已回退为 2K",
+                            model,
+                            wire,
+                        )
+                        tier = "2K"
+                    else:
+                        return wire
+                else:
+                    return wire
 
     max_tier = _max_tier_for(
         model,
@@ -221,7 +274,7 @@ def _resolve_size(
         return preset
 
     rw, rh = (int(part) for part in ratio.split(":", 1))
-    return _compute_size(tier, rw, rh)
+    return _compute_size(tier, rw, rh, _QWEN_MAX_AREA if is_qwen_verified else None)
 
 
 def _coerce_n(value: Any, n_max: int) -> int:
@@ -252,13 +305,15 @@ def _coerce_seed(value: Any) -> int | None:
     return seed
 
 
-def _coerce_extend_mode(value: Any, has_reference: bool) -> str:
-    """qwen 改写方式 direct/agent；agent 仅文生图，非法或带参考图回退 direct。"""
+def _coerce_extend_mode(
+    value: Any, has_reference: bool, allow_agent_with_reference: bool = False
+) -> str:
+    """解析 qwen 改写方式 direct/agent；agent 在带参考图时按模型支持范围回退 direct。"""
     mode = str(value or "direct").strip().lower()
     if mode not in ("direct", "agent"):
         logger.warning("[dashscope] prompt_extend_mode=%s 非法，已回退 direct", value)
         return "direct"
-    if mode == "agent" and has_reference:
+    if mode == "agent" and has_reference and not allow_agent_with_reference:
         logger.info("[dashscope] agent 改写仅文生图支持，已回退 direct")
         return "direct"
     return mode
@@ -374,7 +429,10 @@ class DashScopeProvider:
         is_wan27 = model_lc.startswith("wan2.7")
         is_zimage = model_lc.startswith("z-image")
         is_qwen21 = model_lc.startswith("qwen-image-2.1")
-        is_qwen_thinking = model_lc.startswith(("qwen-image-3.0", "qwen-image-2.1"))
+        is_qwen35 = model_lc.startswith("qwen-image-3.5")
+        is_qwen_thinking = model_lc.startswith(
+            ("qwen-image-3.0", "qwen-image-2.1", "qwen-image-3.5")
+        )
         enable_seq = is_wan27 and bool(settings.get("enable_sequential", False))
 
         params: dict[str, Any] = {}
@@ -389,7 +447,12 @@ class DashScopeProvider:
         elif is_wan27:
             n_max = 4
         elif model_lc.startswith(
-            ("qwen-image-2.0", "qwen-image-2.1", "qwen-image-3.0")
+            (
+                "qwen-image-2.0",
+                "qwen-image-2.1",
+                "qwen-image-3.0",
+                "qwen-image-3.5",
+            )
         ):
             n_max = 6
         else:
@@ -411,7 +474,7 @@ class DashScopeProvider:
 
             neg = str(settings.get("negative_prompt") or "").strip()
             if neg:
-                if is_wan27 or is_qwen21:
+                if is_wan27 or is_qwen21 or is_qwen35:
                     logger.info("[dashscope] %s 不支持 negative_prompt，已忽略", model)
                 else:
                     params["negative_prompt"] = neg
@@ -432,11 +495,38 @@ class DashScopeProvider:
                 params["prompt_extend"] = bool(settings.get("prompt_extend", False))
                 if is_qwen_thinking and params["prompt_extend"]:
                     params["prompt_extend_mode"] = _coerce_extend_mode(
-                        settings.get("prompt_extend_mode"), bool(image_values)
+                        settings.get("prompt_extend_mode"),
+                        bool(image_values),
+                        allow_agent_with_reference=is_qwen35,
                     )
                     params["enable_thinking"] = bool(
                         settings.get("enable_thinking", True)
                     )
+
+        # 仅 qwen-image-3.5 支持的透明背景与持续编辑，二者互斥且持续编辑必须带参考图
+        force_rgba = bool(settings.get("force_rgba", False))
+        consistent_edit = bool(settings.get("consistent_edit", False))
+        if (force_rgba or consistent_edit) and not is_qwen35:
+            logger.info(
+                "[dashscope] force_rgba / consistent_edit 仅 qwen-image-3.5 支持，已忽略（当前模型 %s）",
+                model,
+            )
+            force_rgba = False
+            consistent_edit = False
+        if force_rgba and consistent_edit:
+            logger.warning(
+                "[dashscope] consistent_edit 与 force_rgba 互斥，已优先启用 force_rgba 并关闭 consistent_edit"
+            )
+            consistent_edit = False
+        if consistent_edit and not image_values:
+            logger.warning(
+                "[dashscope] consistent_edit 必须搭配参考图，无参考图已回退关闭"
+            )
+            consistent_edit = False
+        if force_rgba:
+            params["force_rgba"] = True
+        if consistent_edit:
+            params["consistent_edit"] = True
 
         payload: dict[str, Any] = {
             "model": model,
@@ -478,11 +568,7 @@ class DashScopeProvider:
                 "invalid_reference_image",
                 retryable=False,
             )
-        model_cap = (
-            MAX_REFERENCE_IMAGES_DASHSCOPE_QWEN3
-            if model.startswith("qwen-image-3.0")
-            else MAX_REFERENCE_IMAGES_DASHSCOPE
-        )
+        model_cap = dashscope_reference_cap(model)
         try:
             user_max = int(settings.get("max_reference_images", model_cap))
         except (TypeError, ValueError):

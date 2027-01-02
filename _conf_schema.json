@@ -2114,7 +2114,7 @@
               "model": {
                 "description": "模型名称",
                 "type": "string",
-                "hint": "推荐 wan2.7-image-pro；千问 qwen-image-3.0-pro / qwen-image-2.1-pro 等可自由填写，各端点模型支持差异见 docs/config.md。",
+                "hint": "填写当前端点可用的图像模型名称，具体支持范围与推荐型号详见 docs/config.md。",
                 "default": "wan2.7-image-pro"
               },
               "endpoint_mode": {
@@ -2142,8 +2142,8 @@
               "max_reference_images": {
                 "description": "最大参考图片数量",
                 "type": "int",
-                "hint": "参考图数量上限，超过按顺序截取；不超过模型硬上限（详见 docs/config.md）。",
-                "default": 9
+                "hint": "单次编辑请求最多使用的参考图片数量，超过按顺序截取；实际不超过模型官方硬上限，详见 docs/config.md。",
+                "default": 10
               },
               "size_mode": {
                 "description": "尺寸模式",
@@ -2232,19 +2232,19 @@
               "negative_prompt": {
                 "description": "负向提示词",
                 "type": "string",
-                "hint": "描述要排除的元素。wan2.7、z-image、qwen-image-2.1 不支持，自动跳过。",
+                "hint": "描述要排除的元素，仅部分模型支持，不支持的模型会自动跳过并记录日志，详见 docs/config.md。",
                 "default": ""
               },
               "prompt_extend": {
                 "description": "提示词智能改写",
                 "type": "bool",
-                "hint": "默认关闭并显式发送。wan2.7 不支持会自动跳过。",
+                "hint": "提示词智能改写开关，插件默认关闭并显式发送；部分模型不支持会自动跳过，详见 docs/config.md。",
                 "default": false
               },
               "prompt_extend_mode": {
                 "description": "提示词改写方式",
                 "type": "string",
-                "hint": "仅 qwen-image-3.0/2.1 且 prompt_extend 开启时生效。direct 直接增强；agent 智能体增强（仅文生图）。",
+                "hint": "提示词改写方式：direct 直接增强，agent 智能体增强；仅在提示词改写开启时生效，各模型支持范围见 docs/config.md。",
                 "default": "direct",
                 "options": [
                   "direct",
@@ -2254,8 +2254,20 @@
               "enable_thinking": {
                 "description": "千问思考模式",
                 "type": "bool",
-                "hint": "仅 qwen-image-3.0/2.1 且 prompt_extend 开启时生效，提升画质但增加耗时。",
+                "hint": "改写提示词时是否开启思考以提升画质（会增加耗时），仅在提示词改写开启且模型支持时生效，详见 docs/config.md。",
                 "default": true
+              },
+              "force_rgba": {
+                "description": "透明背景输出",
+                "type": "bool",
+                "hint": "强制输出带 Alpha 通道的 RGBA 透明背景图像（部分模型支持，与持续编辑互斥），详见 docs/config.md。",
+                "default": false
+              },
+              "consistent_edit": {
+                "description": "持续编辑",
+                "type": "bool",
+                "hint": "编辑时尽量保留未修改区域的像素级一致性（部分模型支持且必须附带参考图，与透明背景互斥），详见 docs/config.md。",
+                "default": false
               },
               "thinking_mode": {
                 "description": "增强推理",
