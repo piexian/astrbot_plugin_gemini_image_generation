@@ -696,22 +696,45 @@ preset 模式尺寸换算表（分辨率档位 × 长宽比 → 官方推荐像�
 
 **定位与前提**：免费兜底渠道，非主渠道。官方单并发、动态限流；需绑定阿里云账号并完成实名认证，按魔粒计费（0.5/1/2 魔粒每车次）。模型清单会上下架，以魔搭社区为准。
 
-**批量并发**：批量生成（`batch_concurrency`）对 `modelscope` 候选固定按 1 并发串行执行，配置更大的批量并发对该渠道不生效；不同候选条目（独立凭证）之间仍互不阻塞。
+**并发与令牌隔离**：ModelScope 使用按单个 Access Token（API Key）粒度的串行锁。只要两个 ModelScope 条目配置的 API Key 有重叠（即便部分 Key 不同，或候选 `api_base` 写法带不带 `/v1` 后缀），重叠 Token 对应的任务也会串行执行完整任务生命周期（提交、轮询直到完成），绝不会并发占用同一个魔搭令牌；不同 API Token 之间互不阻塞。锁按固定 Token 字典序获取且不改写明文日志。LLM 工具和 Studio 的全局 `batch_concurrency` 不会使同一 Token 的多个任务同时在魔搭上生成。
 
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
-| `model` | `Qwen/Qwen-Image` | AIGC 模型 ID（如 `Qwen/Qwen-Image`、`MAILAND/majicflus_v1`）；名称含 `edit` 的模型（如 `Qwen/Qwen-Image-Edit`）支持参考图 |
+| `model` | `Qwen/Qwen-Image-2.1-Turbo` | 填写当前魔搭 API-Inference 支持的 AIGC 模型 ID；纯文生图与参考图编辑模型范围见下方矩阵 |
 | `api_base` | `https://api-inference.modelscope.cn` | API 端点地址 |
 | `resolution` | `1K` | 档位 `1K`/`2K`，与长宽比组合换算像素后按模型族钳制 |
 | `aspect_ratio` | `1:1` | 默认长宽比，快速模式传入覆盖值时优先 |
-| `max_reference_images` | `1` | 官方仅证实编辑模型单图输入；非 edit 模型带图请求直接报错 |
+| `max_reference_images` | `1` | 仅支持参考图的模型生效；参考图以 `image_url` 数组提交，`Qwen/Qwen-Image-2.1` 与 `Qwen/Qwen-Image-Edit-2511` 的官方示例支持多图，插件默认保守取 1 张，用户可调高，实际上限以服务端为准；非编辑模型带参考图直接报不可重试错误 |
 | `negative_prompt` | 空 | 负向提示词，留空不发送（上限 2000 字符） |
 | `steps` | `0` | 推理步数 1-100，超出钳制；`0` 不发送 |
 | `guidance` | `0` | 引导系数 1.5-20，超出钳制；`0` 不发送 |
 | `seed` | `0` | `0` 表示随机 |
 | `loras` | 空 | 单个 LoRA 填 repo id；多个填 JSON 对象（权重和为 1，最多 6 个） |
 | `poll_interval` | `5` | 轮询间隔（秒），官方示例 5 秒 |
-| `poll_timeout` | `100` | 轮询截止（秒），应小于插件总超时（默认 120 秒） |
+| `poll_timeout` | `100` | 轮询截止（秒），应小于插件总超时；超时后不再重新提交任务 |
+
+### 模型参考矩阵
+
+下表是通过官方 API-Inference 元数据接口核实的主流模型参考：
+
+| 模型 ID | 类型 | 官方单张魔粒参考 |
+|--------|------|------------------|
+| `Qwen/Qwen-Image-2.1-Turbo`（默认） | 纯文生图；官方标记为 `txt2img`，传参考图会被插件拦截 | 1 魔粒/次 |
+| `Tongyi-MAI/Z-Image-Turbo` | 纯文生图 | 1 魔粒/次 |
+| `Tongyi-MAI/Z-Image` | 纯文生图 | 1 魔粒/次 |
+| `openmoss/MOSS-Image-SFT` | 纯文生图 | 1 魔粒/次 |
+| `krea/Krea-2-Turbo` | 纯文生图 | 1 魔粒/次 |
+| `Qwen/Qwen-Image-2512` | 纯文生图 | 2 魔粒/次 |
+| `Qwen/Qwen-Image`（旧默认） | 纯文生图 | 2 魔粒/次 |
+| `Qwen/Qwen-Image-Edit-2511` | 参考图编辑（模型名含 `edit`） | 2 魔粒/次 |
+| `Qwen/Qwen-Image-Edit-2509` | 参考图编辑（模型名含 `edit`） | 2 魔粒/次 |
+| `Qwen/Qwen-Image-Edit` | 参考图编辑（模型名含 `edit`） | 2 魔粒/次 |
+| `Qwen/Qwen-Image-2.1` | 支持参考图编辑（官方示例支持多图数组） | 2 魔粒/次 |
+| `black-forest-labs/FLUX.2-klein-9B` | 支持参考图编辑 | 2 魔粒/次 |
+| `black-forest-labs/FLUX.2-klein-4B` | 支持参考图编辑 | 2 魔粒/次 |
+| `black-forest-labs/FLUX.2-klein-base-9B` | 支持参考图编辑 | 2 魔粒/次 |
+
+`Qwen/Qwen-Image-2.1-Turbo` 名字不含 `edit`，当前官方接口标记为纯文生图；它与支持编辑的 `Qwen/Qwen-Image-2.1` 不是同一个模型。魔搭模型上架、下架与魔粒扣减档位会随平台动态调整，官方按模型规模分 0.5/1/2 魔粒等档，部分新模型如 H3-Image 可达 4 魔粒。上表为 2027-01 实测参考；可用模型可在魔搭 AIGC 专区查看，插件规则为模型名含 `edit` 或命中上述已核实的无 `edit` 编辑模型集合。
 
 调用链路（异步任务制）：
 
@@ -719,11 +742,16 @@ preset 模式尺寸换算表（分辨率档位 × 长宽比 → 官方推荐像�
 - 轮询：`GET /v1/tasks/{task_id}`，请求头 `X-ModelScope-Task-Type: image_generation`
 - 终态：`SUCCEED` 返回 `output_images`（公网 URL，配置代理时自动下载落盘）/ `FAILED` 报错（不可重试，含服务端 message）
 
-尺寸规则：`resolution` 档位（1K=1024²/2K=2048² 像素预算）× 长宽比换算为 8 的倍数，单边触界后按比例重算另一边；模型族上限——Qwen-Image 1664、FLUX 1024、Z-Image [512, 2048]、SD 系 [64, 2048]，未知模型保守 [512, 1024]。
+尺寸规则：`resolution` 档位（1K=1024²/2K=2048² 像素预算）× 长宽比换算为 8 的倍数，单边触界后按比例重算另一边；模型族上限——Qwen-Image 1664、FLUX 1024、Z-Image [512, 2048]、SD 系 [64, 2048]，未知模型保守 [512, 1024]。`Qwen-Image` 系（含 2.1 系）官方尺寸范围上限为 `1664x1664`，因此 2K 档位的长边也会收在 1664 以内，例如 2K 16:9 输出为 `1664x936`，不会达到 2048 长边。
 
-**超时重试代价**：轮询超时按可重试错误处理，但重试会重新提交任务（新 `task_id`）并再次消耗魔粒；`poll_timeout` 保持默认即可在插件总超时前主动收尾。
+**限流与防封禁保护**：魔搭对单并发限制严格，突发提交容易返回 `HTTP 429` 或队列已满；官方明确把“收到 429 后持续发起调用”等行为列为滥用，可能限制魔粒，重复违规可能永久封禁。插件采取以下保护：
 
-官方文档：<https://modelscope.cn/docs/model-service/API-Inference/intro>
+1. 提交阶段收到 `HTTP 429`（无论响应体是 JSON 还是纯文本/HTML）或队列已满响应（含 JSON/非 JSON 的 `HTTP 503` `queue is full`）时，当前候选不重试、不轮换 Key 重发，立即结束并尝试下一个非 ModelScope 候选。
+2. ModelScope 一旦遇到 `HTTP 429` 或队列已满，本次请求后续的其他 ModelScope 候选也会一并跳过，避免同账号限流窗口内连环触发调用。
+3. 如果没有其它可用渠道或用户只启用了 ModelScope，插件直接把限流原因报错给用户，建议稍后手动重试，不自动持续请求。
+4. 已成功提交的任务在轮询阶段遇到 429/5xx 仍会继续查询同一个 `task_id`，不会新建推理任务或重复扣魔粒；查询受 `poll_timeout` 和请求 deadline 约束，轮询超时会抛出不可重试错误，不会重新提交任务，服务端原任务可能仍在后台运行。
+
+官方文档：<https://modelscope.cn/docs/model-service/API-Inference/intro> · <https://modelscope.cn/docs/model-service/API-Inference/limits>
 
 ## siliconflow_settings（SiliconFlow 硅基流动专用配置）
 

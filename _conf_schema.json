@@ -2326,8 +2326,8 @@
               "model": {
                 "description": "模型名称",
                 "type": "string",
-                "hint": "AIGC 模型 ID；名称含 edit 支持参考图。推荐 Qwen/Qwen-Image。",
-                "default": "Qwen/Qwen-Image"
+                "hint": "填写当前魔搭 API-Inference 支持的 AIGC 模型 ID；纯文生图与参考图编辑模型范围详见 docs/config.md。",
+                "default": "Qwen/Qwen-Image-2.1-Turbo"
               },
               "api_base": {
                 "description": "API 端点地址",
@@ -2384,7 +2384,7 @@
               "max_reference_images": {
                 "description": "最大参考图片数量",
                 "type": "int",
-                "hint": "仅名称含 edit 的模型生效；超出截断。",
+                "hint": "参考图最大张数；仅支持参考图的模型生效，非编辑模型带图会直接报错，详见 docs/config.md。",
                 "default": 1
               },
               "negative_prompt": {
@@ -2426,7 +2426,7 @@
               "poll_timeout": {
                 "description": "轮询超时（秒）",
                 "type": "int",
-                "hint": "应小于插件总超时；超时重试会重新提交任务并消耗魔粒。",
+                "hint": "轮询截止（秒），应小于插件总超时；超时后不再重新提交任务。",
                 "default": 100
               }
             }
